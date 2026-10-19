@@ -465,7 +465,8 @@ android_tts_engine::android_tts_engine(const std::string& enginePkg) : tts_engin
 	midResetVolume = env->GetMethodID(TTSClass, "resetVolume", "()Z");
 	midResetVoice = env->GetMethodID(TTSClass, "resetVoice", "()Z");
 	midRefreshVoices = env->GetMethodID(TTSClass, "refreshVoices", "()V");
-	if (!midIsActive || !midIsSpeaking || !midSpeak || !midSilence || !midGetVoice || !midSetRate || !midSetPitch || !midSetPan || !midSetVolume || !midGetVoices || !midSetVoice || !midGetMaxSpeechInputLength || !midGetPitch || !midGetPan || !midGetRate || !midGetVolume || !midSpeakPcm || !midGetPcmSampleRate || !midGetPcmAudioFormat || !midGetPcmChannelCount || !midGetVoiceCount || !midGetVoiceName || !midGetVoiceLanguage || !midSetVoiceByIndex || !midGetCurrentVoiceIndex || !midGetEngineLabel || !midResetRate || !midResetPitch || !midResetVolume || !midResetVoice || !midRefreshVoices) throw std::runtime_error("One or more methods on the TTS class could not be retrieved from JNI!");
+	midGetVoicesGeneration = env->GetMethodID(TTSClass, "getVoicesGeneration", "()I");
+	if (!midIsActive || !midIsSpeaking || !midSpeak || !midSilence || !midGetVoice || !midSetRate || !midSetPitch || !midSetPan || !midSetVolume || !midGetVoices || !midSetVoice || !midGetMaxSpeechInputLength || !midGetPitch || !midGetPan || !midGetRate || !midGetVolume || !midSpeakPcm || !midGetPcmSampleRate || !midGetPcmAudioFormat || !midGetPcmChannelCount || !midGetVoiceCount || !midGetVoiceName || !midGetVoiceLanguage || !midSetVoiceByIndex || !midGetCurrentVoiceIndex || !midGetEngineLabel || !midResetRate || !midResetPitch || !midResetVolume || !midResetVoice || !midRefreshVoices || !midGetVoicesGeneration) throw std::runtime_error("One or more methods on the TTS class could not be retrieved from JNI!");
 	if (!env->CallBooleanMethod(TTSObj, midIsActive)) { if (env->ExceptionCheck()) env->ExceptionClear(); throw std::runtime_error("TTS engine could not be initialized!"); }
 	jstring jlabel = (jstring)env->CallObjectMethod(TTSObj, midGetEngineLabel);
 	engine_label = from_jstring(env, jlabel);
@@ -535,6 +536,7 @@ bool android_tts_engine::reset_pitch() { return env && TTSObj && env->CallBoolea
 bool android_tts_engine::reset_volume() { return env && TTSObj && env->CallBooleanMethod(TTSObj, midResetVolume); }
 bool android_tts_engine::reset_voice() { return env && TTSObj && env->CallBooleanMethod(TTSObj, midResetVoice); }
 void android_tts_engine::refresh_voices() { if (env && TTSObj) env->CallVoidMethod(TTSObj, midRefreshVoices); }
+uint64_t android_tts_engine::voices_generation() { return env && TTSObj? (uint32_t)env->CallIntMethod(TTSObj, midGetVoicesGeneration) : 0; }
 
 bool android_tts_engine::get_rate_range(float& minimum, float& midpoint, float& maximum) { minimum = 0.1; midpoint = 1; maximum = 6; return true; }
 bool android_tts_engine::get_pitch_range(float& minimum, float& midpoint, float& maximum) { minimum = 0.25; midpoint = 1; maximum = 4; return true; }

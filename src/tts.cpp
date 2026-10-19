@@ -162,6 +162,8 @@ struct shared_engine_entry {
 	int init_voice = -1;
 	bool rate_changed = false, pitch_changed = false, volume_changed = false, voice_changed = false; // Whether a value some tts_voice set is currently on the engine in place of its default.
 	uint64_t owner = 0; // id of the tts_voice whose settings the engine currently carries, 0 if none has synced yet.
+	uint64_t listed_generation = 0; // The engine's voices_generation() when its own voice list was last made.
+	uint64_t relists = 0; // How many times that list was made again, which can move the voice numbers every tts_voice holds; see tts_voice::follow_installed_voices().
 };
 static unordered_map<string, shared_engine_entry> g_shared_engines;
 static shared_engine_entry& tts_get_shared_engine(const string &name) {
@@ -176,8 +178,19 @@ static shared_engine_entry& tts_get_shared_engine(const string &name) {
 		entry.init_pitch = engine->get_pitch();
 		entry.init_volume = engine->get_volume();
 		entry.init_voice = engine->get_current_voice();
+		entry.listed_generation = engine->voices_generation();
 	}
 	return g_shared_engines.emplace(name, std::move(entry)).first->second;
+}
+// Makes the engine's own voice list again. The engine is shared, so every tts_voice that listed voices from it lists them again at its next use.
+static void tts_relist_voices(shared_engine_entry &entry) {
+	entry.listed_generation = entry.engine->voices_generation(); // Read first, so that a change while the list is made is seen at the next use.
+	entry.engine->refresh_voices();
+	entry.relists++;
+}
+// Makes the engine's voice list again when the engine reports that its installed voices may have changed since it was made.
+static void tts_follow_engine_voices(shared_engine_entry &entry) {
+	if (entry.engine && entry.engine->voices_generation() != entry.listed_generation) tts_relist_voices(entry);
 }
 static std::atomic<uint64_t> g_next_tts_voice_id{0};
 
@@ -205,6 +218,7 @@ voice_info *tts_voice::get_voice_info(int voice_index) {
 }
 void tts_voice::ensure_default() {
 	if (voice_state != VOICES_NONE) {
+		follow_installed_voices();
 		follow_preferred_engine();
 		return;
 	}
@@ -216,6 +230,9 @@ void tts_voice::ensure_default() {
 	if (pref.empty() && !engine_names.empty()) pref = engine_names.front();
 	shared_engine_entry *entry = pref.empty()? nullptr : &tts_get_shared_engine(pref);
 	if (!entry || !entry->engine || !entry->engine->is_available()) { refresh(); return; } // Preferred engine unavailable: fall back to a full search for anything usable.
+	listed_relists.clear();
+	tts_follow_engine_voices(*entry);
+	listed_relists[pref] = entry->relists;
 	tts_engine *engine = entry->engine.get();
 	voices.clear();
 	int default_voice = engine->get_current_voice();
@@ -233,7 +250,28 @@ void tts_voice::ensure_default() {
 }
 void tts_voice::ensure_enumerated() {
 	if (voice_state != VOICES_FULL) refresh();
-	else follow_preferred_engine();
+	else {
+		follow_installed_voices();
+		follow_preferred_engine();
+	}
+}
+// The user can install, remove and update voices and engines while the program runs. Engines that can tell report it through voices_generation(), and the engine's own list is then made again. The object lists its voices again, as refresh() does, when the list of an engine it listed voices from was made again since, by it or by another object: a removed voice leaves the list, one the script chose included, which then gives way to the platform's voice, and the voice numbers can change.
+void tts_voice::follow_installed_voices() {
+	if (voice_state == VOICES_NONE) return;
+	bool changed = false;
+	for (auto &[name, relists] : listed_relists) {
+		shared_engine_entry &entry = tts_get_shared_engine(name);
+		if (!entry.engine) continue;
+		tts_follow_engine_voices(entry);
+		if (entry.relists != relists) changed = true;
+	}
+	if (!changed) return;
+	if (voice_state == VOICES_FULL) {
+		make_voice_list(false); // The engines' lists are current; making them again here would have every other object list its voices again in turn.
+		return;
+	}
+	voice_state = VOICES_NONE;
+	ensure_default();
 }
 // The user can change the preferred engine while the program runs, as Android's preferred engine setting. Without a voice the script chose, the object then moves to that engine's default voice, as it would have started with it, once, so that an engine that can't speak is not tried again on every call.
 void tts_voice::follow_preferred_engine() {
@@ -489,7 +527,8 @@ bool tts_voice::get_speaking() {
 	if (current_engine->get_pcm_generation_state() == PCM_PREFERRED) return speaking.test();
 	else return current_engine->is_speaking();
 }
-bool tts_voice::refresh() {
+bool tts_voice::refresh() { return make_voice_list(true); }
+bool tts_voice::make_voice_list(bool relist_engines) {
 	voice_state = VOICES_FULL;
 	string preferred = tts_preferred_engine();
 	followed_engine = preferred;
@@ -502,13 +541,17 @@ bool tts_voice::refresh() {
 		had_voice = true;
 	}
 	voices.clear();
+	listed_relists.clear();
 	// Track each engine's own current/default voice index so we can preserve the platform default voice when picking an initial selection.
 	unordered_map<string, int> engine_default_voice;
 	for (const string &name : engine_names) {
 		// Resolve through the program-wide cache: each engine is bound at most once, ever, and reused here. An engine that refuses to bind is cached as unavailable and simply contributes no voices instead of taking down the whole list.
-		tts_engine *engine = tts_get_shared_engine(name).engine.get();
+		shared_engine_entry &entry = tts_get_shared_engine(name);
+		tts_engine *engine = entry.engine.get();
 		if (!engine || !engine->is_available()) continue;
-		engine->refresh_voices();
+		if (relist_engines) tts_relist_voices(entry);
+		else tts_follow_engine_voices(entry);
+		listed_relists[name] = entry.relists;
 		engine_default_voice[name] = engine->get_current_voice();
 		int voice_count = engine->get_voice_count();
 		for (int i = 0; i < voice_count; i++) {

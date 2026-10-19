@@ -16,6 +16,7 @@
 #include <vector>
 #include <memory>
 #include <functional>
+#include <unordered_map>
 #include <queue>
 #include <mutex>
 #include <atomic>
@@ -74,6 +75,7 @@ public:
 	virtual bool reset_volume() { return false; }
 	virtual bool reset_voice() { return false; }
 	virtual void refresh_voices() {} // Lists the installed voices again where the engine keeps a list of its own, as voices can be installed or removed while the program runs. Their indices can change.
+	virtual uint64_t voices_generation() { return 0; } // Changes when the engine's installed voices may have changed, where the engine can tell; see tts_voice::follow_installed_voices().
 };
 
 class tts_engine_impl : public tts_engine {
@@ -129,6 +131,7 @@ class tts_voice {
 	bool all_engines; // Whether engine_names are all the registered engines rather than a list the script gave, so that an engine registered later joins them.
 	std::string followed_engine; // The preferred engine as it was when the default voice was last picked; see follow_preferred_engine().
 	std::string relisted_for; // The voice, missing from the list, that the list was last made again for; see platform_voice_index().
+	std::unordered_map<std::string, uint64_t> listed_relists; // Of each engine this object last listed voices from, how many times the engine's own list had been made again then; see follow_installed_voices().
 	std::shared_ptr<tts_engine> current_engine; // The single live (bound) engine backing the currently selected voice, or null if nothing has been used yet.
 	std::string current_engine_name;
 	enum voice_enum_state { VOICES_NONE, VOICES_DEFAULT_ONLY, VOICES_FULL }; // How much of the voice list has been built so far.
@@ -149,6 +152,8 @@ class tts_voice {
 	void ensure_default(); // Bind only the default/preferred engine and select its default voice (enough to speak); does not touch other engines.
 	void ensure_enumerated(); // Build the full flattened voice list across all engines (needed to list or select voices).
 	void follow_preferred_engine(); // Without a voice the script chose, moves to the default voice of the engine the platform prefers when the user changed that engine.
+	void follow_installed_voices(); // Lists the voices again when an engine reports that its installed voices may have changed.
+	bool make_voice_list(bool relist_engines); // What refresh() does; the engines' own lists are made again first only with relist_engines, and otherwise only where an engine reports a change.
 	void sync_engine(shared_engine_entry &entry, bool force); // Make the shared engine carry exactly this object's settings: the values the script set, and the platform defaults for everything else. Does nothing when the engine already carries them, unless forced.
 	tts_engine *active_engine(bool force_sync = false); // Resolves the program-wide shared engine for the current voice, syncs our settings onto it, and returns it (or null on failure).
 	int platform_voice_index(); // When the script has not chosen a voice: the index in voices of the voice the engine is actually speaking with, or -1 if the engine cannot say or that voice is not in the list.
