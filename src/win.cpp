@@ -84,6 +84,7 @@ bool sapi5_engine::set_voice(int voice) {
 	if (!sb_sapi_set_voice(inst, voice)) return false;
 	return true;
 }
+bool sapi5_engine::reset_voice() { return sb_sapi_reset_voice(inst); }
 int sapi5_engine::get_current_voice() { return sb_sapi_get_voice(inst); }
 
 static Poco::AtomicFlag g_sr_loaded;
