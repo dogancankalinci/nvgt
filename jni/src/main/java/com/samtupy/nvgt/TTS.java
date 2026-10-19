@@ -378,7 +378,8 @@ public class TTS {
 	}
 	public TTS() { this(null); }
 
-	public boolean isActive() { return this.isTTSInitialized; }
+	// An engine whose app was removed while this object used it is not active any more.
+	public boolean isActive() { return isTTSInitialized && (enginePackage == null || isEngineInstalled(enginePackage)); }
 	public boolean isSpeaking() { return isActive()? tts.isSpeaking() : false; }
 
 	public boolean speak(String text, boolean interrupt) {
