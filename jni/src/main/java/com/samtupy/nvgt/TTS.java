@@ -1,6 +1,8 @@
 package com.samtupy.nvgt;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.Activity;
+import android.app.Application;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -15,9 +17,11 @@ import android.speech.tts.TextToSpeech.OnInitListener;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import android.util.Log;
+import android.view.ViewTreeObserver;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import java.io.File;
+import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.List;
@@ -127,7 +131,18 @@ public class TTS {
 	private boolean rateExplicit = false, pitchExplicit = false, volumeExplicit = false, panExplicit = false;
 	// TextToSpeech cannot clear a rate or pitch once one has been set. After such a value is reset we therefore re-apply the current system value before each utterance instead (see followSystemSettings()).
 	private boolean ratePinned = false, pitchPinned = false;
-	private Voice defaultVoice; // The voice TextToSpeech selected from the user's settings when it connected, which resetVoice() restores.
+	private Voice defaultVoice; // The voice the user's settings select, as TextToSpeech took it while connecting and followDefaultVoice() since, which resetVoice() restores.
+	private volatile Voice chosenVoice; // The voice a script set, if any.
+	// While no voice was chosen, the voice follows the user's settings as they are now: the language set for the engine, or
+	// the phone's, and the voice the engine itself names as its default for it. TextToSpeech looks both up only as it
+	// connects and then names that voice in every request, so a change made while the app runs went unheard, and unreported,
+	// until it started again. The language settings are read before every utterance, which costs nothing while they are
+	// unchanged. The engine's own default voice changes only in the engine's settings, which take the user out of the app's
+	// window, so it is looked up again once the window has had focus back (see followDefaultVoice()).
+	private final Object followLock = new Object(); // Guards chosenVoice changes, defaultVoice and the two below.
+	private String followedSettings; // The language settings the voice was last brought in line with, null to look again.
+	private int followedFocus = -1; // focusGeneration when it was.
+	private static volatile int focusGeneration = 0; // Raised, on the main thread only, each time an app window gains focus.
 	private volatile boolean isTTSInitialized = false;
 	private volatile int ttsInitStatus = TextToSpeech.ERROR; // status handed off from onInit (main thread) to the constructor via the latch.
 	private CountDownLatch isTTSInitializedLatch;
@@ -172,8 +187,51 @@ public class TTS {
 		return false;
 	}
 
+	// Counts the times a window of the app gains focus, as it does when the user comes back from settings, also from a
+	// window beside it. Activities are watched as they resume, so one that replaces another is watched too.
+	private static boolean focusWatchInstalled = false;
+	private static synchronized void installFocusWatch() {
+		if (focusWatchInstalled) return;
+		Context context = SDL.getContext();
+		if (context == null) return;
+		final Application application = (Application) context.getApplicationContext();
+		if (application == null) return;
+		focusWatchInstalled = true;
+		final ViewTreeObserver.OnWindowFocusChangeListener focusListener = hasFocus -> {
+			if (hasFocus) focusGeneration++;
+		};
+		final Set<Activity> watched = Collections.newSetFromMap(new java.util.WeakHashMap<>()); // Used on the main thread only.
+		final Runnable watchActivity = () -> {
+			if (!(context instanceof Activity)) return;
+			Activity activity = (Activity) context;
+			if (!watched.add(activity)) return;
+			try {
+				activity.getWindow().getDecorView().getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
+			} catch (Exception e) {}
+		};
+		new android.os.Handler(Looper.getMainLooper()).post(() -> {
+			watchActivity.run();
+			application.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+				@Override public void onActivityResumed(Activity activity) {
+					focusGeneration++;
+					if (!watched.add(activity)) return;
+					try {
+						activity.getWindow().getDecorView().getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
+					} catch (Exception e) {}
+				}
+				@Override public void onActivityCreated(Activity activity, Bundle savedInstanceState) {}
+				@Override public void onActivityStarted(Activity activity) {}
+				@Override public void onActivityPaused(Activity activity) {}
+				@Override public void onActivityStopped(Activity activity) {}
+				@Override public void onActivitySaveInstanceState(Activity activity, Bundle outState) {}
+				@Override public void onActivityDestroyed(Activity activity) {}
+			});
+		});
+	}
+
 	public TTS(String enginePkg) {
 		installConnectionGuard();
+		installFocusWatch();
 		Context context = SDL.getContext();
 		enginePackage = enginePkg;
 		isTTSInitializedLatch = new CountDownLatch(1);
@@ -193,6 +251,10 @@ public class TTS {
 				isTTSInitializedLatch.countDown();
 			}
 		};
+		synchronized (followLock) { // The settings the connection takes its voice from, read before it does.
+			followedSettings = languageSettings();
+			followedFocus = focusGeneration;
+		}
 		try {
 			tts = enginePackage != null ? new TextToSpeech(context, listener, enginePackage) : new TextToSpeech(context, listener);
 		} catch (Exception e) {
@@ -238,6 +300,7 @@ public class TTS {
 		if (!isActive()) return false;
 		if (text.length() > tts.getMaxSpeechInputLength()) return false;
 		followSystemSettings();
+		followDefaultVoice();
 		return tts.speak(text, interrupt? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD, utteranceParams(), null) == TextToSpeech.SUCCESS;
 	}
 	// Per-utterance parameters: only the ones a script set, so the service uses its own defaults for the rest.
@@ -272,10 +335,43 @@ public class TTS {
 			if (pitch != ttsPitch && tts.setPitch(pitch) == TextToSpeech.SUCCESS) ttsPitch = pitch;
 		}
 	}
+	// The language setting of every engine (Settings.Secure.TTS_DEFAULT_LOCALE, hidden from the SDK but readable by apps), and
+	// the phone's language, which an engine without one of its own speaks.
+	private static String languageSettings() {
+		String setting = null;
+		try {
+			setting = Settings.Secure.getString(SDL.getContext().getContentResolver(), "tts_default_locale");
+		} catch (Exception e) {}
+		return setting + "|" + Locale.getDefault().toLanguageTag();
+	}
+	// Brings the voice in line with the user's settings while no voice was chosen (see followedSettings): the engine's
+	// default voice for its language as the settings name it now, as TextToSpeech would have taken it while connecting. An
+	// engine that names no voice for that language keeps the one it has.
+	private void followDefaultVoice() {
+		if (chosenVoice != null || !isActive()) return;
+		String settings = languageSettings();
+		int focus = focusGeneration;
+		synchronized (followLock) {
+			if (chosenVoice != null || (focus == followedFocus && settings.equals(followedSettings))) return;
+			followedSettings = settings;
+			followedFocus = focus;
+			TextToSpeech target = tts;
+			try {
+				Voice voice = target.getDefaultVoice();
+				if (voice == null) return;
+				defaultVoice = voice;
+				listVoice(voice);
+				Voice current = target.getVoice();
+				if (current == null || !current.getName().equals(voice.getName())) target.setVoice(voice);
+			} catch (Exception e) {}
+		}
+	}
 	public boolean silence() { return isActive()? tts.stop() == TextToSpeech.SUCCESS : false; }
 	public String getVoice() { 
-		if (!isActive() || tts.getVoice() == null) return null;
-		return tts.getVoice().getName(); 
+		if (!isActive()) return null;
+		followDefaultVoice();
+		Voice voice = tts.getVoice();
+		return voice != null? voice.getName() : null;
 	}
 
 	public boolean setRate(float rate) {
@@ -318,8 +414,14 @@ public class TTS {
 		return true;
 	}
 	public boolean resetVoice() {
-		if (!isActive() || defaultVoice == null) return false;
-		return tts.setVoice(defaultVoice) == TextToSpeech.SUCCESS;
+		if (!isActive()) return false;
+		synchronized (followLock) {
+			if (defaultVoice == null || tts.setVoice(defaultVoice) != TextToSpeech.SUCCESS) return false;
+			chosenVoice = null;
+			followedSettings = null; // The settings may have changed while the voice was chosen.
+		}
+		followDefaultVoice();
+		return true;
 	}
 
 	@Override
@@ -341,8 +443,12 @@ public class TTS {
 		Set<Voice> voices = tts.getVoices();
 		if (voices == null) return false;
 		for (Voice voice : voices) {
-			if (voice.getName().equals(name))
-				return tts.setVoice(voice) == TextToSpeech.SUCCESS;
+			if (!voice.getName().equals(name)) continue;
+			synchronized (followLock) {
+				if (tts.setVoice(voice) != TextToSpeech.SUCCESS) return false;
+				chosenVoice = voice;
+			}
+			return true;
 		}
 		return false;
 	}
@@ -378,17 +484,16 @@ public class TTS {
 				}
 			}
 			// The voice the user's settings selected is listed even when the filter above would drop it (a network voice, for instance), so that the current voice can always be reported.
-			if (defaultVoice != null) {
-				boolean listed = false;
-				for (Voice voice : availableVoices) {
-					if (voice.getName().equals(defaultVoice.getName())) {
-						listed = true;
-						break;
-					}
-				}
-				if (!listed) availableVoices.add(defaultVoice);
-			}
+			if (defaultVoice != null) listVoice(defaultVoice);
 		} catch (Exception e) {}
+	}
+	// Adds a voice the user's settings selected to the list when it isn't there, at its end, so that indices stay as they were.
+	private void listVoice(Voice voice) {
+		if (availableVoices == null) return;
+		for (Voice listed : availableVoices) {
+			if (listed.getName().equals(voice.getName())) return;
+		}
+		availableVoices.add(voice);
 	}
 
 	// Set up permanent UtteranceProgressListener for PCM synthesis
@@ -455,11 +560,17 @@ public class TTS {
 	}
 	public boolean setVoiceByIndex(int index) {
 		if (!isActive() || availableVoices == null || index < 0 || index >= availableVoices.size()) return false;
-		return tts.setVoice(availableVoices.get(index)) == TextToSpeech.SUCCESS;
+		Voice voice = availableVoices.get(index);
+		synchronized (followLock) {
+			if (tts.setVoice(voice) != TextToSpeech.SUCCESS) return false;
+			chosenVoice = voice;
+		}
+		return true;
 	}
 	// The voice TextToSpeech is actually speaking with: the one a script set, otherwise the one it took from the user's settings. -1 if it has none, which happens when the engine doesn't support the language the settings name.
 	public int getCurrentVoiceIndex() {
 		if (!isActive() || availableVoices == null) return -1;
+		followDefaultVoice();
 		Voice current;
 		try {
 			current = tts.getVoice();
@@ -491,6 +602,7 @@ public class TTS {
 
 		// Start synthesis - using speak with synthesis callbacks
 		followSystemSettings();
+		followDefaultVoice();
 		int result = tts.synthesizeToFile(text, utteranceParams(), new File(SDL.getContext().getCacheDir(), "nvgt_speech.wav"), currentPcmUtteranceId);
 		if (result != TextToSpeech.SUCCESS) {
 			currentPcmUtteranceId = null;
