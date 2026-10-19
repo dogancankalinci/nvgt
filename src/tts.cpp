@@ -296,16 +296,23 @@ tts_engine *tts_voice::active_engine(bool force_sync) {
 	return entry.engine.get();
 }
 int tts_voice::platform_voice_index() {
-	tts_engine *engine = active_engine();
-	voice_info *voice = get_voice_info(current_voice_index);
-	if (!engine || !voice) return -1;
-	int engine_voice = engine->get_current_voice();
-	if (engine_voice < 0) return -1;
-	string engine_name = voice->engine_name;
-	for (size_t i = 0; i < voices.size(); i++) {
-		if (voices[i].engine_name != engine_name || voices[i].engine_voice_index != engine_voice) continue;
-		current_voice_index = i;
-		return i;
+	for (int attempt = 0; attempt < 2; attempt++) {
+		tts_engine *engine = active_engine();
+		voice_info *voice = get_voice_info(current_voice_index);
+		if (!engine || !voice) return -1;
+		int engine_voice = engine->get_current_voice();
+		if (engine_voice < 0) return -1;
+		string engine_name = voice->engine_name;
+		for (size_t i = 0; i < voices.size(); i++) {
+			if (voices[i].engine_name != engine_name || voices[i].engine_voice_index != engine_voice) continue;
+			current_voice_index = i;
+			return i;
+		}
+		// The user's settings can select a voice the list was made without, one installed while the program runs for instance, or on Android a voice of the language the user chose since that needs a network connection: the list is made again once for each such voice, and the voice looked for in it.
+		string unlisted = engine_name + '\n' + engine->get_voice_name(engine_voice) + '\n' + engine->get_voice_language(engine_voice);
+		if (voice_set || voice_state != VOICES_FULL || unlisted == relisted_for) return -1;
+		relisted_for = unlisted;
+		refresh();
 	}
 	return -1;
 }
