@@ -44,7 +44,7 @@ public:
 	float defaultRate, defaultVolume, defaultPitch;
 	bool rateSet = false, volumeSet = false, pitchSet = false;
 	AVSpeechSynthesizer* synth;
-	AVSpeechSynthesisVoice* currentVoice; // Only non-nil once a voice was chosen; while nil, the system's default voice speaks.
+	AVSpeechSynthesisVoice* currentVoice; // Only non-nil once a voice was chosen; while nil, the system's default voice speaks. Retained, since the voice list it came from can be replaced (see refreshVoices()).
 	NSArray<AVSpeechSynthesisVoice *> *voices;
 	Impl() : currentVoice(nil) {
 		voices = [[AVSpeechSynthesisVoice speechVoices] retain];
@@ -54,12 +54,26 @@ public:
 	Impl(const std::string& language) : currentVoice(nil) {
 		voices = [[AVSpeechSynthesisVoice speechVoices] retain];
 		NSString *nslanguage = [NSString stringWithUTF8String:language.c_str()];
-		currentVoice = [AVSpeechSynthesisVoice voiceWithLanguage:nslanguage]; // nil if there is none, which leaves the system default voice in charge.
+		chooseVoice([AVSpeechSynthesisVoice voiceWithLanguage:nslanguage]); // nil if there is none, which leaves the system default voice in charge.
 		readDefaults();
 		synth = [[AVSpeechSynthesizer alloc] init];
 	}
 	~Impl() {
 		if (voices) [voices release];
+		[currentVoice release];
+	}
+	void chooseVoice(AVSpeechSynthesisVoice* voice) {
+		[voice retain];
+		[currentVoice release];
+		currentVoice = voice;
+	}
+	// Lists the installed voices again, as voices can be downloaded or removed while the program runs.
+	void refreshVoices() {
+		@autoreleasepool {
+			NSArray<AVSpeechSynthesisVoice *> *listed = [[AVSpeechSynthesisVoice speechVoices] retain];
+			[voices release];
+			voices = listed;
+		}
 	}
 	void readDefaults() {
 		AVSpeechUtterance* utterance = [[AVSpeechUtterance alloc] initWithString:@""];
@@ -90,7 +104,7 @@ public:
 	void resetRate() { rate = defaultRate; rateSet = false; }
 	void resetVolume() { volume = defaultVolume; volumeSet = false; }
 	void resetPitch() { pitch = defaultPitch; pitchSet = false; }
-	void resetVoice() { currentVoice = nil; }
+	void resetVoice() { chooseVoice(nil); }
 	bool speak(const std::string& text, bool interrupt) {
 		if ((interrupt || text.empty()) && synth.isSpeaking)[synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
 		if (text.empty()) return interrupt;
@@ -145,7 +159,7 @@ public:
 		NSString *nsname = [NSString stringWithUTF8String:name.c_str()];
 		for (AVSpeechSynthesisVoice *voice in voices) {
 			if (![voice.name isEqualToString:nsname]) continue;
-			currentVoice = voice;
+			chooseVoice(voice);
 			break;
 		}
 	}
@@ -153,7 +167,7 @@ public:
 		NSString *nslanguage = [NSString stringWithUTF8String:language.c_str()];
 		for (AVSpeechSynthesisVoice *voice in voices) {
 			if (![voice.language isEqualToString:nslanguage]) continue;
-			currentVoice = voice;
+			chooseVoice(voice);
 			break;
 		}
 	}
@@ -171,14 +185,9 @@ public:
 		return result == NSNotFound? -1 : result;
 	}
 	bool setVoiceByIndex(NSUInteger index) {
-		AVSpeechSynthesisVoice *oldVoice = currentVoice;
-		@try {
-			currentVoice = [voices objectAtIndex:index];
-			return true;
-		} @catch (NSException *exception) {
-			currentVoice = oldVoice;
-			return false;
-		}
+		if (index >= voices.count) return false;
+		chooseVoice([voices objectAtIndex:index]);
+		return true;
 	}
 	std::string getVoiceName(NSUInteger index) {
 		@try { return [[voices objectAtIndex:index].name UTF8String]; }
@@ -249,6 +258,7 @@ bool AVTTSVoice::reset_rate() { if (!impl) return false; impl->resetRate(); retu
 bool AVTTSVoice::reset_pitch() { if (!impl) return false; impl->resetPitch(); return true; }
 bool AVTTSVoice::reset_volume() { if (!impl) return false; impl->resetVolume(); return true; }
 bool AVTTSVoice::reset_voice() { if (!impl) return false; impl->resetVoice(); return true; }
+void AVTTSVoice::refresh_voices() { if (impl) impl->refreshVoices(); }
 std::string AVTTSVoice::getCurrentLanguage() const {
 	return impl->getCurrentLanguage();
 }

@@ -501,6 +501,7 @@ bool tts_voice::refresh() {
 		// Resolve through the program-wide cache: each engine is bound at most once, ever, and reused here. An engine that refuses to bind is cached as unavailable and simply contributes no voices instead of taking down the whole list.
 		tts_engine *engine = tts_get_shared_engine(name).engine.get();
 		if (!engine || !engine->is_available()) continue;
+		engine->refresh_voices();
 		engine_default_voice[name] = engine->get_current_voice();
 		int voice_count = engine->get_voice_count();
 		for (int i = 0; i < voice_count; i++) {

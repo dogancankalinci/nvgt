@@ -66,7 +66,7 @@ class android_tts_engine : public tts_engine_impl {
 	jmethodID midSpeakPcm, midGetPcmSampleRate, midGetPcmAudioFormat, midGetPcmChannelCount;
 	jmethodID midGetVoiceCount, midGetVoiceName, midGetVoiceLanguage, midSetVoiceByIndex, midGetCurrentVoiceIndex;
 	jmethodID midGetEngineLabel;
-	jmethodID midResetRate, midResetPitch, midResetVolume, midResetVoice;
+	jmethodID midResetRate, midResetPitch, midResetVolume, midResetVoice, midRefreshVoices;
 	JNIEnv *env;
 	jobject TTSObj;
 	std::string engine_package;
@@ -99,4 +99,5 @@ public:
 	virtual bool reset_pitch() override;
 	virtual bool reset_volume() override;
 	virtual bool reset_voice() override;
+	virtual void refresh_voices() override;
 };
