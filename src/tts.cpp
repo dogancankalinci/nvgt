@@ -116,6 +116,8 @@ public:
 static vector<string> engine_names;
 static unordered_map<string, tts_engine_factory> engine_registry;
 static string preferred_engine_name;
+static std::recursive_mutex g_tts_preferred_mutex; // Guards preferred_engine_reader and preferred_engine_name.
+static std::function<string()> preferred_engine_reader;
 bool tts_engine_register(const string &name, tts_engine_factory factory) {
 	if (engine_registry.find(name) != engine_registry.end()) return false;
 	engine_registry[name] = factory;
@@ -125,6 +127,26 @@ bool tts_engine_register(const string &name, tts_engine_factory factory) {
 
 vector<string> tts_get_engine_names() { return engine_names; }
 void tts_set_preferred_engine(const string &name) { preferred_engine_name = name; }
+void tts_set_preferred_engine_reader(std::function<string()> reader) {
+	std::lock_guard<std::recursive_mutex> lock(g_tts_preferred_mutex);
+	preferred_engine_reader = std::move(reader);
+}
+// The engine the platform prefers as the user has it set now, where they can change it while the program runs; empty elsewhere and when it can't be read.
+static string tts_live_preferred_engine() {
+	std::function<string()> reader;
+	{
+		std::lock_guard<std::recursive_mutex> lock(g_tts_preferred_mutex);
+		reader = preferred_engine_reader;
+	}
+	return reader? reader() : "";
+}
+// The engine the platform prefers: as it is set now, otherwise as it was when the engines were registered.
+static string tts_preferred_engine() {
+	string name = tts_live_preferred_engine();
+	if (!name.empty()) return name;
+	std::lock_guard<std::recursive_mutex> lock(g_tts_preferred_mutex);
+	return preferred_engine_name;
+}
 
 shared_ptr<tts_engine> tts_create_engine(const string &name) {
 	auto it = engine_registry.find(name);
@@ -165,7 +187,7 @@ static void register_builtin_engines() {
 }
 
 // tts_voice implementation
-tts_voice::tts_voice(const string &engine_list) : RefCount(1), voice_state(VOICES_NONE), current_voice_index(-1), nvgt_rate(0), nvgt_pitch(0), nvgt_volume(0), rate_set(false), pitch_set(false), volume_set(false), voice_set(false), id(++g_next_tts_voice_id) {
+tts_voice::tts_voice(const string &engine_list) : RefCount(1), all_engines(engine_list.empty()), voice_state(VOICES_NONE), current_voice_index(-1), nvgt_rate(0), nvgt_pitch(0), nvgt_volume(0), rate_set(false), pitch_set(false), volume_set(false), voice_set(false), id(++g_next_tts_voice_id) {
 	if (engine_registry.empty()) register_builtin_engines();
 	speaking.clear();
 	if (engine_list.empty()) engine_names = tts_get_engine_names();
@@ -182,9 +204,14 @@ voice_info *tts_voice::get_voice_info(int voice_index) {
 	return &voices[voice_index];
 }
 void tts_voice::ensure_default() {
-	if (voice_state != VOICES_NONE) return;
+	if (voice_state != VOICES_NONE) {
+		follow_preferred_engine();
+		return;
+	}
+	string pref = tts_preferred_engine();
+	followed_engine = pref;
+	if (all_engines) engine_names = tts_get_engine_names(); // The preferred engine can be one installed since.
 	// Fast path for the common case (speak with the default voice): bind ONLY the preferred/default engine and select its default voice, so we never instantiate or bind every installed engine just to start speaking. Full cross-engine enumeration is deferred until the script actually lists or selects voices.
-	string pref = preferred_engine_name;
 	if (pref.empty()) for (const string &name : engine_names) if (name != "fallback") { pref = name; break; }
 	if (pref.empty() && !engine_names.empty()) pref = engine_names.front();
 	shared_engine_entry *entry = pref.empty()? nullptr : &tts_get_shared_engine(pref);
@@ -204,7 +231,22 @@ void tts_voice::ensure_default() {
 	current_engine_name = pref;
 	voice_state = VOICES_DEFAULT_ONLY;
 }
-void tts_voice::ensure_enumerated() { if (voice_state != VOICES_FULL) refresh(); }
+void tts_voice::ensure_enumerated() {
+	if (voice_state != VOICES_FULL) refresh();
+	else follow_preferred_engine();
+}
+// The user can change the preferred engine while the program runs, as Android's preferred engine setting. Without a voice the script chose, the object then moves to that engine's default voice, as it would have started with it, once, so that an engine that can't speak is not tried again on every call.
+void tts_voice::follow_preferred_engine() {
+	if (voice_set || voice_state == VOICES_NONE) return;
+	string preferred = tts_live_preferred_engine();
+	if (preferred.empty() || preferred == followed_engine) return; // An engine setting that can't be read now changes nothing.
+	if (voice_state == VOICES_FULL) {
+		refresh(); // Lists any engine installed since too, and picks the preferred engine's default voice.
+		return;
+	}
+	voice_state = VOICES_NONE;
+	ensure_default();
+}
 void tts_voice::sync_engine(shared_engine_entry &entry, bool force) {
 	tts_engine *engine = entry.engine.get();
 	if (!engine || (!force && entry.owner == id)) return;
@@ -442,6 +484,9 @@ bool tts_voice::get_speaking() {
 }
 bool tts_voice::refresh() {
 	voice_state = VOICES_FULL;
+	string preferred = tts_preferred_engine();
+	followed_engine = preferred;
+	if (all_engines) engine_names = tts_get_engine_names(); // Including any registered since, as an engine installed while the program runs is when it becomes the preferred one.
 	string old_voice_name, old_engine_name;
 	bool had_voice = false;
 	if (current_voice_index >= 0 && current_voice_index < static_cast<int>(voices.size())) {
@@ -476,8 +521,8 @@ bool tts_voice::refresh() {
 	if (current_voice_index < 0 && !voices.empty()) {
 		// Pick an initial voice: prefer the configured/default engine, then the first non-fallback engine, then anything.
 		string chosen_engine;
-		if (!preferred_engine_name.empty()) {
-			for (const string &name : engine_names) if (name == preferred_engine_name) { chosen_engine = name; break; }
+		if (!preferred.empty()) {
+			for (const string &name : engine_names) if (name == preferred) { chosen_engine = name; break; }
 		}
 		if (chosen_engine.empty()) for (const auto &v : voices) if (v.engine_name != "fallback") { chosen_engine = v.engine_name; break; }
 		if (chosen_engine.empty()) chosen_engine = voices.front().engine_name;

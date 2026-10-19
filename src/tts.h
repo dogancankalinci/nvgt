@@ -111,6 +111,7 @@ bool tts_engine_register(const std::string &name, tts_engine_factory factory);
 std::vector<std::string> tts_get_engine_names();
 std::shared_ptr<tts_engine> tts_create_engine(const std::string &name);
 void tts_set_preferred_engine(const std::string &name);
+void tts_set_preferred_engine_reader(std::function<std::string()> reader); // Where the user can change the preferred engine while the program runs: reads it as it is now, an empty string when it can't.
 
 struct voice_info {
 	std::string engine_name; // Which registered engine this voice belongs to; the engine object itself is created lazily (see tts_voice::active_engine).
@@ -124,6 +125,8 @@ struct shared_engine_entry;
 class tts_voice {
 	int RefCount;
 	std::vector<std::string> engine_names; // Candidate engines this voice may draw from. Engine objects are NOT instantiated here; binding is deferred until a voice is actually selected/used.
+	bool all_engines; // Whether engine_names are all the registered engines rather than a list the script gave, so that an engine registered later joins them.
+	std::string followed_engine; // The preferred engine as it was when the default voice was last picked; see follow_preferred_engine().
 	std::shared_ptr<tts_engine> current_engine; // The single live (bound) engine backing the currently selected voice, or null if nothing has been used yet.
 	std::string current_engine_name;
 	enum voice_enum_state { VOICES_NONE, VOICES_DEFAULT_ONLY, VOICES_FULL }; // How much of the voice list has been built so far.
@@ -143,6 +146,7 @@ class tts_voice {
 	voice_info *get_voice_info(int voice_index);
 	void ensure_default(); // Bind only the default/preferred engine and select its default voice (enough to speak); does not touch other engines.
 	void ensure_enumerated(); // Build the full flattened voice list across all engines (needed to list or select voices).
+	void follow_preferred_engine(); // Without a voice the script chose, moves to the default voice of the engine the platform prefers when the user changed that engine.
 	void sync_engine(shared_engine_entry &entry, bool force); // Make the shared engine carry exactly this object's settings: the values the script set, and the platform defaults for everything else. Does nothing when the engine already carries them, unless forced.
 	tts_engine *active_engine(bool force_sync = false); // Resolves the program-wide shared engine for the current voice, syncs our settings onto it, and returns it (or null on failure).
 	int platform_voice_index(); // When the script has not chosen a voice: the index in voices of the voice the engine is actually speaking with, or -1 if the engine cannot say or that voice is not in the list.
