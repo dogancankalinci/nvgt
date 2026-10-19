@@ -1,0 +1,19 @@
+diff --git a/sdk/angelscript/source/as_config.h b/sdk/angelscript/source/as_config.h
+index 3187fb8..8d4ecbb 100644
+--- a/sdk/angelscript/source/as_config.h
++++ b/sdk/angelscript/source/as_config.h
+@@ -1231,8 +1231,12 @@
+ 			#undef AS_NO_THISCALL_FUNCTOR_METHOD
+ 
+ 			#if (!defined(__LP64__))
+-				// TODO: The stack unwind on exceptions currently fails due to the assembler code in as_callfunc_arm_gcc.S
+-				#define AS_NO_EXCEPTIONS
++				// ALTERED: AS_NO_EXCEPTIONS is no longer defined here. NVGT links its own copy of the soft-float routines in
++				// as_callfunc_arm_gcc.S (dep/as_callfunc_arm_unwind.S), which carries ARM EHABI unwind information, so a C++
++				// exception thrown by a registered function unwinds through them to the catch in CallSystemFunction and
++				// becomes a script exception, as on every other platform.
++				// Without the catch it left asIScriptContext::Execute as a C++ exception and the application's
++				// translate-exception callback could not even be set (asNOT_SUPPORTED).
+ 
+ 				#define THISCALL_RETURN_SIMPLE_IN_MEMORY_MIN_SIZE 2
+ 				#define CDECL_RETURN_SIMPLE_IN_MEMORY_MIN_SIZE 2
