@@ -63,6 +63,7 @@ float sapi5_engine::get_rate() { return sb_sapi_get_rate(inst); }
 float sapi5_engine::get_pitch() { return sb_sapi_get_pitch(inst); }
 float sapi5_engine::get_volume() { return sb_sapi_get_volume(inst); }
 void sapi5_engine::set_rate(float rate) { sb_sapi_set_rate(inst, rate); }
+bool sapi5_engine::reset_rate() { return sb_sapi_reset_rate(inst); }
 void sapi5_engine::set_pitch(float pitch) { sb_sapi_set_pitch(inst, pitch); }
 void sapi5_engine::set_volume(float volume) { sb_sapi_set_volume(inst, volume); }
 bool sapi5_engine::get_rate_range(float& minimum, float& midpoint, float& maximum) { minimum = -10; midpoint = 0; maximum = 10; return true; }
