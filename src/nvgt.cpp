@@ -350,6 +350,7 @@ protected:
 	void uninitialize() override {
 		g_shutting_down = true;
 		script_threads_stop(); // When the script ended without its module being discarded (preglobals() returning false, a failure), the threads it started run on the engine shut down below.
+		notify_nvgt_plugins_shutdown(); // After the script threads have ended, so that no script code is left running in what a plugin lets go of.
 		Application::uninitialize();
 		#ifdef _WIN32
 		timeEndPeriod(1);
