@@ -50,6 +50,7 @@
 #include "random_interface.h"    // cleanup_default_random()
 #include "serialize.h" // current location of g_StringTypeid (subject to change)
 #include "sound.h"
+#include "threading.h" // script_threads_stop()
 #include "tts.h"
 #include "UI.h" // message
 #include "version.h"
@@ -348,6 +349,7 @@ protected:
 	#endif
 	void uninitialize() override {
 		g_shutting_down = true;
+		script_threads_stop(); // When the script ended without its module being discarded (preglobals() returning false, a failure), the threads it started run on the engine shut down below.
 		Application::uninitialize();
 		#ifdef _WIN32
 		timeEndPeriod(1);
@@ -358,9 +360,12 @@ protected:
 		uninit_sound();
 		anticheat_deinit();
 		cleanup_default_random();
-		if (g_ScriptEngine)
+		// Left as it is while a script thread still runs, in a long call or waiting for something that never comes: the program is ending, and the thread would find the engine gone. See script_threads_stop().
+		if (g_ScriptEngine && script_threads_release_engine()) {
+			release_context_pool();
 			g_ScriptEngine->ShutDownAndRelease();
-		g_ScriptEngine = nullptr;
+			g_ScriptEngine = nullptr;
+		}
 	}
 };
 

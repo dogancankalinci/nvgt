@@ -923,6 +923,12 @@ int LoadCompiledExecutable(asIScriptEngine *engine) {
 	#endif // __ANDROID__
 }
 #endif
+// Again before the engine is shut down, for the contexts of the script threads that ended since the module was discarded.
+void release_context_pool() {
+	ScopedLock<Mutex> l(g_ctxPoolMutex);
+	for (asIScriptContext *pooled : g_ctxPool) pooled->Release();
+	g_ctxPool.clear();
+}
 int ExecuteScript(asIScriptEngine *engine, const string &scriptFile) {
 	auto_chdir();
 	asIScriptModule *mod = engine->GetModule("nvgt_game", asGM_ONLY_IF_EXISTS);
@@ -1004,9 +1010,10 @@ int ExecuteScript(asIScriptEngine *engine, const string &scriptFile) {
 		delete g_ctxMgr;
 		g_ctxMgr = 0;
 	}
-	g_ctxPool.clear();
 	mod->Discard();
 	engine->GarbageCollect();
+	script_threads_stop(); // See there. Not before the module's destructors have run, which can be what ends the script's threads, and waits for them.
+	release_context_pool();
 	return retcode;
 }
 
