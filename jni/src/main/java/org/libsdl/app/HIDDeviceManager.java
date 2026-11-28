@@ -54,7 +54,7 @@ public class HIDDeviceManager {
     private HashMap<Integer, HIDDevice> mDevicesById = new HashMap<Integer, HIDDevice>();
     private HashMap<BluetoothDevice, HIDDeviceBLESteamController> mBluetoothDevices = new HashMap<BluetoothDevice, HIDDeviceBLESteamController>();
     private int mNextDeviceId = 0;
-    private SharedPreferences mSharedPreferences = null;
+    private volatile SharedPreferences mSharedPreferences = null;
     private boolean mIsChromebook = false;
     private UsbManager mUsbManager;
     private Handler mHandler;
@@ -107,17 +107,24 @@ public class HIDDeviceManager {
 
         HIDDeviceRegisterCallback();
 
-        mSharedPreferences = mContext.getSharedPreferences("hidapi", Context.MODE_PRIVATE);
-        mIsChromebook = SDLActivity.isChromebook();
+        // The device ids and whether this is a Chromebook are looked up when SDL starts looking for devices (initialize(), on
+        // SDL's thread) rather than here, in onCreate on the main thread: the first value read from the preferences waits there
+        // for the file to be read, and SDLActivity.isChromebook() asks the package manager twice over binder.
+    }
 
-//        if (shouldClear) {
-//            SharedPreferences.Editor spedit = mSharedPreferences.edit();
-//            spedit.clear();
-//            spedit.apply();
-//        }
-//        else
-        {
-            mNextDeviceId = mSharedPreferences.getInt("next_device_id", 0);
+    // Reads the preferences that keep the device ids, unless that was done, without holding this object's lock, which
+    // setFrozen() takes on the main thread.
+    private void loadPreferences() {
+        if (mSharedPreferences != null) {
+            return;
+        }
+        SharedPreferences preferences = mContext.getSharedPreferences("hidapi", Context.MODE_PRIVATE);
+        int nextDeviceId = preferences.getInt("next_device_id", 0);
+        synchronized (this) {
+            if (mSharedPreferences == null) {
+                mNextDeviceId = nextDeviceId;
+                mSharedPreferences = preferences;
+            }
         }
     }
 
@@ -125,7 +132,8 @@ public class HIDDeviceManager {
         return mContext;
     }
 
-    int getDeviceIDForIdentifier(String identifier) {
+    synchronized int getDeviceIDForIdentifier(String identifier) {
+        loadPreferences(); // Done already by initialize(), which comes before any device is found.
         SharedPreferences.Editor spedit = mSharedPreferences.edit();
 
         int result = mSharedPreferences.getInt(identifier, 0);
@@ -396,6 +404,8 @@ public class HIDDeviceManager {
             return;
         }
 
+        mIsChromebook = SDLActivity.isChromebook();
+
         // Find bonded bluetooth controllers and create SteamControllers for them
         mBluetoothManager = (BluetoothManager)mContext.getSystemService(Context.BLUETOOTH_SERVICE);
         if (mBluetoothManager == null) {
@@ -591,6 +601,7 @@ public class HIDDeviceManager {
     boolean initialize(boolean usb, boolean bluetooth) {
         Log.v(TAG, "initialize(" + usb + ", " + bluetooth + ")");
 
+        loadPreferences();
         if (usb) {
             initializeUSB();
         }
