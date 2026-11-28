@@ -2134,14 +2134,18 @@ public:
 	void use_default_components() override {
 		rewire_scope scope(*this);
 		const int panner_id = sound_get_default_3d_panner(), attenuator_id = sound_get_default_3d_attenuator();
+		ma_result refused = MA_SUCCESS; // The first refusal, kept over a later success: the attenuator's attach wrote success over the panner's refusal, reading as positioned with no panner.
 		if (panner_id >= 0 && preferred_panner_id < 0) {
 			set_panner_by_id(panner_id);
-			default_panner = true;
+			if (preferred_panner_id == panner_id) default_panner = true; // Only for one that took: set_panner_by_id() puts the old preference back when refused.
+			else refused = g_soundsystem_last_error;
 		}
 		if (attenuator_id >= 0 && preferred_attenuator_id < 0) {
 			set_attenuator_by_id(attenuator_id);
-			default_attenuator = true;
+			if (preferred_attenuator_id == attenuator_id) default_attenuator = true;
+			else if (refused == MA_SUCCESS) refused = g_soundsystem_last_error;
 		}
+		if (refused != MA_SUCCESS) g_soundsystem_last_error = refused;
 	}
 	// After set_global_hrtf() changed the defaults.
 	void follow_defaults() {

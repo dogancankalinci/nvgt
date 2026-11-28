@@ -4736,13 +4736,10 @@ public:
 	int get_preferred_3d_attenuator() const override { audio_spatializer* made = made_spatializer(); return made? made->get_preferred_attenuator_id() : -1; }
 	void set_hrtf(bool enabled) override {
 		with_spatializer([enabled](audio_spatializer* s) {
-			if (enabled) {
-				s->set_panner_by_id(g_audio_hrtf_panner);
-				s->set_attenuator_by_id(g_audio_hrtf_attenuator);
-			} else {
-				s->set_panner_by_id(g_audio_basic_panner);
-				s->set_attenuator_by_id(g_audio_basic_attenuator);
-			}
+			s->set_panner_by_id(enabled? g_audio_hrtf_panner : g_audio_basic_panner);
+			const ma_result panner_result = g_soundsystem_last_error;
+			s->set_attenuator_by_id(enabled? g_audio_hrtf_attenuator : g_audio_basic_attenuator);
+			if (panner_result != MA_SUCCESS) g_soundsystem_last_error = panner_result; // The panner's refusal kept over the attenuator's success, so that the switch is undone rather than read as done half way.
 		});
 	}
 	bool get_hrtf() const override { return get_3d_panner() == g_audio_hrtf_panner && get_3d_attenuator() == g_audio_hrtf_attenuator; } // The components in use, rather than those asked for: one that couldn't be made, as for an engine that isn't stereo, falls back to the basic one, which read as HRTF though none was heard.
