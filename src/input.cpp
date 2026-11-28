@@ -1038,7 +1038,13 @@ bool StartTextInput() {
 
 bool StopTextInput() {
 	if (!window_thread_free()) return false; // see StartTextInput()
-	bool result = SDL_StopTextInput(window_thread_sdl_window());
+	// Only when there is text input or an on-screen keyboard to stop. On Android every SDL_StopTextInput() hides the keyboard through
+	// a binder call on the main thread (hideSoftInputFromWindow), which has hung there long enough for an ANR when the system was
+	// slow; a script stopping text input it never started, or stopping it again, made that call for nothing.
+	SDL_Window* sdl_window = window_thread_sdl_window();
+	bool result = true;
+	if (!sdl_window || SDL_TextInputActive(sdl_window) || SDL_ScreenKeyboardShown(sdl_window))
+		result = SDL_StopTextInput(sdl_window);
 	if (Poco::AutoPtr<game_window> w = game_window_ref()) w->update_state();
 	#if defined(TARGET_OS_IOS) && TARGET_OS_IOS
 		ios_set_direct_interaction(true);
