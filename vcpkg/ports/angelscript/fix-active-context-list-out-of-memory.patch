@@ -1,0 +1,20 @@
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+index 846e433..796f158 100644
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -180,7 +180,15 @@ asCThreadLocalData *asPushActiveContext(asIScriptContext *ctx)
+ 	asASSERT( tld );
+ 	if( tld == 0 )
+ 		return 0;
++	// ALTERED: with no memory for a longer list (from the third context active on a thread on) the context wasn't pushed, but
++	// the thread's data was returned as if it had been: asGetActiveContext() gave the context that called this one while this
++	// one ran, and asPopActiveContext then took that caller's entry off, so that it went on with the context before it (or
++	// none) as the active one. The failure is returned as when there is no data for the thread, which Execute raises as an
++	// exception and Unprepare cleans up without.
++	const asUINT length = tld->activeContexts.GetLength();
+ 	tld->activeContexts.PushLast(ctx);
++	if( tld->activeContexts.GetLength() == length )
++		return 0;
+ 	return tld;
+ }
+ 
