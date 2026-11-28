@@ -1373,32 +1373,78 @@ bool async_try_wait(async_result* result, unsigned int ms) {
 }
 
 // mutex, fast_mutex, named_mutex and spinlock_mutex keep which thread holds them and how many times, so that unlock() by a thread that doesn't hold one (it is unlocked, or another thread locked it) raises on every platform. Poco's unlock() went straight to the system: on Windows, LeaveCriticalSection by another thread while one held the mutex let a third thread in beside the holder, silently, and an unlock of an unlocked one did nothing; POSIX's recursive mutex raised "cannot unlock mutex" for both, and its non-recursive fast mutex unlocked it whoever held it. Locking is Poco's as before: recursive for mutex, and for fast_mutex where the system's is (Windows). named_mutex and spinlock_mutex were Poco's own until round 45: another thread's unlock() of a spinlock_mutex let a third thread in beside the holder, and an unlock() of a named_mutex nobody here held did nothing on Windows but raised the count of the POSIX semaphore behind it, after which two holders got in.
+// A lock wait (a mutex's, an rw_lock's, the scripts' global lock) that the script is ending can end, see script_wait: lock() waited in the
+// system's (or Poco's) lock, which nothing ends but the holder letting go, so exit() called on a script thread while the main thread waited
+// for a mutex another thread kept never ended the program, and a script thread waiting so at the end kept the engine (script_threads_stop()
+// waits a quarter of a second). The wait raises this then; the script doesn't see it, as its context is aborted.
+static void script_lock_wait_ended() {
+	throw SystemException("the script is ending");
+}
 template <class T> class script_mutex : public T {
 	std::atomic<std::thread::id> owner{}; // A thread compares it only with its own id, which only it stores.
 	unsigned int count = 0; // Changed only by the thread holding the mutex.
+	// A thread that can't take the mutex at once waits on freed, which unlock() signals, in script_wait's slices (see
+	// script_lock_wait_ended()): Poco's timed tryLock polls every 5 ms on Windows, which would slow every handover. A named mutex's other
+	// holders can be other processes, whose unlock signals nothing here: it is tried again every 10 ms.
+	std::mutex gate;
+	std::condition_variable freed;
+	unsigned int waiters = 0; // Under gate.
 	void acquired() {
 		if (count++ == 0) owner.store(std::this_thread::get_id(), std::memory_order_relaxed);
 	}
+	// Takes the mutex, waiting until the time given (or for ever); false when that time came first.
+	bool take(bool timed, std::chrono::steady_clock::time_point until) {
+		if (T::tryLock()) {
+			acquired();
+			return true;
+		}
+		script_wait waiting;
+		std::unique_lock<std::mutex> lock(gate);
+		waiters++;
+		for (;;) {
+			if (T::tryLock()) break;
+			auto now = std::chrono::steady_clock::now();
+			if (timed && now >= until) {
+				waiters--;
+				return false;
+			}
+			if (waiting.ended()) {
+				waiters--;
+				lock.unlock();
+				script_lock_wait_ended();
+			}
+			long slice = waiting.slice();
+			if constexpr (std::is_same<T, NamedMutex>::value) slice = std::min(slice, 10L);
+			auto wake = now + std::chrono::milliseconds(slice);
+			freed.wait_until(lock, timed && until < wake ? until : wake);
+			#ifdef __APPLE__
+			if (thread_is_main()) { // See event_wait_main().
+				lock.unlock();
+				apple_run_main_loop_once();
+				lock.lock();
+			}
+			#endif
+		}
+		waiters--;
+		lock.unlock();
+		acquired();
+		return true;
+	}
+	static std::chrono::steady_clock::time_point deadline(long milliseconds) {
+		return std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds > 0 ? milliseconds : 0);
+	}
 public:
 	using T::T; // named_mutex's name.
-	void lock() {
-		T::lock();
-		acquired();
-	}
+	void lock() { take(false, {}); }
 	void lock(long milliseconds) {
-		T::lock(milliseconds);
-		acquired();
+		if (!take(true, deadline(milliseconds))) throw TimeoutException(); // As Poco's lock(ms).
 	}
 	bool tryLock() {
 		if (!T::tryLock()) return false;
 		acquired();
 		return true;
 	}
-	bool tryLock(long milliseconds) {
-		if (!T::tryLock(milliseconds)) return false;
-		acquired();
-		return true;
-	}
+	bool tryLock(long milliseconds) { return take(true, deadline(milliseconds)); }
 	void unlock() {
 		// A mutex that isn't locked is left alone, as the documentation says; one held by another thread can't be unlocked here, on any
 		// platform (Windows let it through, which broke the other thread's mutual exclusion; POSIX Poco threw).
@@ -1407,6 +1453,8 @@ public:
 		if (cur != std::this_thread::get_id()) throw SystemException("cannot unlock mutex");
 		if (--count == 0) owner.store(std::thread::id(), std::memory_order_relaxed);
 		T::unlock();
+		std::lock_guard<std::mutex> lock(gate); // See freed.
+		if (waiters) freed.notify_all();
 	}
 };
 
@@ -1429,6 +1477,22 @@ class script_rw_lock {
 	reader_list::iterator reader(std::thread::id thread) {
 		return std::find_if(readers.begin(), readers.end(), [thread](const reader_list::value_type& r) { return r.first == thread; });
 	}
+	// Waits on changed until ready(), in script_wait's slices: see script_lock_wait_ended().
+	template <class F> void wait_until(std::unique_lock<std::mutex>& lock, F ready) {
+		if (ready()) return;
+		script_wait waiting;
+		while (!ready()) {
+			if (waiting.ended()) script_lock_wait_ended();
+			changed.wait_for(lock, std::chrono::milliseconds(waiting.slice()));
+			#ifdef __APPLE__
+			if (thread_is_main()) { // See event_wait_main().
+				lock.unlock();
+				apple_run_main_loop_once();
+				lock.lock();
+			}
+			#endif
+		}
+	}
 public:
 	void read_lock() {
 		std::thread::id me = std::this_thread::get_id();
@@ -1440,7 +1504,7 @@ public:
 			r->second++;
 			return;
 		}
-		changed.wait(lock, [this] { return writer == std::thread::id() && writers_waiting == 0; });
+		wait_until(lock, [this] { return writer == std::thread::id() && writers_waiting == 0; });
 		readers.emplace_back(me, 1);
 	}
 	bool try_read_lock() {
@@ -1462,7 +1526,13 @@ public:
 		std::unique_lock<std::mutex> lock(state_mutex);
 		if (writer == me || reader(me) != readers.end()) throw SystemException("cannot lock reader/writer lock");
 		writers_waiting++;
-		changed.wait(lock, [this] { return writer == std::thread::id() && readers.empty(); });
+		try {
+			wait_until(lock, [this] { return writer == std::thread::id() && readers.empty(); });
+		} catch (...) {
+			writers_waiting--;
+			changed.notify_all(); // The readers it kept out.
+			throw;
+		}
 		writers_waiting--;
 		writer = me;
 	}
