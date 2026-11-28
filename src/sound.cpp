@@ -4649,12 +4649,13 @@ public:
 		const bool had = made_spatializer() != nullptr;
 		audio_spatializer* s = get_spatializer();
 		if (!s) return; // None to be made, its refusal set.
+		const spatializer_state before = spatializer_snapshot(s);
 		g_soundsystem_last_error = MA_SUCCESS;
 		f(s);
-		if (!had && g_soundsystem_last_error == MA_TOO_BIG) {
-			last_error_kept kept;
-			let_go_of_spatializer();
-		}
+		if (g_soundsystem_last_error == MA_SUCCESS) return;
+		last_error_kept kept;
+		if (!had) let_go_of_spatializer(); // Any refusal, as a reverb3d's loop: kept, it stayed empty in the chain.
+		else if (g_soundsystem_last_error == MA_TOO_BIG) spatializer_restore(s, before); // A component added before another was refused taken out again, as for an hrtf switch on a spatializer without components.
 	}
 	// Takes the spatializer off this mixer or sound, as closing a sound does and a refused positioning does with the one it made.
 	void let_go_of_spatializer() {
@@ -5062,10 +5063,12 @@ public:
 		const bool had = made_spatializer() != nullptr;
 		g_soundsystem_last_error = MA_SUCCESS;
 		audio_spatializer* s = get_spatializer();
+		const spatializer_state before = s? spatializer_snapshot(s) : spatializer_state{};
 		if (s) s->use_default_components();
 		if (!s || g_soundsystem_last_error == MA_TOO_BIG) { // Refused where the graph is too deep: positioned all or not at all, rather than panned and never attenuated, playing at full volume however far.
 			last_error_kept kept;
 			if (s && !had) let_go_of_spatializer();
+			else if (s) spatializer_restore(s, before); // One made earlier, as for rolloff: the panner it took before the attenuator was refused taken out again.
 			ma_sound_set_spatialization_enabled(&*snd, false);
 			return;
 		}

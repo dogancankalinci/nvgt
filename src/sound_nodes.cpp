@@ -2104,6 +2104,21 @@ public:
 			set_attenuator(nullptr);
 		}
 	}
+	// What its components are, to put back after a change that added some and was refused for others, as where the graph is too deep for the attenuator after the panner went in: only a component that wasn't there is taken out again, as one replaced in place takes no more depth.
+	spatializer_state snapshot() const {
+		return {panner, attenuator, current_panner_id.load(), current_attenuator_id.load(), preferred_panner_id.load(), preferred_attenuator_id.load(), default_panner.load(), default_attenuator.load()};
+	}
+	void restore(const spatializer_state& state) {
+		rewire_scope scope(*this);
+		if (!state.panner && panner) set_panner(nullptr);
+		if (!state.attenuator && attenuator) set_attenuator(nullptr);
+		current_panner_id = state.current_panner;
+		current_attenuator_id = state.current_attenuator;
+		preferred_panner_id = state.preferred_panner;
+		preferred_attenuator_id = state.preferred_attenuator;
+		default_panner = state.default_panner;
+		default_attenuator = state.default_attenuator;
+	}
 	void use_default_components() override {
 		rewire_scope scope(*this);
 		const int panner_id = sound_get_default_3d_panner(), attenuator_id = sound_get_default_3d_attenuator();
@@ -2198,6 +2213,13 @@ public:
 		return false;
 	}
 };
+spatializer_state spatializer_snapshot(audio_spatializer* s) {
+	auto impl = dynamic_cast<audio_spatializer_impl*>(s);
+	return impl? impl->snapshot() : spatializer_state{};
+}
+void spatializer_restore(audio_spatializer* s, const spatializer_state& state) {
+	if (auto impl = dynamic_cast<audio_spatializer_impl*>(s)) impl->restore(state);
+}
 audio_spatializer* audio_spatializer::create(mixer* mixer, audio_engine* engine) { return new audio_spatializer_impl(mixer, engine); }
 // Rewires each spatializer for a panner or attenuator turned on or off, with a reference taken to each under g_tracked_spatializers_mutex and the rewiring done after it: done under it, a spatializer made or destroyed meanwhile, as by a processing callback placing a sound or letting one go, waited for the whole sweep, 60 ms for 700 spatializers. One whose last reference already went is passed over, its destructor taking it out. The references are let go of by swept.
 // flag is the component's enabled flag, already set to enabled: a sweep that throws, as on running out of memory taking the references or rewiring a spatializer, puts it back and then the spatializers, rather than leaving them half swept with the flag changed, which a call asking for it again found unchanged and swept no further.
