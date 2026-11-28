@@ -1414,18 +1414,32 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
      * This method is called by SDL using JNI.
      */
     public static boolean isChromebook() {
+        // Asked once: the features don't change while the device runs, and each hasSystemFeature() is a binder call into the
+        // package manager (before Android 11 every time), which SDL makes with its activity lock held (Android_SetWindowFullscreen),
+        // the lock the main thread's key, touch and surface callbacks wait for.
+        Boolean known = mIsChromebook;
+        if (known != null) {
+            return known;
+        }
         // https://stackoverflow.com/questions/39784415/how-to-detect-programmatically-if-android-app-is-running-in-chrome-book-or-in
         if (getContext() != null) {
             if (getContext().getPackageManager().hasSystemFeature("org.chromium.arc")
                 || getContext().getPackageManager().hasSystemFeature("org.chromium.arc.device_management")) {
+                mIsChromebook = true;
                 return true;
             }
+        } else {
+            // No activity to ask yet; not remembered, so a later call asks.
+            return (Build.MODEL != null && Build.MODEL.startsWith("sdk_gpc_"));
         }
 
         // Running on AVD emulator
         boolean isChromebookEmulator = (Build.MODEL != null && Build.MODEL.startsWith("sdk_gpc_"));
+        mIsChromebook = isChromebookEmulator;
         return isChromebookEmulator;
     }
+
+    private static volatile Boolean mIsChromebook = null;
 
     /**
      * This method is called by SDL using JNI.
