@@ -58,6 +58,7 @@ public class HIDDeviceManager {
     private boolean mIsChromebook = false;
     private UsbManager mUsbManager;
     private Handler mHandler;
+    private android.os.HandlerThread mUsbThread; // Handles the USB broadcasts, see initializeUSB().
     private BluetoothManager mBluetoothManager;
     private List<BluetoothDevice> mLastBluetoothDevices;
 
@@ -196,15 +197,23 @@ public class HIDDeviceManager {
         Log.i(TAG," No more devices connected.");
         */
 
-        // Register for USB broadcasts and permission completions
+        // Register for USB broadcasts and permission completions. They are handled on a thread of their own rather than the main
+        // thread: a detached device's close() waits for its input thread, which can be in a transfer with a one second timeout, a
+        // permission answer opens the device through UsbManager (a binder call into the system) and claims its interface, and
+        // both call into native code that takes hidapi's device locks, which SDL's thread holds while it uses the devices.
         IntentFilter filter = new IntentFilter();
         filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         filter.addAction(HIDDeviceManager.ACTION_USB_PERMISSION);
+        if (mUsbThread == null) {
+            mUsbThread = new android.os.HandlerThread("SDLHidUsb");
+            mUsbThread.start();
+        }
+        Handler usbHandler = new Handler(mUsbThread.getLooper());
         if (Build.VERSION.SDK_INT >= 33) { /* Android 13.0 (TIRAMISU) */
-            mContext.registerReceiver(mUsbBroadcast, filter, Context.RECEIVER_EXPORTED);
+            mContext.registerReceiver(mUsbBroadcast, filter, null, usbHandler, Context.RECEIVER_EXPORTED);
         } else {
-            mContext.registerReceiver(mUsbBroadcast, filter);
+            mContext.registerReceiver(mUsbBroadcast, filter, null, usbHandler);
         }
 
         for (UsbDevice usbDevice : mUsbManager.getDeviceList().values()) {
@@ -221,6 +230,10 @@ public class HIDDeviceManager {
             mContext.unregisterReceiver(mUsbBroadcast);
         } catch (Exception e) {
             // We may not have registered, that's okay
+        }
+        if (mUsbThread != null) {
+            mUsbThread.quitSafely(); // After what is queued already.
+            mUsbThread = null;
         }
     }
 
@@ -334,30 +347,41 @@ public class HIDDeviceManager {
         connectHIDDeviceUSB(usbDevice);
     }
 
+    // The device map is changed under this object's lock, which setFrozen() takes on the main thread, so the devices are shut
+    // down and opened after it is let go of.
     private void handleUsbDeviceDetached(UsbDevice usbDevice) {
-        List<Integer> devices = new ArrayList<Integer>();
-        for (HIDDevice device : mDevicesById.values()) {
-            if (usbDevice.equals(device.getDevice())) {
-                devices.add(device.getId());
+        List<HIDDevice> devices = new ArrayList<HIDDevice>();
+        synchronized (this) {
+            Iterator<HIDDevice> it = mDevicesById.values().iterator();
+            while (it.hasNext()) {
+                HIDDevice device = it.next();
+                if (usbDevice.equals(device.getDevice())) {
+                    devices.add(device);
+                    it.remove();
+                }
             }
         }
-        for (int id : devices) {
-            HIDDevice device = mDevicesById.get(id);
-            mDevicesById.remove(id);
+        for (HIDDevice device : devices) {
             device.shutdown();
-            HIDDeviceDisconnected(id);
+            HIDDeviceDisconnected(device.getId());
         }
     }
 
     private void handleUsbDevicePermission(UsbDevice usbDevice, boolean permission_granted) {
-        for (HIDDevice device : mDevicesById.values()) {
-            if (usbDevice.equals(device.getDevice())) {
-                boolean opened = false;
-                if (permission_granted) {
-                    opened = device.open();
+        List<HIDDevice> devices = new ArrayList<HIDDevice>();
+        synchronized (this) {
+            for (HIDDevice device : mDevicesById.values()) {
+                if (usbDevice.equals(device.getDevice())) {
+                    devices.add(device);
                 }
-                HIDDeviceOpenResult(device.getId(), opened);
             }
+        }
+        for (HIDDevice device : devices) {
+            boolean opened = false;
+            if (permission_granted) {
+                opened = device.open();
+            }
+            HIDDeviceOpenResult(device.getId(), opened);
         }
     }
 
