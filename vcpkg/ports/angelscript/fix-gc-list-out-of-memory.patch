@@ -1,0 +1,74 @@
+diff --git a/sdk/angelscript/source/as_gc.cpp b/sdk/angelscript/source/as_gc.cpp
+index 00901fe..dfa5b37 100644
+--- a/sdk/angelscript/source/as_gc.cpp
++++ b/sdk/angelscript/source/as_gc.cpp
+@@ -187,8 +187,18 @@ int asCGarbageCollector::AddScriptObjectToGC(void *obj, asCObjectType *objType)
+ 	// another thread might be calling this method at the same time
+ 	ENTERCRITICALSECTION(gcCritical);
+ 	ot.seqNbr = numAdded++;
++	// ALTERED: with no memory for a longer list the object was left out of it while the collector kept the reference taken above:
++	// the object was never released, so it and everything it held stayed for good. The reference is given back instead, and the
++	// object is left to its own reference count (garbage only if it isn't part of a cycle).
++	const asUINT length = gcNewObjects.GetLength();
+ 	gcNewObjects.PushLast(ot);
++	const bool added = gcNewObjects.GetLength() != length;
+ 	LEAVECRITICALSECTION(gcCritical);
++	if( !added )
++	{
++		engine->CallObjectMethod(obj, objType->beh.release);
++		return asOUT_OF_MEMORY;
++	}
+ 
+ 	return ot.seqNbr;
+ }
+@@ -405,17 +415,24 @@ void asCGarbageCollector::RemoveOldObjectAtIdx(int idx)
+ 	LEAVECRITICALSECTION(gcCritical);
+ }
+ 
+-void asCGarbageCollector::MoveObjectToOldList(int idx)
++bool asCGarbageCollector::MoveObjectToOldList(int idx)
+ {
+ 	// We need to protect this update with a critical section as
+ 	// another thread might be appending an object at the same time
+ 	ENTERCRITICALSECTION(gcCritical);
++	// ALTERED: with no memory for a longer old list the object was taken out of the new list all the same, and so out of the
++	// collector, which kept its reference to it: the object was never released or reported. It stays in the new list then.
++	const asUINT length = gcOldObjects.GetLength();
+ 	gcOldObjects.PushLast(gcNewObjects[idx]);
+-	if( idx == (int)gcNewObjects.GetLength() - 1)
++	const bool moved = gcOldObjects.GetLength() != length;
++	if( !moved )
++		;
++	else if( idx == (int)gcNewObjects.GetLength() - 1)
+ 		gcNewObjects.PopLast();
+ 	else
+ 		gcNewObjects[idx] = gcNewObjects.PopLast();
+ 	LEAVECRITICALSECTION(gcCritical);
++	return moved;
+ }
+ 
+ // ALTERED: the swaps that take objects out of the lists leave them in no order, so that a chain went back and forth over the list, and
+@@ -546,8 +563,8 @@ int asCGarbageCollector::DestroyNewGarbage()
+ 				{
+ 					// We've already verified this object multiple times. It is likely
+ 					// to live for quite a long time so we'll move it to the list if old objects
+-					MoveObjectToOldList(destroyNewIdx);
+-					if( !destroyNewBackward ) destroyNewIdx--;
++					// ALTERED: the position goes back only for an object taken out of the list, see MoveObjectToOldList
++					if( MoveObjectToOldList(destroyNewIdx) && !destroyNewBackward ) destroyNewIdx--;
+ 				}
+ 
+ 				// Allow the application to work a little
+diff --git a/sdk/angelscript/source/as_gc.h b/sdk/angelscript/source/as_gc.h
+index d6f5cb6..15c6f85 100644
+--- a/sdk/angelscript/source/as_gc.h
++++ b/sdk/angelscript/source/as_gc.h
+@@ -113,7 +113,7 @@ protected:
+ 	asSObjTypePair GetOldObjectAtIdx(int idx);
+ 	void           RemoveNewObjectAtIdx(int idx);
+ 	void           RemoveOldObjectAtIdx(int idx);
+-	void           MoveObjectToOldList(int idx);
++	bool           MoveObjectToOldList(int idx); // ALTERED: false when the object stays in the new list, see there
+ 	void           MoveAllObjectsToOldList();
+ 	void           SortOldObjects();
+ 	static int     CompareSeqNbr(const void *a, const void *b);

@@ -188,6 +188,7 @@ vcpkg_from_github(
         fix-live-objects-out-of-memory.patch
         fix-delegate-and-copy-out-of-memory.patch
         fix-args-on-stack-out-of-memory.patch
+        fix-gc-list-out-of-memory.patch
 )
 
 vcpkg_cmake_configure(
