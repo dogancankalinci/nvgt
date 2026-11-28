@@ -449,7 +449,7 @@ static ma_result nvgt_wav_open(ma_wav* opened, ma_read_proc on_read, ma_seek_pro
 			size += got;
 			if (read != MA_SUCCESS || got < sizeof(block)) ended = true;
 		}
-		if (!ended || on_seek(read_user_data, (ma_int64)wav->dataChunkDataPos, ma_seek_origin_start) != MA_SUCCESS) {
+		if (!ended || !on_seek || on_seek(read_user_data, (ma_int64)wav->dataChunkDataPos, ma_seek_origin_start) != MA_SUCCESS) { // As the test above it: on_seek may be null.
 			ma_wav_uninit(opened, allocation_callbacks);
 			return MA_INVALID_FILE;
 		}
