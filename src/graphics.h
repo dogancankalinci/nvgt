@@ -108,8 +108,11 @@ inline size_t ttf_wrapped_text_length(const std::string& text) {
 // puts line i at i * lineskip, in ints: when that overflowed, the surface came out a few rows high while the lines lay outside it, where
 // the underline and strikethrough were drawn (an out of bounds write). A text makes at most one line more than it has bytes, so a
 // render whose row height times that many lines passes 2^31 - 1 is refused, as one of no font is (an empty graphic).
+// Metrics below 0 (which FreeType gave for a size it worked out with an overflow, see font_size_fits()) put the lines above the surface,
+// where the underline was drawn as well: such a font is refused too.
 inline bool ttf_wrapped_lines_fit(TTF_Font* font, const std::string& text) {
 	long long skip = TTF_GetFontLineSkip(font), height = TTF_GetFontHeight(font);
+	if (skip < 0 || height < 0) return false;
 	long long row = (skip > height ? skip : height) + 2LL * TTF_GetFontOutline(font) + 64;
 	return row * (long long)(ttf_wrapped_text_length(text) + 1) <= 2147483647LL;
 }
@@ -117,13 +120,19 @@ inline bool ttf_wrapped_lines_fit(TTF_Font* font, const std::string& text) {
 // both 72, as SDL_ttf and FreeType do). FreeType keeps the size in pixels per em in 16 bits and works it out in a long (32 bits on
 // Windows), and SDL_ttf hands it the size times 64 as an int: a size past them came out as a wrapped or overflowed scale, and rendering
 // one glyph then ran for minutes with close to a gigabyte (set_size_dpi(400, 96, 2147483647), or set_size() after a large DPI), or
-// was undefined (more than 33554431 points). A size of more than 65535 pixels per em is refused.
+// was undefined (more than 33554431 points). A size of more than 65535 pixels per em is refused. The size is counted as FreeType takes
+// it: SDL_ttf rounds it to a 64th of a point, and FreeType raises one below a point to a point, so set_size_dpi(0.01, 96, 50000000)
+// passed as 6944 pixels per em while FreeType worked out a point at that DPI, which overflowed: the font's height came out -265469.
 inline bool font_size_fits(float ptsize, int hdpi, int vdpi) {
 	if (!(ptsize > 0) || !std::isfinite(ptsize) || hdpi < 0 || vdpi < 0) return false;
 	if (hdpi == 0) hdpi = vdpi;
 	if (vdpi == 0) vdpi = hdpi;
 	if (hdpi == 0) hdpi = vdpi = 72;
-	return double(ptsize) * double(hdpi > vdpi ? hdpi : vdpi) / 72.0 <= 65535.0;
+	double dpi = double(hdpi > vdpi ? hdpi : vdpi);
+	if (double(ptsize) * dpi / 72.0 > 65535.0) return false; // before the size is rounded in an int, which this keeps it within
+	double size = std::round(double(ptsize) * 64.0); // SDL_ttf's (int)SDL_roundf(ptsize * 64), in 64ths of a point
+	if (size < 64.0) size = 64.0;
+	return size * dpi / (72.0 * 64.0) <= 65535.0;
 }
 class text_font {
 	TTF_Font* _font;
