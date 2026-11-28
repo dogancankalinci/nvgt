@@ -252,6 +252,7 @@ struct android_permission_request_callback_data {
 	bool was_granted;
 	std::string permission; // The answer kept for the main thread, see android_permission_request_callback.
 	const std::thread::id requester; // The thread that asked.
+	bool own_thread = false; // Run on a thread started for it, whose AngelScript data execute() frees.
 	android_permission_request_callback_data(asIScriptFunction* func, const std::string& callback_data) : func(func), with_callback(func != nullptr), callback_data(callback_data), was_granted(false), requester(std::this_thread::get_id()) {}
 	void execute(std::string permission, bool granted) {
 		was_granted = granted;
@@ -284,6 +285,7 @@ struct android_permission_request_callback_data {
 		}
 		func->Release();
 		func = nullptr;
+		if (own_thread) asThreadCleanup(); // Before running drops: the shut down waits for that, and the engine can go once it has.
 		{
 			std::lock_guard<std::mutex> lock(state.mutex);
 			state.running--;
@@ -296,6 +298,16 @@ static void android_permission_request_run(void* raw_data) {
 	android_permission_request_callback_data* data = reinterpret_cast<android_permission_request_callback_data*>(raw_data);
 	data->execute(data->permission, data->was_granted);
 	delete data;
+}
+// Runs the callback on a thread of its own, or where it is when no thread can be started.
+static void android_permission_request_run_on_own_thread(android_permission_request_callback_data* data) {
+	data->own_thread = true;
+	try {
+		std::thread([data] { android_permission_request_run(data); }).detach();
+	} catch (...) {
+		data->own_thread = false;
+		android_permission_request_run(data);
+	}
 }
 void android_permission_request_callback(void* raw_data, const char* permission, bool granted) {
 	android_permission_request_callback_data* data = reinterpret_cast<android_permission_request_callback_data*>(raw_data);
@@ -312,8 +324,16 @@ void android_permission_request_callback(void* raw_data, const char* permission,
 	// returns (the permission was granted already), still runs on the thread that asked, as it did.
 	data->permission = permission ? permission : "";
 	data->was_granted = granted;
-	if (data->requester == std::this_thread::get_id() || !SDL_RunOnMainThread(android_permission_request_run, data, false))
+	if (data->requester == std::this_thread::get_id()) {
 		android_permission_request_run(data);
+		return;
+	}
+	// SDL_RunOnMainThread() runs the callback at once, on this thread, when SDL's events aren't initialized or SDL takes this thread for its
+	// main one, which is so on the UI thread while no window is open: SDL_SetMainReady() ran in onCreate, there, and the thread that starts
+	// video takes the part over only while video is up. The callback then ran on the UI thread after all, before the script showed a window or
+	// after it closed the last one, so it gets a thread of its own then, as it does if SDL couldn't queue it.
+	if (SDL_WasInit(SDL_INIT_EVENTS) && !SDL_IsMainThread() && SDL_RunOnMainThread(android_permission_request_run, data, false)) return;
+	android_permission_request_run_on_own_thread(data);
 }
 bool request_android_permission(const std::string& permission, asIScriptFunction* callback, const std::string& callback_data) {
 	android_permission_request_callback_data* data = new android_permission_request_callback_data(callback, callback_data);
