@@ -1961,8 +1961,13 @@ public:
 		rewire_scope scope(*this);
 		if (new_reverb == reverb) {
 			if (reverb && placement != reverb_placement) { // Only moved: the same attachment goes to its new place in the chain.
+				const audio_spatializer_reverb3d_placement was = reverb_placement;
 				reverb_placement = placement;
-				if (!position_reverb()) drop_unplaced_reverb();
+				if (!position_reverb()) { // Refused, as where the components it would go below take more depth than its old place did: back where it was, rather than the reverb3d dropped with the refused placement read back.
+					last_error_kept kept;
+					reverb_placement = was;
+					if (!position_reverb()) drop_unplaced_reverb();
+				}
 			}
 			return;
 		}
@@ -1982,23 +1987,48 @@ public:
 				throw;
 			}
 		}
-		if (reverb) {
-			drop_node_hold(static_cast<audio_node*>(this), reverb);
-			release_later(reverb);
-		}
-		if (reverb_attachment) release_later(reverb_attachment);
+		// The old one is let go of only once the new one is placed: the depth check follows an attachment's send through its reverb and mixer, so a new one can be refused where the old one fitted, which then lost the old one too.
+		reverb3d* old_reverb = reverb;
+		audio_node* old_attachment = reverb_attachment;
+		const audio_spatializer_reverb3d_placement old_placement = reverb_placement;
+		auto let_go_of_old = [&]() {
+			if (old_reverb) {
+				drop_node_hold(static_cast<audio_node*>(this), old_reverb);
+				release_later(old_reverb);
+			}
+			if (old_attachment) release_later(old_attachment);
+		};
 		reverb = nullptr;
 		reverb_attachment = nullptr;
+		reverb_placement = placement; // Also with none, as the placement then reads what the setter gave.
 		if (new_reverb) {
 			// Kept before it is placed, so that a throw placing it leaves it this spatializer's, let go of as any other, rather than held by nothing.
 			new_reverb->duplicate();
 			reverb = new_reverb;
 			reverb_attachment = attachment;
-			reverb_placement = placement;
 			claim.kept = true;
 			if (attached_mixer) update_reverb_send(new_reverb); // The first send, as at the listener before the mixer gives its parameters, rather than at full volume until the audio thread gets to it.
-			if (!position_reverb()) drop_unplaced_reverb(); // Refused: none, which is what it had, as one placed where another was takes no more depth.
+			bool placed;
+			try {
+				placed = position_reverb();
+			} catch (...) {
+				let_go_of_old();
+				throw;
+			}
+			if (!placed) { // Refused: the old one put back where it was, taking the depth it took before.
+				last_error_kept kept;
+				drop_node_hold(static_cast<audio_node*>(this), new_reverb);
+				release_later(new_reverb);
+				release_later(attachment);
+				reverb = old_reverb;
+				reverb_attachment = old_attachment;
+				reverb_placement = old_placement;
+				if (reverb && !position_reverb()) drop_unplaced_reverb();
+				else if (reverb && attached_mixer) update_reverb_send(reverb);
+				return;
+			}
 		}
+		let_go_of_old();
 	}
 	spatializer_component_node* get_panner() const override {
 		auto chain_lock = lock_for_audio(chain_mutex);
