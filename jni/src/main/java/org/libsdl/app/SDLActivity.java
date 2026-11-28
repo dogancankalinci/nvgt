@@ -1252,7 +1252,39 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         }
 
         Log.v(TAG, "setOrientation() requestedOrientation=" + req + " width=" + w +" height="+ h +" resizable=" + resizable + " hint=" + hint);
-        mSingleton.setRequestedOrientation(req);
+        // Asking for an orientation is a binder call into the window manager that waits for its answer, and SDL asks with its
+        // activity lock held (Android_CreateWindow), which every key, touch and surface callback on the main thread also takes,
+        // so a window manager slow to answer held all of those up. Activity.setRequestedOrientation needs no particular thread
+        // (on Android 5 to 16 it is only that binder call, with the activity's token), so it is made on a thread of its own, in
+        // the order SDL asked; the orientation changes later than the call in any case.
+        final Activity activity = mSingleton;
+        final int requested = req;
+        mOrientationSet = req;
+        getOrientationHandler().post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    activity.setRequestedOrientation(requested);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "Unable to set the requested orientation", e);
+                }
+            }
+        });
+    }
+
+    // The orientation SDL last asked for, which SDLSurface.surfaceChanged reads instead of asking the window manager again;
+    // NO_ORIENTATION_SET until SDL asks for one.
+    static final int NO_ORIENTATION_SET = Integer.MIN_VALUE;
+    static volatile int mOrientationSet = NO_ORIENTATION_SET;
+    private static Handler mOrientationHandler;
+
+    private static synchronized Handler getOrientationHandler() {
+        if (mOrientationHandler == null) {
+            android.os.HandlerThread thread = new android.os.HandlerThread("SDLOrientation");
+            thread.start();
+            mOrientationHandler = new Handler(thread.getLooper());
+        }
+        return mOrientationHandler;
     }
 
     /**

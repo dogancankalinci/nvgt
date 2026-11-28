@@ -154,33 +154,35 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         // Prevent a screen distortion glitch,
         // for instance when the device is in Landscape and a Portrait App is resumed.
         boolean skip = false;
-        int requestedOrientation = SDLActivity.mSingleton.getRequestedOrientation();
-
-        if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT || requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT) {
-            if (mWidth > mHeight) {
-               skip = true;
+        // Don't skip if we might be multi-window or have popup dialogs, which is always from Android 7.0 (N) on. Only below it is
+        // the requested orientation needed: Activity.getRequestedOrientation() is a binder call into the window manager on this
+        // thread, made with every surface change for nothing, so it is skipped there; below 7.0 the orientation SDL last asked
+        // for is used when it asked for one (see SDLActivity.setOrientationBis), which is what the window manager answers.
+        if (Build.VERSION.SDK_INT < 24 /* Android 7.0 (N) */) {
+            int requestedOrientation = SDLActivity.mOrientationSet;
+            if (requestedOrientation == SDLActivity.NO_ORIENTATION_SET) {
+                requestedOrientation = SDLActivity.mSingleton.getRequestedOrientation();
             }
-        } else if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE || requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
-            if (mWidth < mHeight) {
-               skip = true;
+
+            if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT || requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT) {
+                if (mWidth > mHeight) {
+                   skip = true;
+                }
+            } else if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE || requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE) {
+                if (mWidth < mHeight) {
+                   skip = true;
+                }
             }
-        }
 
-        // Special Patch for Square Resolution: Black Berry Passport
-        if (skip) {
-           double min = Math.min(mWidth, mHeight);
-           double max = Math.max(mWidth, mHeight);
+            // Special Patch for Square Resolution: Black Berry Passport
+            if (skip) {
+               double min = Math.min(mWidth, mHeight);
+               double max = Math.max(mWidth, mHeight);
 
-           if (max / min < 1.20) {
-              Log.v("SDL", "Don't skip on such aspect-ratio. Could be a square resolution.");
-              skip = false;
-           }
-        }
-
-        // Don't skip if we might be multi-window or have popup dialogs
-        if (skip) {
-            if (Build.VERSION.SDK_INT >= 24 /* Android 7.0 (N) */) {
-                skip = false;
+               if (max / min < 1.20) {
+                  Log.v("SDL", "Don't skip on such aspect-ratio. Could be a square resolution.");
+                  skip = false;
+               }
             }
         }
 
