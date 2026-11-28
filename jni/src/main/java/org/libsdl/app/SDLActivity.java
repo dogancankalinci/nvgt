@@ -2139,11 +2139,25 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                     }
                 }
             }
-            mSingleton.runOnUiThread(new OneShotTask(message, duration, gravity, xOffset, yOffset));
+            // Not on the UI thread: Toast.show() hands the toast to the notification service with a binder call that waits for its
+            // answer. A toast is made and shown on whichever thread has a Looper (Toast takes Looper.myLooper(), on Android 5 to 16, and
+            // a toast the app draws itself, before Android 11, is a window of that thread), so it gets a thread of its own.
+            getToastHandler().post(new OneShotTask(message, duration, gravity, xOffset, yOffset));
         } catch(Exception ex) {
             return false;
         }
         return true;
+    }
+
+    private static Handler mToastHandler;
+
+    private static synchronized Handler getToastHandler() {
+        if (mToastHandler == null) {
+            android.os.HandlerThread thread = new android.os.HandlerThread("SDLToast");
+            thread.start();
+            mToastHandler = new Handler(thread.getLooper());
+        }
+        return mToastHandler;
     }
 
     /**
