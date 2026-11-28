@@ -1,0 +1,21 @@
+diff --git a/src/video/android/SDL_androidwindow.c b/src/video/android/SDL_androidwindow.c
+index ed346be..3704b9f 100644
+--- a/src/video/android/SDL_androidwindow.c
++++ b/src/video/android/SDL_androidwindow.c
+@@ -120,7 +120,16 @@ SDL_FullscreenResult Android_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Win
+ 
+         // If the window is being destroyed don't change visible state
+         if (!window->is_destroying) {
++            /* Without the activity lock: SDLActivity.setWindowStyle() waits up to half a second for the surface to change size, and
++             * every key, touch and focus callback on the UI thread waits for this lock, as does the surfaceDestroyed() that a
++             * window style change on the way to the background can bring. The window can't go meanwhile, as only this thread
++             * destroys it; its native window, which the UI thread can release, is read again below under the lock. */
++            Android_UnlockActivityMutex();
+             Android_JNI_SetWindowStyle(fullscreen);
++            Android_LockActivityMutex();
++            if (window != Android_Window) {
++                goto endfunction;
++            }
+         }
+ 
+         /* Ensure our size matches reality after we've executed the window style change.
