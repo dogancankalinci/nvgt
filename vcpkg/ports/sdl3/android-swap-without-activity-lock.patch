@@ -1,0 +1,127 @@
+diff --git a/src/core/android/SDL_android.c b/src/core/android/SDL_android.c
+index 5d2e3b9..d2f304e 100644
+--- a/src/core/android/SDL_android.c
++++ b/src/core/android/SDL_android.c
+@@ -436,6 +436,11 @@ static jobject javaAssetManagerRef = 0;
+ 
+ static SDL_Mutex *Android_ActivityMutex = NULL;
+ static int Android_ActivityMutexCount = 0;
++/* Held while the window's EGL surface is swapped, destroyed or recreated. Swapping held Android_ActivityMutex before, which every
++ * key, touch, mouse, focus and resize callback on the UI thread takes too, so a frame whose eglSwapBuffers() waited (for a free
++ * buffer, or for a busy GPU) held up all the input behind it, long enough on a stalled GPU for an input dispatch ANR. Taken after
++ * Android_ActivityMutex when both are needed. Never destroyed, as a native thread that outlives nativeQuit() can still swap. */
++static SDL_Mutex *Android_SurfaceMutex = NULL;
+ static SDL_Mutex *Android_LifecycleMutex = NULL;
+ static SDL_Semaphore *Android_LifecycleEventSem = NULL;
+ static SDL_AndroidLifecycleEvent Android_LifecycleEvents[SDL_NUM_ANDROID_LIFECYCLE_EVENTS];
+@@ -649,6 +654,13 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeSetupJNI)(JNIEnv *env, jclass cl
+         __android_log_print(ANDROID_LOG_ERROR, "SDL", "failed to create Android_ActivityMutex mutex");
+     }
+ 
++    if (!Android_SurfaceMutex) {
++        Android_SurfaceMutex = SDL_CreateMutex();
++        if (!Android_SurfaceMutex) {
++            __android_log_print(ANDROID_LOG_ERROR, "SDL", "failed to create Android_SurfaceMutex mutex");
++        }
++    }
++
+     Android_LifecycleMutex = SDL_CreateMutex();
+     if (!Android_LifecycleMutex) {
+         __android_log_print(ANDROID_LOG_ERROR, "SDL", "failed to create Android_LifecycleMutex mutex");
+@@ -1046,6 +1058,16 @@ void Android_UnlockActivityMutex(void)
+     SDL_UnlockMutex(Android_ActivityMutex);
+ }
+ 
++void Android_LockSurfaceMutex(void)
++{
++    SDL_LockMutex(Android_SurfaceMutex);
++}
++
++void Android_UnlockSurfaceMutex(void)
++{
++    SDL_UnlockMutex(Android_SurfaceMutex);
++}
++
+ // Drop file
+ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeDropFile)(
+     JNIEnv *env, jclass jcls,
+@@ -1305,10 +1327,12 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeSurfaceChanged)(JNIEnv *env, j
+         SDL_WindowData *data = Android_Window->internal;
+ 
+         // If the surface has been previously destroyed by onNativeSurfaceDestroyed, recreate it here
++        Android_LockSurfaceMutex();
+         if (data->egl_surface == EGL_NO_SURFACE) {
+             data->egl_surface = SDL_EGL_CreateSurface(_this, Android_Window, (NativeWindowType)data->native_window);
+             SDL_SetPointerProperty(SDL_GetWindowProperties(Android_Window), SDL_PROP_WINDOW_ANDROID_SURFACE_POINTER, data->egl_surface);
+         }
++        Android_UnlockSurfaceMutex();
+ 
+         // GL Context handling is done in the event loop because this function is run from the Java thread
+     }
+@@ -1346,10 +1370,12 @@ retry:
+         }
+ 
+ #ifdef SDL_VIDEO_OPENGL_EGL
++        Android_LockSurfaceMutex();
+         if (data->egl_surface != EGL_NO_SURFACE) {
+             SDL_EGL_DestroySurface(SDL_GetVideoDevice(), data->egl_surface);
+             data->egl_surface = EGL_NO_SURFACE;
+         }
++        Android_UnlockSurfaceMutex();
+ #endif
+ 
+         if (data->native_window) {
+diff --git a/src/core/android/SDL_android.h b/src/core/android/SDL_android.h
+index eedb661..a07ae20 100644
+--- a/src/core/android/SDL_android.h
++++ b/src/core/android/SDL_android.h
+@@ -55,6 +55,10 @@ bool Android_WaitLifecycleEvent(SDL_AndroidLifecycleEvent *event, Sint64 timeout
+ void Android_LockActivityMutex(void);
+ void Android_UnlockActivityMutex(void);
+ 
++// Guards the EGL surface of the window against the UI thread destroying or recreating it, see Android_SurfaceMutex.
++void Android_LockSurfaceMutex(void);
++void Android_UnlockSurfaceMutex(void);
++
+ void Android_SetAllowRecreateActivity(bool enabled);
+ 
+ // Interface from the SDL library into the Android Java activity
+diff --git a/src/video/android/SDL_androidgl.c b/src/video/android/SDL_androidgl.c
+index fb98d03..9cbdbbb 100644
+--- a/src/video/android/SDL_androidgl.c
++++ b/src/video/android/SDL_androidgl.c
+@@ -64,7 +64,8 @@ bool Android_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
+ {
+     bool result;
+ 
+-    Android_LockActivityMutex();
++    // Only the surface lock, not the activity lock the UI thread's input callbacks take, see Android_SurfaceMutex.
++    Android_LockSurfaceMutex();
+ 
+     /* The following two calls existed in the original Java code
+      * If you happen to have a device that's affected by their removal,
+@@ -75,7 +76,7 @@ bool Android_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
+     _this->egl_data->eglWaitGL();*/
+     result = SDL_EGL_SwapBuffers(_this, window->internal->egl_surface);
+ 
+-    Android_UnlockActivityMutex();
++    Android_UnlockSurfaceMutex();
+ 
+     return result;
+ }
+diff --git a/src/video/android/SDL_androidwindow.c b/src/video/android/SDL_androidwindow.c
+index 4652b5f..ed346be 100644
+--- a/src/video/android/SDL_androidwindow.c
++++ b/src/video/android/SDL_androidwindow.c
+@@ -185,9 +185,11 @@ void Android_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
+             SDL_WindowData *data = window->internal;
+ 
+ #ifdef SDL_VIDEO_OPENGL_EGL
++            Android_LockSurfaceMutex();
+             if (data->egl_surface != EGL_NO_SURFACE) {
+                 SDL_EGL_DestroySurface(_this, data->egl_surface);
+             }
++            Android_UnlockSurfaceMutex();
+ #endif
+ 
+             if (data->native_window) {
