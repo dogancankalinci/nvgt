@@ -562,7 +562,20 @@ public:
 					ref_handles.emplace_back((void**)&ref_values[i], param_type);
 					success = ctx->SetArgAddress(i, &ref_values[i]);
 				} else success = ctx->SetArgObject(i, obj); // which holds the reference the handle takes
+			} else if (arg_typeid & asTYPEID_MASK_OBJECT && !by_ref) {
+				// An object for a parameter taken by value: SetArgObject() makes the function's own copy of it here, before the call returns,
+				// as a direct call makes one. A copy of it was made first and that copy copied again, so the copy constructor ran twice (a
+				// class counting its copies, or one whose copy changes the value, gave the function what two copies make), and the first
+				// copy was only let go of once the call was over.
+				success = ctx->SetArgObject(i, gen->GetArgAddress(i + 2));
+				// Null when the copy failed (the copy constructor of a script class raised an exception), see above.
+				if (success == asOUT_OF_MEMORY || (success >= 0 && !*(void**)ctx->GetAddressOfArg(i))) {
+					async_arg_failed(aCtx, format("Cannot copy object for argument %u of async function call", i + 1));
+					engine->ReturnContext(ctx);
+					return false;
+				}
 			} else if (arg_typeid & asTYPEID_MASK_OBJECT) {
+				// A reference to it: the copy is held until the call is over, as the caller's object can go before the function runs.
 				void* obj = engine->CreateScriptObjectCopy(gen->GetArgAddress(i + 2), arg_type);
 				if (!obj) {
 					async_arg_failed(aCtx, format("Cannot copy object for argument %u of async function call", i + 1));
@@ -578,12 +591,6 @@ public:
 					success = ctx->SetArgObject(i, obj);
 					if (success >= 0) value_args.emplace_back(obj, arg_type);
 					else engine->ReleaseScriptObject(obj, arg_type);
-					// By value, the function gets a copy SetArgObject() makes of the copy, null if that fails (see above).
-					if (!by_ref && (success == asOUT_OF_MEMORY || (success >= 0 && !*(void**)ctx->GetAddressOfArg(i)))) {
-						async_arg_failed(aCtx, format("Cannot copy object for argument %u of async function call", i + 1));
-						engine->ReturnContext(ctx);
-						return false;
-					}
 				}
 			}
 			if (success < 0) {
