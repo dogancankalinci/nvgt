@@ -465,6 +465,9 @@ static std::mutex g_engine_binding_mutex;
 static unordered_set<string> g_unusable_engines;
 static unordered_set<string> g_bound_engines; // Engines bound at least once.
 static unordered_map<string, vector<shared_ptr<tts_engine>>> g_idle_engines;
+// Takes the pool's engines at shutdown, to destroy them outside the lock (see tts_release_idle_engines()). Made with the program, as making a
+// map takes memory and the program can be at its memory limit when it ends: a map made there threw bad_alloc out of the shutdown.
+static unordered_map<string, vector<shared_ptr<tts_engine>>> g_released_idle_engines;
 static bool g_engine_pool_closed = false; // Set at shutdown; the engines of a tts_voice released after that are destroyed at once instead of waiting in the pool for static destruction.
 // Set at shutdown, after which speech is no longer held (see tts_voice::hold), so no thread is started to start it.
 static std::mutex g_held_speech_mutex;
@@ -474,12 +477,12 @@ void tts_release_idle_engines() {
 		std::lock_guard<std::mutex> lock(g_held_speech_mutex);
 		g_held_speech_closed = true;
 	}
-	unordered_map<string, vector<shared_ptr<tts_engine>>> idle;
 	{
 		std::lock_guard<std::mutex> lock(g_engine_pool_mutex);
-		idle.swap(g_idle_engines);
+		g_released_idle_engines.swap(g_idle_engines); // Swapping allocates nothing.
 		g_engine_pool_closed = true;
 	}
+	g_released_idle_engines.clear();
 }
 // The index the voice an engine had when it was bound has now: found by its name, or the old index when it had none.
 static int tts_engine_init_voice_index(engine_entry &entry) {
