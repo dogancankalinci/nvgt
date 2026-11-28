@@ -2317,10 +2317,37 @@ class SDLClipboardHandler implements
     ClipboardManager.OnPrimaryClipChangedListener {
 
     protected ClipboardManager mClipMgr;
+    // Whether this listens for clipboard changes, under this object's lock: the thread the constructor starts adds the listener only
+    // when a clipboardSetText() didn't come first, or the listener would be in the manager's list twice.
+    private boolean mListening = false;
 
     SDLClipboardHandler() {
+       // Fetched here on the main thread: up to Android 8.1 a ClipboardManager creates the Handler that delivers clipboard
+       // changes on the thread that creates it, which must have a Looper (see DialogUtils).
        mClipMgr = (ClipboardManager) SDL.getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-       mClipMgr.addPrimaryClipChangedListener(this);
+       // The first listener of a ClipboardManager registers it with the clipboard service, a binder call that waits for the
+       // service, which can be slow enough to answer to be reported as not responding (see DialogUtils); this ran on the main
+       // thread in onCreate. ClipboardManager takes listeners on any thread (Android 5 to 16) and still delivers the changes
+       // through that Handler, so the listener is added on a thread of its own, see mListening.
+       Thread thread = new Thread(new Runnable() {
+           @Override
+           public void run() {
+               synchronized (SDLClipboardHandler.this) {
+                   if (mListening) {
+                       return;
+                   }
+                   try {
+                       mClipMgr.addPrimaryClipChangedListener(SDLClipboardHandler.this);
+                       mListening = true;
+                   } catch (RuntimeException e) {
+                       // A clipboard service that died or refused it; clipboardSetText() adds the listener again.
+                       Log.w("SDL", "Unable to listen for clipboard changes", e);
+                   }
+               }
+           }
+       }, "SDLClipboard");
+       thread.setDaemon(true);
+       thread.start();
     }
 
     public boolean clipboardHasText() {
@@ -2345,7 +2372,7 @@ class SDLClipboardHandler implements
         return null;
     }
 
-    public void clipboardSetText(String string) {
+    public synchronized void clipboardSetText(String string) {
         mClipMgr.removePrimaryClipChangedListener(this);
         if (string.isEmpty()) {
             if (Build.VERSION.SDK_INT >= 28 /* Android 9 (P) */) {
@@ -2359,6 +2386,7 @@ class SDLClipboardHandler implements
             mClipMgr.setPrimaryClip(clip);
         }
         mClipMgr.addPrimaryClipChangedListener(this);
+        mListening = true;
     }
 
     @Override
