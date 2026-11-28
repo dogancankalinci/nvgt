@@ -134,6 +134,12 @@ public final class DialogUtils {
 			return;
 		}
 		Thread thread = new Thread(() -> {
+			// canShare's setting, read here off the UI thread, ahead of the node that needs it; see canShare.
+			if (Build.VERSION.SDK_INT >= 24 && !deviceProvisioned) {
+				try {
+					deviceProvisioned = Settings.Global.getInt(app.getContentResolver(), Settings.Global.DEVICE_PROVISIONED, 0) != 0;
+				} catch (RuntimeException e) {}
+			}
 			int seen;
 			do {
 				seen = clipboardRequests.get();
@@ -181,7 +187,9 @@ public final class DialogUtils {
 			boolean activity = false;
 			for (Context c = context; c != null && !activity; c = c instanceof ContextWrapper ? ((ContextWrapper) c).getBaseContext() : null) activity = c instanceof Activity;
 			if (!activity) return false;
-			// Like TextView, remember a provisioned device instead of asking settings again; provisioning is not undone.
+			// Like TextView, remember a provisioned device instead of asking settings again; provisioning is not undone. The setting is
+			// read through the settings provider, a binder call into the system on the UI thread; refreshClipboardState reads it on its
+			// thread first, as the input gains focus, so it is asked here only for a node built before that read came back.
 			if (!deviceProvisioned) deviceProvisioned = Settings.Global.getInt(context.getContentResolver(), Settings.Global.DEVICE_PROVISIONED, 0) != 0;
 			if (!deviceProvisioned) return false;
 		}
