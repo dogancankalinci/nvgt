@@ -190,6 +190,7 @@ vcpkg_from_github(
         fix-args-on-stack-out-of-memory.patch
         fix-gc-list-out-of-memory.patch
         fix-active-context-list-out-of-memory.patch
+        fix-import-hold-out-of-memory.patch
 )
 
 vcpkg_cmake_configure(

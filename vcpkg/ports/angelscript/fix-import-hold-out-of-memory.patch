@@ -1,0 +1,17 @@
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+index 796f158..936e70b 100644
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -2187,7 +2187,12 @@ void asCContext::HoldImportedFunction(asCScriptFunction *func)
+ 
+ 	SImportHold hold = { func, m_callStack.GetLength() };
+ 	func->AddRef();
++	// ALTERED: with no memory for a longer list the reference taken above was never let go of (the function, and the module it
++	// keeps, stayed for good). The call goes on without the hold then, as it did before holds were made.
++	const asUINT length = m_importHolds.GetLength();
+ 	m_importHolds.PushLast(hold);
++	if( m_importHolds.GetLength() == length )
++		func->Release();
+ }
+ 
+ void asCContext::ReleaseImportHolds()
