@@ -882,6 +882,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     protected static final int COMMAND_CHANGE_TITLE = 1;
     protected static final int COMMAND_CHANGE_WINDOW_STYLE = 2;
     protected static final int COMMAND_TEXTEDIT_HIDE = 3;
+    // Whether ShowTextInputTask asked for the keyboard since the last COMMAND_TEXTEDIT_HIDE; only touched on the main thread.
+    static boolean mTextEditShown = false;
     protected static final int COMMAND_SET_KEEP_SCREEN_ON = 5;
     protected static final int COMMAND_USER = 0x8000;
 
@@ -962,7 +964,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                     mTextEdit.setLayoutParams(new RelativeLayout.LayoutParams(0, 0));
 
                     InputMethodManager imm = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
-                    imm.hideSoftInputFromWindow(mTextEdit.getWindowToken(), 0);
+                    // Only when a show asked for the keyboard since the last hide: hideSoftInputFromWindow is a binder call into the
+                    // system on this thread, which has hung long enough for an ANR when the system was slow, and SDL sends a hide with
+                    // every SDL_StopTextInput() even when nothing was shown.
+                    if (mTextEditShown) {
+                        imm.hideSoftInputFromWindow(mTextEdit.getWindowToken(), 0);
+                        mTextEditShown = false;
+                    }
 
                     onNativeScreenKeyboardHidden();
 
@@ -1441,6 +1449,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
             InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
             imm.showSoftInput(mTextEdit, 0);
+            mTextEditShown = true;
 
             if (imm.isAcceptingText()) {
                 onNativeScreenKeyboardShown();
