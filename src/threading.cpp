@@ -873,31 +873,52 @@ void thread_begin(Thread* thread, asIScriptFunction* func, CScriptDictionary* ar
 		if (args) args->Release();
 		return;
 	}
-	if (pool_thread_link_of(thread)) {
+	// The function and arguments are this call's to let go of on every path, and never with the thread's lock held: their release can run
+	// script destructors (an object only the arguments held), and one asking this thread object whether it runs locked that std::mutex
+	// again on the thread holding it, which waits for ever with pthreads (Linux, Android, Apple; MSVC's std::mutex let it through). With
+	// no memory for the thread's life or the runnable the bad_alloc left them, and the reference to the thread taken for the run, held for good.
+	auto refuse = [func, args] {
 		if (args) args->Release();
 		func->Release();
+	};
+	if (pool_thread_link_of(thread)) {
+		refuse();
 		throw SystemException("thread already running");
 	}
-	std::shared_ptr<script_thread_life> life = script_thread_life_of(thread);
-	std::lock_guard<std::mutex> lock(life->lock); // See script_thread_life.
+	std::shared_ptr<script_thread_life> life;
+	try {
+		life = script_thread_life_of(thread);
+	} catch (...) {
+		refuse();
+		throw;
+	}
+	std::unique_lock<std::mutex> lock(life->lock); // See script_thread_life.
 	// Refused here instead of by Poco, whose start() does not give back all of the memory it took when it throws for a thread that is still running. A pool's thread (see script_thread_current) is one the pool runs.
 	if (thread->isRunning()) {
-		if (args) args->Release();
-		func->Release();
+		lock.unlock();
+		refuse();
 		throw SystemException("thread already running");
 	}
 	// A run that has finished but was never joined is joined now; Poco's start() would otherwise replace its thread without ever joining it, so that thread would keep its stack until the process ends. Poco marks a thread as no longer running and done in one step, so this never waits, and it does nothing for a thread that was joined already.
 	thread->tryJoin(0);
-	angelscript_refcounted_duplicate<Thread>(thread);
-	script_runnable* runnable = new script_runnable(func, args, thread, life);
+	script_runnable* runnable;
+	try {
+		runnable = new script_runnable(func, args, thread, life);
+	} catch (...) {
+		lock.unlock();
+		refuse();
+		throw;
+	}
+	angelscript_refcounted_duplicate<Thread>(thread); // The run's, which it (or discard()) lets go of.
 	life->finished.reset();
 	try {
 		thread->start(*runnable);
 	} catch (...) {
 		// Poco throws after creating the thread only when it fails to apply a priority other than normal, and that thread then runs and frees the runnable itself; at normal priority every failure comes before a thread exists.
 		if (thread->getPriority() == Thread::PRIO_NORMAL) {
-			runnable->discard();
 			life->finished.set();
+			lock.unlock(); // See above.
+			runnable->discard();
 		}
 		throw;
 	}
@@ -1050,7 +1071,14 @@ template <class F> void pooled_thread_start(ThreadPool* pool, asIScriptFunction*
 		if (args) args->Release();
 		return;
 	}
-	script_runnable* runnable = new script_runnable(func, args, nullptr, nullptr, pool);
+	script_runnable* runnable;
+	try {
+		runnable = new script_runnable(func, args, nullptr, nullptr, pool);
+	} catch (...) { // No memory: the function and arguments were never let go of, see thread_begin().
+		if (args) args->Release();
+		func->Release();
+		throw;
+	}
 	script_thread_runs& runs = script_thread_runs_state();
 	try {
 		std::shared_lock<std::shared_mutex> lock(pool_stop_lock(pool)); // See pool_stop_lock().
