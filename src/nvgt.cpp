@@ -351,27 +351,38 @@ protected:
 	#endif
 	void uninitialize() override {
 		g_shutting_down = true;
-		android_permission_requests_shutdown(); // A permission callback answered from now on must not run on the engine shut down below.
-		garbage_collect_stop_thread(); // Mode 3's collector thread, when the script ended without its module being discarded (preglobals() returning false, a failure): it collects on the engine shut down below.
-		script_threads_stop(); // As for the collector thread, the threads preglobals() started.
-		notify_nvgt_plugins_shutdown(); // After the script threads have ended, so that no script code is left running in what a plugin lets go of.
-		Application::uninitialize();
+		// Each step runs even when one before it throws. The script can leave the process at its memory limit (its objects are only
+		// freed by the engine's release at the end), where any allocation can fail: Poco's own uninitialize builds a log message for
+		// each subsystem, and the idle speech engines' release made a map, both throwing bad_alloc; leaving here, that ended the
+		// program through std::terminate (an abort: a crash report on Android) with the rest of the shutdown not done.
+		auto step = [](auto&& f) {
+			try {
+				f();
+			} catch (...) {}
+		};
+		step([] { android_permission_requests_shutdown(); }); // A permission callback answered from now on must not run on the engine shut down below.
+		step([] { garbage_collect_stop_thread(); }); // Mode 3's collector thread, when the script ended without its module being discarded (preglobals() returning false, a failure): it collects on the engine shut down below.
+		step([] { script_threads_stop(); }); // As for the collector thread, the threads preglobals() started.
+		step([] { notify_nvgt_plugins_shutdown(); }); // After the script threads have ended, so that no script code is left running in what a plugin lets go of.
+		step([this] { Application::uninitialize(); });
 		#ifdef _WIN32
 		timeEndPeriod(1);
 		#endif
-		screen_reader_unload();
-		tts_release_idle_engines(); // While COM, which SDL_Quit uninitialises on this thread, and the Java VM are still there for them.
-		DestroyNVGTWindowAtExit(); // must precede InputDestroy's SDL_Quit or a key event can deadlock Android shutdown; see DestroyNVGTWindow.
-		InputDestroy();
-		uninit_sound();
-		anticheat_deinit();
-		cleanup_default_random();
+		step([] { screen_reader_unload(); });
+		step([] { tts_release_idle_engines(); }); // While COM, which SDL_Quit uninitialises on this thread, and the Java VM are still there for them.
+		step([] { DestroyNVGTWindowAtExit(); }); // must precede InputDestroy's SDL_Quit or a key event can deadlock Android shutdown; see DestroyNVGTWindow.
+		step([] { InputDestroy(); });
+		step([] { uninit_sound(); });
+		step([] { anticheat_deinit(); });
+		step([] { cleanup_default_random(); });
 		// Left as it is while a script thread still runs, in a long call or waiting for something that never comes: the program is ending, and the thread would find the engine gone. See script_threads_stop().
-		if (g_ScriptEngine && script_threads_release_engine()) {
-			release_context_pool();
-			g_ScriptEngine->ShutDownAndRelease();
-			g_ScriptEngine = nullptr;
-		}
+		step([] {
+			if (g_ScriptEngine && script_threads_release_engine()) {
+				release_context_pool();
+				g_ScriptEngine->ShutDownAndRelease();
+				g_ScriptEngine = nullptr;
+			}
+		});
 	}
 };
 
