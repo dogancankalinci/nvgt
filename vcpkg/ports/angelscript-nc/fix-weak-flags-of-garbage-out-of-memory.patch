@@ -1,0 +1,72 @@
+diff --git a/sdk/angelscript/source/as_gc.cpp b/sdk/angelscript/source/as_gc.cpp
+index dfa5b37..b684489 100644
+--- a/sdk/angelscript/source/as_gc.cpp
++++ b/sdk/angelscript/source/as_gc.cpp
+@@ -1119,7 +1119,16 @@ int asCGarbageCollector::IdentifyGarbageWithCyclicRefs()
+ 		case breakCircles_init:
+ 		{
+ 			// ALTERED: see MarkWeakRefsOfGarbageDead
+-			if( !MarkWeakRefsOfGarbageDead() )
++			// ALTERED: with no memory to mark every weak reference of the garbage dead, no cycle is broken in this pass: an object
++			// whose flag was left live could be turned strong (by a destructor breakCircles runs, or another thread) while it was
++			// broken and freed. The garbage stays for a later pass.
++			const int marked = MarkWeakRefsOfGarbageDead();
++			if( marked < 0 )
++			{
++				detectState = clearCounters_init;
++				return 0;
++			}
++			if( !marked )
+ 			{
+ 				// Objects were revived through a weak reference: they are taken as alive, with everything they reach, as
+ 				// verifyUnmarked does for an object the application touched. Each time this happens the touched objects leave
+@@ -1249,9 +1258,10 @@ bool asCGarbageCollector::ReleaseRegisteredByCollector(void *obj, asCObjectType
+ 	return false;
+ }
+ 
+-bool asCGarbageCollector::MarkWeakRefsOfGarbageDead()
++int asCGarbageCollector::MarkWeakRefsOfGarbageDead()
+ {
+ 	asCArray<asCLockableSharedBool*> flags;
++	bool lost = false; // ALTERED: a flag that couldn't be made or kept in the list, see breakCircles_init
+ 	asSMapNode_t *cursor = 0;
+ 
+ 	// Every script object of the map is first given its weak reference flag if it has none. A destructor that breakCircles
+@@ -1275,12 +1285,24 @@ bool asCGarbageCollector::MarkWeakRefsOfGarbageDead()
+ 		{
+ 			reinterpret_cast<asCScriptObject*>(obj)->GetWeakRefFlag();
+ 			flag = reinterpret_cast<asCScriptObject*>(obj)->LoadWeakRefFlag();
++			// ALTERED: no memory for the flag (GetWeakRefFlag gives null then): one made later, by a destructor breakCircles runs,
++			// would be live
++			if( flag == 0 )
++				lost = true;
+ 		}
+ 		else if( type->beh.getWeakRefFlag )
+ 			flag = static_cast<asCLockableSharedBool*>(reinterpret_cast<asILockableSharedBool*>(engine->CallObjectMethodRetPtr(obj, type->beh.getWeakRefFlag)));
+ 		if( flag )
++		{
++			// ALTERED: a flag left out of the list was neither locked below nor marked dead
++			const asUINT length = flags.GetLength();
+ 			flags.PushLast(flag);
++			if( flags.GetLength() == length )
++				lost = true;
++		}
+ 	}
++	if( lost )
++		return -1;
+ 
+ 	for( asUINT n = 0; n < flags.GetLength(); n++ )
+ 		flags[n]->Lock();
+diff --git a/sdk/angelscript/source/as_gc.h b/sdk/angelscript/source/as_gc.h
+index 15c6f85..bf4598c 100644
+--- a/sdk/angelscript/source/as_gc.h
++++ b/sdk/angelscript/source/as_gc.h
+@@ -107,7 +107,7 @@ protected:
+ 	int            DestroyOldGarbage();
+ 	int            IdentifyGarbageWithCyclicRefs();
+ 	// ALTERED: marks dead the weak references to the objects found to be garbage, unless one was revived, see the definition
+-	bool           MarkWeakRefsOfGarbageDead();
++	int            MarkWeakRefsOfGarbageDead(); // ALTERED: -1 when a flag couldn't be had or kept (no memory), see there
+ 	bool ReleaseRegisteredByCollector(void *obj, asCObjectType *type); // ALTERED: see as_gc.cpp
+ 	asSObjTypePair GetNewObjectAtIdx(int idx);
+ 	asSObjTypePair GetOldObjectAtIdx(int idx);
