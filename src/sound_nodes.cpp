@@ -2106,18 +2106,30 @@ public:
 	}
 	// What its components are, to put back after a change that added some and was refused for others, as where the graph is too deep for the attenuator after the panner went in: only a component that wasn't there is taken out again, as one replaced in place takes no more depth.
 	spatializer_state snapshot() const {
+		std::lock_guard<std::recursive_mutex> chain_lock(chain_mutex); // As the components change under it.
 		return {panner, attenuator, current_panner_id.load(), current_attenuator_id.load(), preferred_panner_id.load(), preferred_attenuator_id.load(), default_panner.load(), default_attenuator.load()};
 	}
+	// All or nothing: a component the change added is taken out, and one it replaced in place is put back as one of the old id, which takes no more depth, each with its ids; the ids of a component the change didn't touch are left as they are, as a sweep on another thread may have set them meanwhile. Put back by id alone, a replaced one kept the new component under the old ids, which the sweeps then compared against.
 	void restore(const spatializer_state& state) {
 		rewire_scope scope(*this);
-		if (!state.panner && panner) set_panner(nullptr);
-		if (!state.attenuator && attenuator) set_attenuator(nullptr);
-		current_panner_id = state.current_panner;
-		current_attenuator_id = state.current_attenuator;
-		preferred_panner_id = state.preferred_panner;
-		preferred_attenuator_id = state.preferred_attenuator;
-		default_panner = state.default_panner;
-		default_attenuator = state.default_attenuator;
+		if (panner != state.panner) {
+			if (!state.panner) set_panner(nullptr);
+			else if (state.current_panner >= 0) {
+				if (spatializer_component_node* p = create_audio_panner(state.current_panner, this, get_engine())) set_panner(p);
+			}
+			current_panner_id = panner? state.current_panner : -1;
+			preferred_panner_id = state.preferred_panner;
+			default_panner = state.default_panner;
+		}
+		if (attenuator != state.attenuator) {
+			if (!state.attenuator) set_attenuator(nullptr);
+			else if (state.current_attenuator >= 0) {
+				if (spatializer_component_node* a = create_audio_attenuator(state.current_attenuator, this, get_engine())) set_attenuator(a);
+			}
+			current_attenuator_id = attenuator? state.current_attenuator : -1;
+			preferred_attenuator_id = state.preferred_attenuator;
+			default_attenuator = state.default_attenuator;
+		}
 	}
 	void use_default_components() override {
 		rewire_scope scope(*this);
