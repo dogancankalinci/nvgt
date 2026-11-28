@@ -1533,8 +1533,8 @@ protected:
 					drop_rate_bridges();
 				}
 				attached.swap(output_connections); // Under the graph lock, as attachments are changed and followed under it (see audio_node_impl::reaches_node()); what they held is let go of after it, as it can be the last reference.
+				node = nullptr; // Under the lock attaching reads it under, before src.reset() frees it, as sound_impl::close() clears its node.
 			}
-			node = nullptr;
 			// Uninitializing the node took it off the graph, so what it was attached to is no longer held either; a node made for a source opened later starts unattached.
 			for (audio_node* n : attached) if (n) n->release();
 			src.reset();

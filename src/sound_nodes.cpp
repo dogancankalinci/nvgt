@@ -1330,7 +1330,7 @@ public:
 			}
 			// Attached to the new destination before the old one goes, which attaching replaces: one the reverb can't go into, or without an input, as a sound, for a reverb3d that has no reverb yet, is refused, staying where it was, rather than left going nowhere while mixer read the sound.
 			audio_node* target = mix? static_cast<audio_node*>(mix) : get_engine()->get_endpoint();
-			if (reverb? !reverb_fits(reverb, target, ma_node_get_output_channels(get_ma_node(), 0)) : ma_node_get_input_bus_count(target->get_ma_node()) == 0) {
+			if (reverb? !reverb_fits(reverb, target, ma_node_get_output_channels(get_ma_node(), 0)) : !node_takes_input(target)) {
 				g_soundsystem_last_error = MA_INVALID_OPERATION;
 				return;
 			}
@@ -1481,6 +1481,11 @@ unsigned int graph_depth_through(ma_node* source, ma_node* destination) {
 	}
 }
 // Whether a reverb can sit between a reverb3d giving the given channels and a destination: MiniAudio attaches a node's output only to an input of the same channel count, so a reverb of other channels, or a destination without an input, as a sound given as a mixer, left the reverb going nowhere.
+bool node_takes_input(audio_node* n) {
+	std::lock_guard<std::recursive_mutex> graph_lock(g_node_graph_mutex); // As close() lets a sound's node go under it.
+	ma_node* m = n? n->get_ma_node() : nullptr;
+	return m && ma_node_get_input_bus_count(m) > 0;
+}
 bool reverb_fits(audio_node* verb, audio_node* destination, ma_uint32 channels_in) {
 	std::lock_guard<std::recursive_mutex> graph_lock(g_node_graph_mutex); // As close() lets a sound's node go under it.
 	ma_node* v = verb->get_ma_node();
@@ -1515,7 +1520,7 @@ static reverb3d* make_reverb3d(unique_ptr<reverb3d_attachment_handler> handler, 
 	if (destination && destination->get_engine() != e) throw_refusal(MA_INVALID_ARGS, "the destination mixer belongs to another audio engine");
 	if (reverb && reverb->get_engine() != e) throw_refusal(MA_INVALID_ARGS, "the reverb belongs to another audio engine");
 	audio_node* target = destination? static_cast<audio_node*>(destination) : e->get_endpoint();
-	if (reverb? !reverb_fits(reverb, target, e->get_channels()) : ma_node_get_input_bus_count(target->get_ma_node()) == 0) throw_refusal(MA_INVALID_OPERATION, "the destination takes no input from the reverb"); // A sound given as a mixer, or a reverb of another channel count: the reverb would go nowhere, as reverb3d.mixer and reverb3d.reverb refuse them.
+	if (reverb? !reverb_fits(reverb, target, e->get_channels()) : !node_takes_input(target)) throw_refusal(MA_INVALID_OPERATION, "the destination takes no input from the reverb"); // A sound given as a mixer, or a reverb of another channel count: the reverb would go nowhere, as reverb3d.mixer and reverb3d.reverb refuse them.
 	std::lock_guard<std::recursive_mutex> topology(g_audio_topology_mutex);
 	// A mixer given as the reverb goes into the destination as a mixer, which a destination going into that mixer would loop: refused, as reverb3d.reverb refuses it, rather than made with the reverb going where the mixer went before.
 	if (mixer* verb_mixer = reverb? dynamic_cast<mixer*>(reverb) : nullptr) {

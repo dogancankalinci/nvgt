@@ -610,6 +610,7 @@ template <class M> std::unique_lock<M> lock_for_audio(M& m) {
 }
 
 bool reverb_fits(audio_node* verb, audio_node* destination, ma_uint32 channels_in);
+bool node_takes_input(audio_node* n); // Under the graph lock, as close() lets a sound's node go under it.
 // The references nodes hold to one another outside the graph: a chain's nodes and endpoint, a mixer's chains, spatializer and parent, a reverb3d's reverb and mixer, a spatializer's reverb3d. The graph's loop check followed attachments only, which a script can detach by hand, after which a chain could come to hold one that holds it, the two never freed: it follows these too now, and a hold is checked through both. Recorded by pointer, under a leaf lock. A holder records a hold before it calls into the node and drops it after its last call, before letting the node go, and drops all of its own as it is destroyed, so that a node reached through a hold under that lock is alive.
 // Records holder holding held unless held is holder or already reaches it, through holds or attachments (see audio_node_impl::reaches_node()): false, recording nothing, for one that would loop.
 bool claim_node_hold(const audio_node* holder, const audio_node* held);
