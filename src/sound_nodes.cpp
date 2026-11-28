@@ -1902,7 +1902,13 @@ public:
 				panner->forget_spatializer();
 				release_later(panner); // Given to this spatializer, which doesn't keep it.
 				panner = old;
-				if (old) place_panner(old); // Where it was, taking no more depth than it did.
+				if (old && !place_panner(old)) { // Where it was, taking no more depth than it did, unless another thread took the room it left meanwhile: then let go of, as a reverb3d that can't be placed, rather than read as in use outside the chain.
+					old->forget_spatializer();
+					drop_node_hold(static_cast<audio_node*>(this), old);
+					release_later(old);
+					panner = nullptr;
+					current_panner_id = -1;
+				}
 				return;
 			}
 		}
@@ -1932,7 +1938,13 @@ public:
 				attenuator->forget_spatializer();
 				release_later(attenuator);
 				attenuator = old;
-				if (old) place_attenuator(old);
+				if (old && !place_attenuator(old)) { // As for the panner.
+					old->forget_spatializer();
+					drop_node_hold(static_cast<audio_node*>(this), old);
+					release_later(old);
+					attenuator = nullptr;
+					current_attenuator_id = -1;
+				}
 				return;
 			}
 		}
