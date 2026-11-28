@@ -2050,8 +2050,24 @@ void CScriptArray::Sort(asUINT startAt, asUINT count, bool asc)
 		asITypeInfo *subType = objType->GetSubType();
 		bool hold = subType && (subType->GetFlags() & asOBJ_REF) && !(subType->GetFlags() & (asOBJ_NOCOUNT | asOBJ_SCOPED));
 		asUINT size = buffer->numElements;
-		std::vector<void*> before((void**)GetArrayItemPointer(start), (void**)GetArrayItemPointer(end));
-		std::vector<void*> items(before);
+		// ALTERED: the copies are made before anything is held, and their bad_alloc (an array too large for two more copies of its
+		// pointers) is caught: it left this function with the elements held for good and the nested state pushed on the script's
+		// context never popped, which the context then took for the interrupted function's frame. The sort raises "Out of memory".
+		std::vector<void*> before, items, merged;
+		bool noMemory = false;
+		try
+		{
+			before.assign((void**)GetArrayItemPointer(start), (void**)GetArrayItemPointer(end));
+			items = before;
+			merged.resize(before.size());
+		}
+		catch( const std::bad_alloc & )
+		{
+			noMemory = true;
+		}
+		bool changed = false;
+		if( !noMemory )
+		{
 		if( hold )
 			for( void *p : before )
 				if( p ) engine->AddRefScriptObject(p, subType);
@@ -2061,7 +2077,6 @@ void CScriptArray::Sort(asUINT startAt, asUINT count, bool asc)
 		// then read and wrote past the elements, calling opCmp on whatever was there. It is also stable.
 		{
 			size_t n = items.size();
-			std::vector<void*> merged(n);
 			for( size_t width = 1; width < n; width *= 2 )
 			{
 				for( size_t lo = 0; lo < n; lo += 2 * width )
@@ -2079,7 +2094,7 @@ void CScriptArray::Sort(asUINT startAt, asUINT count, bool asc)
 				items.swap(merged);
 			}
 		}
-		bool changed = buffer->numElements != size || memcmp(GetArrayItemPointer(start), before.data(), before.size() * sizeof(void*)) != 0;
+		changed = buffer->numElements != size || memcmp(GetArrayItemPointer(start), before.data(), before.size() * sizeof(void*)) != 0;
 		if( !changed )
 		{
 			// ALTERED: see CollectorReadsElements
@@ -2090,6 +2105,7 @@ void CScriptArray::Sort(asUINT startAt, asUINT count, bool asc)
 		if( hold )
 			for( void *p : before )
 				if( p ) engine->ReleaseScriptObject(p, subType);
+		}
 		// ALTERED: not when the script is ending, whose abort is passed on below
 		bool stopped = cmpContext && ArrayCallbacksStopped(callerCtx, cmpContext);
 
@@ -2107,7 +2123,9 @@ void CScriptArray::Sort(asUINT startAt, asUINT count, bool asc)
 				objType->GetEngine()->ReturnContext(cmpContext);
 		}
 
-		if( changed && !stopped && callerCtx )
+		if( noMemory && callerCtx )
+			callerCtx->SetException("Out of memory");
+		else if( changed && !stopped && callerCtx )
 			callerCtx->SetException("the array was changed while it was being sorted");
 	}
 	else
@@ -2209,6 +2227,7 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 	// sort is stable: elements the callback doesn't put apart keep their order.
 	asUINT size = GetSize();
 	bool changed = false;
+	bool noMemory = false; // ALTERED: see below
 	{
 		asIScriptEngine *engine = objType->GetEngine();
 		asITypeInfo *subType = objType->GetSubType();
@@ -2217,9 +2236,27 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 		bool counted = (flags & asOBJ_REF) && !(flags & (asOBJ_NOCOUNT | asOBJ_SCOPED));
 		bool copyValues = isObject && (flags & asOBJ_VALUE);
 		size_t n = size_t(end - start), es = size_t(elementSize);
-		std::vector<asBYTE> before(n * es);
+		// ALTERED: every buffer of the sort is made before anything is held, see the sort with opCmp (an array too large for them
+		// left the elements held and the nested state pushed, and a push_back of kept could throw midway through holding them)
+		std::vector<asBYTE> before, sorted;
+		std::vector<void*> data, kept;
+		std::vector<size_t> order, merged;
+		try
+		{
+			before.resize(n * es);
+			sorted.resize(n * es);
+			data.resize(n);
+			kept.reserve(n);
+			order.resize(n);
+			merged.resize(n);
+		}
+		catch( const std::bad_alloc & )
+		{
+			noMemory = true;
+		}
+		if( !noMemory )
+		{
 		memcpy(before.data(), GetArrayItemPointer(start), n * es);
-		std::vector<void*> data(n), kept;
 		for( size_t k = 0; k < n; k++ )
 		{
 			void *slot = &before[k * es];
@@ -2242,7 +2279,6 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 				}
 			}
 		}
-		std::vector<size_t> order(n), merged(n);
 		for( size_t k = 0; k < n; k++ )
 			order[k] = k;
 		bool stop = false;
@@ -2289,7 +2325,6 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 				changed = true;
 			else
 			{
-				std::vector<asBYTE> sorted(n * es);
 				for( size_t k = 0; k < n; k++ )
 					memcpy(&sorted[k * es], &before[order[k] * es], es);
 				// ALTERED: see CollectorReadsElements
@@ -2300,6 +2335,7 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 		}
 		for( void *obj : kept )
 			engine->ReleaseScriptObject(obj, subType);
+		}
 	}
 
 	// ALTERED: not when the script is ending, whose abort is passed on below
@@ -2318,7 +2354,9 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 			objType->GetEngine()->ReturnContext(cmpContext);
 	}
 
-	if (changed && !stopped && callerCtx)
+	if (noMemory && callerCtx)
+		callerCtx->SetException("Out of memory");
+	else if (changed && !stopped && callerCtx)
 		callerCtx->SetException("the array was changed while it was being sorted");
 }
 
