@@ -884,6 +884,30 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     protected static final int COMMAND_TEXTEDIT_HIDE = 3;
     // Whether ShowTextInputTask asked for the keyboard since the last COMMAND_TEXTEDIT_HIDE; only touched on the main thread.
     static boolean mTextEditShown = false;
+    // Counts the keyboard requests (ShowTextInputTask and COMMAND_TEXTEDIT_HIDE), so that what one leaves for later can tell
+    // that another came after it; only touched on the main thread.
+    static int mTextEditRequests = 0;
+
+    // Showing and hiding the keyboard are binder calls into the input method service that wait for its answer, and on Android 14
+    // and 15 each comes after another such call, to ImeTracker (onRequestShow/onRequestHide on 14, onStart on 15); on the main
+    // thread one that hung while the system was slow froze the app long enough to be reported as not responding. InputMethodManager
+    // takes these calls on any thread: what needs the view hierarchy it moves to the view's thread itself (startInputInner on
+    // Android 5 to 16, the show's insets callback from Android 13, the insets controller from Android 16). So they are made on
+    // this one thread instead, in the order the main thread asked for them. Up to Android 15 the show and hide calls themselves
+    // hold InputMethodManager's lock, which the main thread takes for every key event and focus change and for the show's own
+    // callbacks, so a slow show still holds the main thread up, and a slow hide does as soon as a key is pressed; the ImeTracker
+    // calls and a hide with no input meanwhile no longer do. Only used on the main thread.
+    private static Handler mImeHandler;
+    private static final Handler mMainHandler = new Handler(android.os.Looper.getMainLooper());
+
+    static Handler getImeHandler() {
+        if (mImeHandler == null) {
+            android.os.HandlerThread thread = new android.os.HandlerThread("SDLIme");
+            thread.start();
+            mImeHandler = new Handler(thread.getLooper());
+        }
+        return mImeHandler;
+    }
     protected static final int COMMAND_SET_KEEP_SCREEN_ON = 5;
     protected static final int COMMAND_USER = 0x8000;
 
@@ -963,18 +987,40 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                     // The sizes will be set to useful values when the keyboard is shown again.
                     mTextEdit.setLayoutParams(new RelativeLayout.LayoutParams(0, 0));
 
-                    InputMethodManager imm = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
-                    // Only when a show asked for the keyboard since the last hide: hideSoftInputFromWindow is a binder call into the
-                    // system on this thread, which has hung long enough for an ANR when the system was slow, and SDL sends a hide with
-                    // every SDL_StopTextInput() even when nothing was shown.
-                    if (mTextEditShown) {
-                        imm.hideSoftInputFromWindow(mTextEdit.getWindowToken(), 0);
-                        mTextEditShown = false;
-                    }
+                    final InputMethodManager imm = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    // Hidden only when a show asked for the keyboard since the last hide, as SDL sends a hide with every
+                    // SDL_StopTextInput() even when nothing was shown; on the keyboard thread, after that show (see getImeHandler()).
+                    final boolean hide = mTextEditShown;
+                    final android.os.IBinder windowToken = mTextEdit.getWindowToken();
+                    final int request = ++mTextEditRequests;
+                    mTextEditShown = false;
+                    getImeHandler().post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (hide) {
+                                try {
+                                    imm.hideSoftInputFromWindow(windowToken, 0);
+                                } catch (RuntimeException e) {
+                                    // A system that died or refused the call; there is no keyboard to hide then.
+                                    Log.w(TAG, "Unable to hide the keyboard", e);
+                                }
+                            }
+                            // The focus goes back to the surface once the keyboard calls asked for so far are done: moving it makes
+                            // InputMethodManager take its lock on the main thread, which a hide still waiting for the system holds.
+                            // Not when the keyboard was asked for again meanwhile, which gave the focus to the text view. Keys
+                            // pressed in between reach SDL through the text view as they do through the surface.
+                            mMainHandler.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (request == mTextEditRequests && mSurface != null) {
+                                        mSurface.requestFocus();
+                                    }
+                                }
+                            });
+                        }
+                    });
 
                     onNativeScreenKeyboardHidden();
-
-                    mSurface.requestFocus();
                 }
                 break;
             case COMMAND_SET_KEEP_SCREEN_ON:
@@ -1447,13 +1493,32 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             mTextEdit.setVisibility(View.VISIBLE);
             mTextEdit.requestFocus();
 
-            InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-            imm.showSoftInput(mTextEdit, 0);
+            final InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            final SDLDummyEdit view = mTextEdit;
+            final int request = ++mTextEditRequests;
             mTextEditShown = true;
-
-            if (imm.isAcceptingText()) {
-                onNativeScreenKeyboardShown();
-            }
+            // On the keyboard thread, see getImeHandler().
+            getImeHandler().post(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        imm.showSoftInput(view, 0);
+                    } catch (RuntimeException e) {
+                        Log.w(TAG, "Unable to show the keyboard", e);
+                    }
+                    // Whether the view takes text is asked back on the main thread: a show made off it leaves starting the input
+                    // connection to the main thread, where that is queued ahead of this, so the answer is the one the show gave
+                    // when it was made there. Not when the keyboard was hidden or asked for again meanwhile.
+                    mMainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (request == mTextEditRequests && imm.isAcceptingText()) {
+                                onNativeScreenKeyboardShown();
+                            }
+                        }
+                    });
+                }
+            });
         }
     }
 
