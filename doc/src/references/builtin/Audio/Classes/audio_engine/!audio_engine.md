@@ -11,7 +11,7 @@ Most programs never create one. NVGT makes a default engine the first time sound
 * int channels = 0: the number of output channels, such as 2 for stereo. If 0, 2 is used.
 
 ## Remarks:
-An exception is thrown if the engine could not be created, or if more channels than are supported are requested.
+An exception is thrown if the engine could not be created, if more channels than are supported are requested, if a sample rate other than 0 below 1000 or above 384000 is given, or if an engine with a device is created on an audio thread, such as in a processing callback.
 
 Unlike the default engine, an engine you create has its attributes work in the engine's natural units, with volume as a linear value where 1 is full volume, rather than the decibels and percentages that the default engine uses for backwards compatibility. Pass AUDIO_ENGINE_PERCENTAGE_ATTRIBUTES to get those too. See the `audio_engine_flags` enum.
 
