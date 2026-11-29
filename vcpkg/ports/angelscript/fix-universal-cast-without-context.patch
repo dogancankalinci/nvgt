@@ -1,0 +1,26 @@
+diff --git a/sdk/angelscript/source/as_scriptengine.cpp b/sdk/angelscript/source/as_scriptengine.cpp
+--- a/sdk/angelscript/source/as_scriptengine.cpp
++++ b/sdk/angelscript/source/as_scriptengine.cpp
+@@ -6016,12 +6016,17 @@
+ 	if( universalCastFunc )
+ 	{
+ 		// TODO: Add proper error handling
++		// ALTERED: with no context to be had (no memory, or the application's context callback giving none) the null context
++		// was used; the cast gives null then, as when the call fails
+ 		asIScriptContext *ctx = RequestContext();
+-		ctx->Prepare(universalCastFunc);
+-		ctx->SetObject(obj);
+-		ctx->SetArgVarType(0, newPtr, toType->GetTypeId() | asTYPEID_OBJHANDLE);
+-		ctx->Execute();
+-		ReturnContext(ctx);
++		if( ctx )
++		{
++			ctx->Prepare(universalCastFunc);
++			ctx->SetObject(obj);
++			ctx->SetArgVarType(0, newPtr, toType->GetTypeId() | asTYPEID_OBJHANDLE);
++			ctx->Execute();
++			ReturnContext(ctx);
++		}
+ 
+ 		// The opCast(?&out) method already incremented the
+ 		// refCount so there is no need to do it manually

@@ -197,6 +197,7 @@ vcpkg_from_github(
         fix-declaration-code-out-of-memory.patch
         fix-generic-handle-return-cpp-exception.patch
         fix-delegate-of-real-method.patch
+        fix-universal-cast-without-context.patch
 )
 
 vcpkg_cmake_configure(
