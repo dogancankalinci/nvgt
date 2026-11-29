@@ -1,0 +1,53 @@
+diff --git a/src/core/android/SDL_android.c b/src/core/android/SDL_android.c
+index d2f304e..3ce252e 100644
+--- a/src/core/android/SDL_android.c
++++ b/src/core/android/SDL_android.c
+@@ -3389,10 +3389,16 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeFileDialog)(
+     jint requestCode, jobjectArray fileList, jint filter)
+ {
+     if (mAndroidFileDialogData.callback != NULL && mAndroidFileDialogData.request_code == requestCode) {
++        /* Taken and cleared before the callback runs: it can have the next dialog opened at once on another thread, which this
++         * function then left refused ("Only one file dialog can be run at a time"), or whose callback it cleared, after which that
++         * dialog's answer was ignored and its caller waited for good. */
++        SDL_DialogFileCallback callback = mAndroidFileDialogData.callback;
++        void *userdata = mAndroidFileDialogData.userdata;
++        mAndroidFileDialogData.callback = NULL;
++
+         if (fileList == NULL) {
+             SDL_SetError("Unspecified error in JNI");
+-            mAndroidFileDialogData.callback(mAndroidFileDialogData.userdata, NULL, -1);
+-            mAndroidFileDialogData.callback = NULL;
++            callback(userdata, NULL, -1);
+             return;
+         }
+ 
+@@ -3401,8 +3407,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeFileDialog)(
+         char **charFileList = SDL_calloc(count + 1, sizeof(char *));
+ 
+         if (charFileList == NULL) {
+-            mAndroidFileDialogData.callback(mAndroidFileDialogData.userdata, NULL, -1);
+-            mAndroidFileDialogData.callback = NULL;
++            callback(userdata, NULL, -1);
+             return;
+         }
+ 
+@@ -3424,8 +3429,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeFileDialog)(
+             if (!newFile) {
+                 (*env)->ReleaseStringUTFChars(env, string, utf8string);
+                 (*env)->DeleteLocalRef(env, string);
+-                mAndroidFileDialogData.callback(mAndroidFileDialogData.userdata, NULL, -1);
+-                mAndroidFileDialogData.callback = NULL;
++                callback(userdata, NULL, -1);
+ 
+                 // Cleanup memory
+                 for (int j = 0; j < i; j++) {
+@@ -3442,8 +3446,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeFileDialog)(
+ 
+         // Call user-provided callback
+         SDL_ClearError();
+-        mAndroidFileDialogData.callback(mAndroidFileDialogData.userdata, (const char *const *) charFileList, filter);
+-        mAndroidFileDialogData.callback = NULL;
++        callback(userdata, (const char *const *) charFileList, filter);
+ 
+         // Cleanup memory
+         for (int i = 0; i < count; i++) {
