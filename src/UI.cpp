@@ -315,11 +315,21 @@ bool ClipboardSetRawText(const std::string& text) {
 class nvgt_file_dialog_info : public Poco::SynchronizedObject {
 public:
 	std::string data;
+	bool failed = false;
+	std::string error;
 };
+// SDL calls this on whichever thread the platform answers on: on Android the Java UI thread (onActivityResult), where the error's message
+// box waited for a button that only that same thread could deliver, so the app stopped responding for good. The error is kept here, read
+// on this thread since SDL keeps it per thread, and simple_file_dialog() shows it on the thread that opened the dialog.
 void nvgt_file_dialog_callback(void* user, const char* const * files, int filter) {
-	if (!files) alert("Open file error", SDL_GetError()); // This will probably change to silently setting an error string or something.
 	nvgt_file_dialog_info* fdi = reinterpret_cast<nvgt_file_dialog_info*>(user);
-	if (files && *files) fdi->data = *files;
+	try { // an exception can't go back through SDL's C code
+		if (!files) {
+			fdi->failed = true;
+			const char* error = SDL_GetError();
+			fdi->error = error ? error : "";
+		} else if (*files) fdi->data = *files;
+	} catch (...) {}
 	fdi->notify();
 }
 enum simple_file_dialog_type {DIALOG_TYPE_OPEN, DIALOG_TYPE_SAVE, DIALOG_TYPE_FOLDER};
@@ -352,6 +362,7 @@ std::string simple_file_dialog(const std::string& filters, const std::string& de
 		pump_lock lock; // see ClipboardGetText()
 		SDL_PumpEvents();
 	}
+	if (fdi.failed) alert("Open file error", fdi.error); // see nvgt_file_dialog_callback()
 	return fdi.data;
 }
 std::string simple_file_open_dialog(const std::string& filters, const std::string& default_location) {
