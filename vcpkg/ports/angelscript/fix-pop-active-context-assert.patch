@@ -1,0 +1,14 @@
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -196,7 +196,9 @@
+ void asPopActiveContext(asCThreadLocalData *tld, asIScriptContext *ctx)
+ {
+ 	UNUSED_VAR(ctx);
+-	asASSERT(tld && tld->activeContexts[tld->activeContexts.GetLength() - 1] == ctx);
++	// ALTERED: tld is null when asPushActiveContext couldn't push the context (no memory for the thread's data or for a longer list),
++	// which Execute and Unprepare pass on here and this ignores: the assertion stopped a build with assertions on there
++	asASSERT(!tld || tld->activeContexts[tld->activeContexts.GetLength() - 1] == ctx);
+ 	if (tld)
+ 		tld->activeContexts.PopLast();
+ }
