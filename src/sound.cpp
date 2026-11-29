@@ -7079,8 +7079,8 @@ void set_sound_master_volume(float db) {
 }
 float get_sound_master_volume() {
 	default_engine_ref engine;
-	if (!engine)
-		return 0;
+	if (!engine) // No default engine, as on an audio thread while another builds it: NaN, as sound_get_listener_position() gives the like, rather than 0, full volume.
+		return std::numeric_limits<float>::quiet_NaN();
 	const float db = ma_volume_linear_to_db(ma_engine_get_volume(engine->get_ma_engine()));
 	return db >= -100? db : -100; // As quiet as it can be set, also for a volume of 0 set on the engine itself, which is -inf dB, outside the range it is read in.
 }
