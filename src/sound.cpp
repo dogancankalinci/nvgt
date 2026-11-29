@@ -1365,7 +1365,14 @@ public:
 				return nullptr;
 			}
 			g_soundsystem_last_error = MA_SUCCESS; // For the setters, void, which set it only to refuse.
-			if (position.GetX() != FLT_MAX || position.GetY() != FLT_MAX || position.GetZ() != FLT_MAX) snd->set_position_3d_vector(position);
+			if (position.GetX() != FLT_MAX || position.GetY() != FLT_MAX || position.GetZ() != FLT_MAX) {
+				snd->set_position_3d_vector(position);
+				if (g_soundsystem_last_error == MA_TOO_BIG) { // The graph too deep for the sound's panner and attenuator: refused as a load that doesn't fit is, rather than played centred at full volume however far it was meant to be.
+					last_error_kept kept;
+					snd->release();
+					return nullptr;
+				}
+			}
 			// As for the position, FLT_MAX leaves the sound's own default, which is right whether or not the engine takes these as percentages and decibels.
 			if (volume != FLT_MAX) snd->set_volume(volume);
 			if (pan != FLT_MAX) snd->set_pan(pan);
