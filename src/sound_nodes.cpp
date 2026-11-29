@@ -1831,28 +1831,27 @@ private:
 		current_attenuator_id = id;
 		return true;
 	}
-	// True once one was tried, taken or refused: another, refused the same way, isn't tried after a refusal.
-	bool set_fallback_panner() {
+	// What a fallback came to: none could be made, or the first that could was refused, as where the graph is too deep for one more node, another, refused the same way, not tried after it, or installed. Told apart, as a refused one read as installed left the component asked for preferred, which the sweep installed once it was enabled again though the call was refused.
+	enum class fallback_outcome { none, refused, installed };
+	fallback_outcome set_fallback_panner() {
 		rewire_scope scope(*this);
 		for (const auto& pair : g_audio_panners) {
 			if (!pair.second.enabled) continue;
 			spatializer_component_node* fallback_panner = create_audio_panner(pair.first, this, get_engine());
 			if (!fallback_panner) continue;
-			install_panner(fallback_panner, pair.first);
-			return true;
+			return install_panner(fallback_panner, pair.first)? fallback_outcome::installed : fallback_outcome::refused;
 		}
-		return false;
+		return fallback_outcome::none;
 	}
-	bool set_fallback_attenuator() {
+	fallback_outcome set_fallback_attenuator() {
 		rewire_scope scope(*this);
 		for (const auto& pair : g_audio_attenuators) {
 			if (!pair.second.enabled) continue;
 			spatializer_component_node* fallback_attenuator = create_audio_attenuator(pair.first, this, get_engine());
 			if (!fallback_attenuator) continue;
-			install_attenuator(fallback_attenuator, pair.first);
-			return true;
+			return install_attenuator(fallback_attenuator, pair.first)? fallback_outcome::installed : fallback_outcome::refused;
 		}
-		return false;
+		return fallback_outcome::none;
 	}
 public:
 	audio_spatializer_impl(mixer* mixer, audio_engine* engine) : audio_node_chain_impl(nullptr, nullptr, engine), panner(nullptr), attenuator(nullptr), reverb(nullptr), reverb_attachment(nullptr), reverb_placement(postpan), attached_mixer(mixer), spatialization_params{}, parameters_valid(false), preferred_panner_id(-1), preferred_attenuator_id(-1), current_panner_id(-1), current_attenuator_id(-1) {
@@ -2085,12 +2084,11 @@ public:
 		preferred_panner_id = panner_id;
 		default_panner = false;
 		spatializer_component_node* new_panner = create_audio_panner(panner_id, this, get_engine());
-		if (new_panner) {
-			if (!install_panner(new_panner, panner_id)) { // Refused: as it was, the panner asked for not read back as preferred.
-				preferred_panner_id = was_preferred;
-				default_panner = was_default;
-			}
-		} else if (!set_fallback_panner()) {
+		const fallback_outcome outcome = new_panner? (install_panner(new_panner, panner_id)? fallback_outcome::installed : fallback_outcome::refused) : set_fallback_panner();
+		if (outcome == fallback_outcome::refused) { // As it was, the panner asked for not read back as preferred, nor installed by the sweep once it can be: for a fallback refused too, as for the panner asked for.
+			preferred_panner_id = was_preferred;
+			default_panner = was_default;
+		} else if (outcome == fallback_outcome::none) {
 			current_panner_id = -1;
 			set_panner(nullptr);
 		}
@@ -2106,12 +2104,11 @@ public:
 		preferred_attenuator_id = attenuator_id;
 		default_attenuator = false;
 		spatializer_component_node* new_attenuator = create_audio_attenuator(attenuator_id, this, get_engine());
-		if (new_attenuator) {
-			if (!install_attenuator(new_attenuator, attenuator_id)) { // As for the panner.
-				preferred_attenuator_id = was_preferred;
-				default_attenuator = was_default;
-			}
-		} else if (!set_fallback_attenuator()) {
+		const fallback_outcome outcome = new_attenuator? (install_attenuator(new_attenuator, attenuator_id)? fallback_outcome::installed : fallback_outcome::refused) : set_fallback_attenuator();
+		if (outcome == fallback_outcome::refused) { // As for the panner.
+			preferred_attenuator_id = was_preferred;
+			default_attenuator = was_default;
+		} else if (outcome == fallback_outcome::none) {
 			current_attenuator_id = -1;
 			set_attenuator(nullptr);
 		}
@@ -2206,7 +2203,7 @@ public:
 				if (new_panner) install_panner(new_panner, panner_id);
 			}
 		} else {
-			if (current_panner_id == panner_id && !set_fallback_panner()) {
+			if (current_panner_id == panner_id && set_fallback_panner() == fallback_outcome::none) {
 				current_panner_id = -1;
 				set_panner(nullptr);
 			}
@@ -2221,7 +2218,7 @@ public:
 				if (new_attenuator) install_attenuator(new_attenuator, attenuator_id);
 			}
 		} else {
-			if (current_attenuator_id == attenuator_id && !set_fallback_attenuator()) {
+			if (current_attenuator_id == attenuator_id && set_fallback_attenuator() == fallback_outcome::none) {
 				current_attenuator_id = -1;
 				set_attenuator(nullptr);
 			}
