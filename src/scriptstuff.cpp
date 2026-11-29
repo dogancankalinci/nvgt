@@ -966,8 +966,10 @@ class rebuild_hold {
 	void hold(void* obj, asITypeInfo* type) {
 		if (!obj || !type) return;
 		if (type->GetFlags() & (asOBJ_SCOPED | asOBJ_NOCOUNT)) return; // no reference to take (a scoped type's release destroys it)
-		g_ScriptEngine->AddRefScriptObject(obj, type);
+		// Listed before the reference is taken: with no memory for a longer list the std::bad_alloc left the build with the reference
+		// taken and never let go of (the object and everything it held stayed for good).
 		held.emplace_back(obj, type);
+		g_ScriptEngine->AddRefScriptObject(obj, type);
 	}
 public:
 	rebuild_hold() {}
