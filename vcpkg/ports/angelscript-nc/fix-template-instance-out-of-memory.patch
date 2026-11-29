@@ -1,0 +1,267 @@
+diff --git a/sdk/angelscript/source/as_scriptengine.cpp b/sdk/angelscript/source/as_scriptengine.cpp
+--- a/sdk/angelscript/source/as_scriptengine.cpp
++++ b/sdk/angelscript/source/as_scriptengine.cpp
+@@ -3935,6 +3935,13 @@
+ 	}
+ 
+ 	ot->templateSubTypes = subTypes;
++	// ALTERED: with no memory for the copy the instance had no subtypes, which the generation below reads by index (past the array)
++	if( ot->templateSubTypes.GetLength() != subTypes.GetLength() )
++	{
++		ot->templateSubTypes.SetLength(0);
++		ot->ReleaseInternal();
++		return 0;
++	}
+ 	ot->flags            = templateType->flags;
+ 	ot->size             = templateType->size;
+ 	ot->name             = templateType->name;
+@@ -4037,6 +4044,10 @@
+ 	for (n = 0; n < templateType->childFuncDefs.GetLength(); n++)
+ 	{
+ 		asCFuncdefType *funcdef = GenerateFuncdefForTemplateObjectInstance(templateType, ot, templateType->childFuncDefs[n]);
++		// ALTERED: null when it couldn't be made (no memory, or a type of it that couldn't be determined): it was read through null. The
++		// instance goes without it, and a method that uses it keeps the template's own, as when its types can't be determined.
++		if( funcdef == 0 )
++			continue;
+ 		funcdef->parentClass = ot;
+ 		ot->childFuncDefs.PushLast(funcdef);
+ 	}
+@@ -4067,6 +4078,10 @@
+ 		for( n = 0; n < ot->beh.constructors.GetLength(); n++ )
+ 		{
+ 			asCScriptFunction *func = GenerateFactoryStubForTemplateObjectInstance(templateType, ot, ot->beh.constructors[n]);
++			// ALTERED: null with no memory for the stub (see GenerateFactoryStubForTemplateObjectInstance): it was read through null. The
++			// instance goes without this factory.
++			if( func == 0 )
++				continue;
+ 
+ 			ot->beh.factories.PushLast(func->id);
+ 
+@@ -4081,6 +4096,18 @@
+ 		for( n = 0; n < ot->beh.constructors.GetLength(); n++ )
+ 		{
+ 			asCScriptFunction *func = GenerateFactoryStubForTemplateObjectInstance(templateType, ot, ot->beh.constructors[n]);
++			// ALTERED: null with no memory for the stub: it was read through null. The registered constructor takes the hidden type
++			// argument, which only the stub passes, so it can't stay among the instance's constructors: it is taken out (as the
++			// default constructor too, if it is that).
++			if( func == 0 )
++			{
++				if( ot->beh.constructors[n] == ot->beh.construct )
++					ot->beh.construct = 0;
++				scriptFunctions[ot->beh.constructors[n]]->ReleaseInternal();
++				ot->beh.constructors.RemoveIndex(n);
++				n--;
++				continue;
++			}
+ 
+ 			if( ot->beh.constructors[n] == ot->beh.construct )
+ 				ot->beh.construct = func->id;
+@@ -4097,10 +4124,15 @@
+ 	{
+ 		asCScriptFunction *func = GenerateFactoryStubForTemplateObjectInstance(templateType, ot, templateType->beh.listFactory);
+ 
+-		// Rename the function to easily identify it in LoadByteCode
+-		func->name = "$list";
++		// ALTERED: null with no memory for the stub: it was read through null. The instance goes without a list factory (an initialization
++		// list of it is refused).
++		if( func )
++		{
++			// Rename the function to easily identify it in LoadByteCode
++			func->name = "$list";
+ 
+-		ot->beh.listFactory = func->id;
++			ot->beh.listFactory = func->id;
++		}
+ 	}
+ 
+ 	// Create new template functions for behaviours that may need to know the new object type id
+@@ -4183,7 +4215,12 @@
+ 	for( n = 0; n < templateType->properties.GetLength(); n++ )
+ 	{
+ 		asCObjectProperty *prop = templateType->properties[n];
+-		ot->properties.PushLast(asNEW(asCObjectProperty)(*prop));
++		// ALTERED: the copy is made in memory that was there: asNEW constructed it at the null address userAlloc gave with no memory
++		// left (undefined, a crash). The instance goes without that property then.
++		void *mem = userAlloc(sizeof(asCObjectProperty));
++		if( mem == 0 )
++			continue;
++		ot->properties.PushLast(new(mem) asCObjectProperty(*prop));
+ 		if( prop->type.GetTypeInfo() )
+ 			prop->type.GetTypeInfo()->AddRefInternal();
+ 	}
+@@ -4335,6 +4372,10 @@
+ 				dt.SetTypeInfo(ot->childFuncDefs[n]);
+ 			}
+ 		}
++		// ALTERED: not found when the instance's copy couldn't be made (no memory, see GetTemplateInstanceType): the type was given as
++		// found with no type at all, which a registered method's preparation then read through null
++		if( dt.GetTypeInfo() == 0 )
++			success = false;
+ 	}
+ 	else
+ 		dt = orig;
+@@ -4366,8 +4407,7 @@
+ 		func->DestroyHalfCreated();
+ 		return 0;
+ 	}
+-	func->id = GetNextScriptFunctionId();
+-	AddScriptFunction(func);
++	// ALTERED: the stub is given its id and added to the engine once it is complete, see below
+ 
+ 	func->traits = factory->traits;
+ 	func->SetShared(true);
+@@ -4385,16 +4425,27 @@
+ 	}
+ 
+ 	// Skip the first parameter as this is the object type pointer that the stub will add
+-	func->parameterTypes.SetLength(factory->parameterTypes.GetLength()-1);
+-	func->parameterNames.SetLength(factory->parameterNames.GetLength()-1);
+-	func->inOutFlags.SetLength(factory->inOutFlags.GetLength()-1);
+-	func->defaultArgs.SetLength(factory->defaultArgs.GetLength()-1);
+-	for( asUINT p = 1; p < factory->parameterTypes.GetLength(); p++ )
++	// ALTERED: the arrays are checked: with no memory for them (a factory with more parameters than an array's own room) the copies below
++	// were written past them, as was the bytecode further down. The stub isn't made then. It is added to the engine only once it is
++	// complete: a stub destroyed after it was added left the engine's table pointing to the freed function.
++	bool complete = func->parameterTypes.SetLength(factory->parameterTypes.GetLength()-1) &&
++	                func->parameterNames.SetLength(factory->parameterNames.GetLength()-1) &&
++	                func->inOutFlags.SetLength(factory->inOutFlags.GetLength()-1);
++	if( complete && func->defaultArgs.SetLength(factory->defaultArgs.GetLength()-1) )
++	{
++		for( asUINT p = 0; p < func->defaultArgs.GetLength(); p++ )
++			func->defaultArgs[p] = 0;
++	}
++	else
++		complete = false;
++	for( asUINT p = 1; complete && p < factory->parameterTypes.GetLength(); p++ )
+ 	{
+ 		func->parameterTypes[p-1] = factory->parameterTypes[p];
+ 		func->parameterNames[p-1] = factory->parameterNames[p];
+ 		func->inOutFlags[p-1] = factory->inOutFlags[p];
+ 		func->defaultArgs[p-1] = factory->defaultArgs[p] ? asNEW(asCString)(*factory->defaultArgs[p]) : 0;
++		if( factory->defaultArgs[p] && func->defaultArgs[p-1] == 0 )
++			complete = false;
+ 	}
+ 
+ 	// Generate the bytecode for the factory stub
+@@ -4407,7 +4458,14 @@
+ 	if( templateType->flags & asOBJ_VALUE )
+ 		bcLength += asBCTypeSize[asBCInfo[asBC_SwapPtr].type];
+ 
+-	func->scriptData->byteCode.SetLength(bcLength);
++	if( !complete || !func->scriptData->byteCode.SetLength(bcLength) )
++	{
++		// ALTERED: see above
++		func->DestroyHalfCreated();
++		return 0;
++	}
++	func->id = GetNextScriptFunctionId();
++	AddScriptFunction(func);
+ 	asDWORD *bc = func->scriptData->byteCode.AddressOf();
+ 
+ 	if( ep.includeJitInstructions )
+@@ -4449,6 +4507,13 @@
+ 		while( n )
+ 		{
+ 			asSListPatternNode *newNode = n->Duplicate();
++			// ALTERED: with no memory for the node it was read through null. A list factory without its whole pattern can't be used:
++			// the stub is let go of (it takes itself out of the engine's table, with the part of the pattern it has) and nothing returned
++			if( newNode == 0 )
++			{
++				func->ReleaseInternal();
++				return 0;
++			}
+ 			if( newNode->type == asLPT_TYPE )
+ 			{
+ 				asSListPatternDataTypeNode *typeNode = reinterpret_cast<asSListPatternDataTypeNode*>(newNode);
+@@ -4511,7 +4576,13 @@
+ 	bool foundType, foundAllTypes = true;
+ 	func2->returnType = DetermineTypeForTemplate(foundType, func->returnType, templateType->templateSubTypes, ot->templateSubTypes, ot->module, templateType, ot);
+ 	if( !foundType ) foundAllTypes = false;
+-	func2->parameterTypes.SetLength(func->parameterTypes.GetLength());
++	// ALTERED: with no memory for the parameters they were written past the array; the function is then left as the template's, as
++	// when its types can't be determined
++	if( !func2->parameterTypes.SetLength(func->parameterTypes.GetLength()) )
++	{
++		func2->DestroyHalfCreated();
++		return false;
++	}
+ 	for( asUINT p = 0; p < func->parameterTypes.GetLength(); p++ )
+ 	{
+ 		func2->parameterTypes[p] = DetermineTypeForTemplate(foundType, func->parameterTypes[p], templateType->templateSubTypes, ot->templateSubTypes, ot->module, templateType, ot);
+@@ -4524,9 +4595,19 @@
+ 		return false;
+ 	}
+ 
++	// ALTERED: a default value whose copy couldn't be made (no memory) was dropped, and the instance's function lost it; see below
++	bool defaultsMade = true;
+ 	for (asUINT n = 0; n < func->defaultArgs.GetLength(); n++)
+ 		if (func->defaultArgs[n])
+-			func2->defaultArgs.PushLast(asNEW(asCString)(*func->defaultArgs[n]));
++		{
++			asCString *arg = asNEW(asCString)(*func->defaultArgs[n]);
++			if (arg == 0)
++				defaultsMade = false;
++			const asUINT length = func2->defaultArgs.GetLength();
++			func2->defaultArgs.PushLast(arg);
++			if (func2->defaultArgs.GetLength() == length && arg)
++				asDELETE(arg, asCString);
++		}
+ 		else
+ 			func2->defaultArgs.PushLast(0);
+ 
+@@ -4542,6 +4623,16 @@
+ 	func2->objectType = ot;
+ 	func2->objectType->AddRefInternal();
+ 	func2->sysFuncIntf = asNEW(asSSystemFunctionInterface)(*func->sysFuncIntf);
++	// ALTERED: with no memory for the interface, or for the copies of its lists (the auto handles, which nothing below makes again), it was
++	// read through null, or the instance's function didn't let go of the handles the registered function takes as auto handles; the function
++	// is then left as the template's, see above
++	if( !defaultsMade || func2->sysFuncIntf == 0 || func2->sysFuncIntf->paramAutoHandles.GetLength() != func->sysFuncIntf->paramAutoHandles.GetLength() ||
++		func2->parameterNames.GetLength() != func->parameterNames.GetLength() || func2->inOutFlags.GetLength() != func->inOutFlags.GetLength() ||
++		func2->defaultArgs.GetLength() != func->defaultArgs.GetLength() )
++	{
++		func2->DestroyHalfCreated();
++		return false;
++	}
+ 
+ 	// Adjust the clean up instructions
+ 	if( func2->sysFuncIntf->callConv == ICC_GENERIC_FUNC ||
+@@ -4579,7 +4670,12 @@
+ 	bool foundType, foundAllTypes = true;
+ 	func2->returnType = DetermineTypeForTemplate(foundType, func->funcdef->returnType, templateType->templateSubTypes, ot->templateSubTypes, ot->module, templateType, ot);
+ 	if( !foundType ) foundAllTypes = false;
+-	func2->parameterTypes.SetLength(func->funcdef->parameterTypes.GetLength());
++	// ALTERED: with no memory for the parameters they were written past the array; no funcdef is made then
++	if( !func2->parameterTypes.SetLength(func->funcdef->parameterTypes.GetLength()) )
++	{
++		func2->DestroyHalfCreated();
++		return 0;
++	}
+ 	for( asUINT p = 0; p < func->funcdef->parameterTypes.GetLength(); p++ )
+ 	{
+ 		func2->parameterTypes[p] = DetermineTypeForTemplate(foundType, func->funcdef->parameterTypes[p], templateType->templateSubTypes, ot->templateSubTypes, ot->module, templateType, ot);
+@@ -4600,11 +4696,24 @@
+ 	func2->SetReadOnly(func->funcdef->IsReadOnly());
+ 	asASSERT(func->funcdef->objectType == 0);
+ 	asASSERT(func->funcdef->sysFuncIntf == 0);
++	// ALTERED: with no memory for the flags the funcdef had fewer than its parameters, read by index as each one's
++	if( func2->inOutFlags.GetLength() != func->funcdef->inOutFlags.GetLength() )
++	{
++		func2->DestroyHalfCreated();
++		return 0;
++	}
+ 
+ 	func2->id = GetNextScriptFunctionId();
+ 	AddScriptFunction(func2);
+ 
+ 	asCFuncdefType *fdt2 = asNEW(asCFuncdefType)(this, func2);
++	// ALTERED: with no memory for the funcdef type the null was listed and returned; the function is let go of (it takes itself out of the
++	// engine's table) and nothing is returned
++	if( fdt2 == 0 )
++	{
++		func2->ReleaseInternal();
++		return 0;
++	}
+ 	funcDefs.PushLast(fdt2); // don't increase refCount as the constructor already set it to 1
+ 
+ 	// Return the new function
