@@ -776,7 +776,11 @@ sound_shape* sound_shape_builtin_standard_setup(mixer* snd, CScriptHandle* shape
 class sound_aabb_shape : public sound_shape {
 public:
 	std::atomic<float> left_range, right_range, backward_range, forward_range, lower_range, upper_range; // Set by the script, read by whichever thread moves a listener.
-	sound_aabb_shape(float left_range, float right_range, float backward_range, float forward_range, float lower_range, float upper_range) : sound_shape(), left_range(left_range), right_range(right_range), backward_range(backward_range), forward_range(forward_range), lower_range(lower_range), upper_range(upper_range) {}
+	sound_aabb_shape(float left_range, float right_range, float backward_range, float forward_range, float lower_range, float upper_range) : sound_shape(), left_range(left_range), right_range(right_range), backward_range(backward_range), forward_range(forward_range), lower_range(lower_range), upper_range(upper_range) {
+		// A NaN range, refused as other positioning values are: kept, it collapsed the box on its axis to the opposite corner, the sound played from the far edge. An infinite one is a box without an end that way (see place_in_shape_locked()).
+		for (float range : {left_range, right_range, backward_range, forward_range, lower_range, upper_range})
+			if (std::isnan(range)) throw_refusal(MA_INVALID_ARGS, "a range of a sound_aabb_shape is not a number");
+	}
 	bool contains(const vector3& listener_position, vector3& sound_position) override {
 		// The box between the two corners the ranges make, whichever way round: ranges whose sum is negative on an axis crossed its corners over, which std::clamp() below is undefined for, and the sound played from the box's far edge.
 		vector3 low_corner = sound_position - vector3(left_range.load(), backward_range.load(), lower_range.load()), high_corner = sound_position + vector3(right_range.load(), forward_range.load(), upper_range.load());
@@ -7804,7 +7808,7 @@ void RegisterSoundsystemShapes(asIScriptEngine* engine) {
 	// Through accessors, as the ranges are atomic: a listener moving on another thread reads them.
 	#define AABB_RANGE(name) \
 		engine->RegisterObjectMethod("sound_aabb_shape", "float get_" #name "() const property", asFUNCTIONPR([](const sound_aabb_shape* s) { return s->name.load(); }, (const sound_aabb_shape*), float), asCALL_CDECL_OBJFIRST); \
-		engine->RegisterObjectMethod("sound_aabb_shape", "void set_" #name "(float value) property", asFUNCTIONPR([](sound_aabb_shape* s, float value) { s->name = value; }, (sound_aabb_shape*, float), void), asCALL_CDECL_OBJFIRST);
+		engine->RegisterObjectMethod("sound_aabb_shape", "void set_" #name "(float value) property", asFUNCTIONPR([](sound_aabb_shape* s, float value) { if (std::isnan(value)) g_soundsystem_last_error = MA_INVALID_ARGS; else s->name = value; }, (sound_aabb_shape*, float), void), asCALL_CDECL_OBJFIRST); /* NaN refused, the range kept, as by the constructor. */
 	AABB_RANGE(left_range) AABB_RANGE(right_range) AABB_RANGE(backward_range) AABB_RANGE(forward_range) AABB_RANGE(lower_range) AABB_RANGE(upper_range)
 	#undef AABB_RANGE
 }
