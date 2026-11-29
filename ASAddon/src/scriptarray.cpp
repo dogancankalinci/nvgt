@@ -2241,6 +2241,7 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 		std::vector<asBYTE> before, sorted;
 		std::vector<void*> data, kept;
 		std::vector<size_t> order, merged;
+		std::vector<bool> uncopied; // ALTERED: see below
 		try
 		{
 			before.resize(n * es);
@@ -2249,11 +2250,30 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 			kept.reserve(n);
 			order.resize(n);
 			merged.resize(n);
+			if( copyValues )
+				uncopied.resize(n);
 		}
 		catch( const std::bad_alloc & )
 		{
 			noMemory = true;
 		}
+		// ALTERED: an element of a value type whose copy couldn't be made (CreateScriptObjectCopy failed: no memory, string included, or a
+		// type with no way to copy it, none of NVGT's own) is passed as the array's own object, as before. The callback can destroy it while
+		// keeping the size (resize(0) then resize(n), or remove_at() and insert_last()): later calls passed the freed object. Whether it is
+		// still in the array (where the callback can also have moved it) is checked before each call that passes it; one that is gone ends
+		// the sort as a size change does, with the exception that the array was changed, which the sort would raise at its end anyway.
+		auto uncopiedGone = [&](size_t k) -> bool
+		{
+			if( !copyValues || !uncopied[k] )
+				return false;
+			void *obj = data[k];
+			if( start + k < GetSize() && *(void**)GetArrayItemPointer(asUINT(start + k)) == obj )
+				return false;
+			for( asUINT m = 0; m < GetSize(); m++ )
+				if( *(void**)GetArrayItemPointer(m) == obj )
+					return false;
+			return true;
+		};
 		if( !noMemory )
 		{
 		memcpy(before.data(), GetArrayItemPointer(start), n * es);
@@ -2277,6 +2297,8 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 					data[k] = copy;
 					kept.push_back(copy);
 				}
+				else
+					uncopied[k] = true; // ALTERED: see uncopiedGone
 			}
 		}
 		for( size_t k = 0; k < n; k++ )
@@ -2295,6 +2317,9 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 					// ALTERED: see ArrayCallbacksStopped. An aborted callback (exit() in it) ends the sort, so the abort is passed on below.
 					if( !stop && ArrayCallbacksStopped(callerCtx, cmpContext) )
 						stop = true;
+					// ALTERED: see uncopiedGone
+					if( !stop && (uncopiedGone(order[j]) || uncopiedGone(order[i])) )
+						changed = stop = true;
 					if( !stop )
 					{
 						cmpContext->Prepare(func);
