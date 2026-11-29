@@ -17,6 +17,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -422,9 +423,27 @@ public:
 			ctx = nullptr;
 			return false;
 		}
+		asIScriptContext* defCtx = nullptr; // We may need an extra context if we are required to evaluate expressions for default arguments.
+		// A C++ exception from here until the thread is started (std::bad_alloc from a list growing or a message, with no memory left) left
+		// the context, prepared with the function and holding the arguments set so far, and the context of the default arguments, never
+		// given back: the function and the module it belongs to stayed held for good. They are given back then; the arguments made or held
+		// so far are let go of with this object (see async_factory), and AngelScript raises the exception in the script.
+		struct contexts_on_throw {
+			async_result* self;
+			asIScriptEngine* engine;
+			asIScriptContext*& def;
+			int exceptions;
+			bool armed;
+			~contexts_on_throw() {
+				if (!armed || std::uncaught_exceptions() <= exceptions) return;
+				if (self->ctx) engine->ReturnContext(self->ctx);
+				self->ctx = nullptr;
+				if (def) engine->ReturnContext(def);
+				def = nullptr;
+			}
+		} unwind{this, engine, defCtx, std::uncaught_exceptions(), true};
 		ref_values.assign(func->GetParamCount(), 0);
 		asIScriptFunction* decl_func = get_default_args_function(func); // A delegate's default arguments are its method's, see there.
-		asIScriptContext* defCtx = nullptr; // We may need an extra context if we are required to evaluate expressions for default arguments.
 		for (unsigned int i = 0; i < func->GetParamCount(); i++) {
 			// In this context, param will be the argument as being received by the calling function and arg will be the argument as being passed to this async::call function.
 			int param_typeid, arg_typeid;
@@ -600,6 +619,8 @@ public:
 			}
 		}
 		if (defCtx) engine->ReturnContext(defCtx);
+		defCtx = nullptr;
+		unwind.armed = false; // A failed start gives back what it took itself, below.
 		// Finally our context is actually prepared for execution, which will take place in the thread we're about to spin up.
 		duplicate(); // Insure that this object won't get destroyed while the function is executing encase the user chose not to keep a handle to the async_result.
 		try {
@@ -626,6 +647,10 @@ public:
 			return;
 		}
 		int result = here.execute(ctx);
+		// A message that couldn't be had (std::bad_alloc, no memory left) left run() with the context never given back, the arguments never
+		// let go of, this object never released and progress never set: the script waiting for the value (value, wait()) waited for ever,
+		// as did a join of the call's thread. The call fails then, with "Out of memory" if even that can be had.
+		try {
 		if (result == asEXECUTION_ABORTED) exception = "function call aborted";
 		else if (result == asEXECUTION_SUSPENDED) exception = "function call suspended";
 		else if (result == asEXECUTION_EXCEPTION) exception = ctx->GetExceptionString();
@@ -648,6 +673,14 @@ public:
 			if (!value) {}
 			else if ((subtypeid & ~asTYPEID_MASK_SEQNBR) && !(subtypeid & asTYPEID_OBJHANDLE) && !*(void**)value) exception = "Cannot copy the return value of async function call";
 			else succeeded = true;
+		}
+		} catch (...) {
+			succeeded = false;
+			try {
+				exception = "Out of memory";
+			} catch (...) {
+				exception.clear();
+			}
 		}
 		ctx->GetEngine()->ReturnContext(ctx);
 		release_value_args();
