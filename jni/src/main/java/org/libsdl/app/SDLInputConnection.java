@@ -76,8 +76,8 @@ class SDLInputConnection extends BaseInputConnection
         // Workaround to capture backspace key. Ref: http://stackoverflow.com/questions>/14560344/android-backspace-in-webview-baseinputconnection
         // and https://bugzilla.libsdl.org/show_bug.cgi?id=2265
         if (beforeLength > 0 && afterLength == 0) {
-            // backspace(s)
-            while (beforeLength-- > 0) {
+            // backspace(s), at most MAX_SIMULATED_KEYS, see there
+            for (int i = 0; i < beforeLength && i < MAX_SIMULATED_KEYS; i++) {
                 nativeGenerateScancodeForUnichar('\b');
             }
             return true;
@@ -89,6 +89,12 @@ class SDLInputConnection extends BaseInputConnection
         updateText();
         return true;
     }
+
+    /* Simulated key presses for one change of the text, which arrive as SDL key events alongside the text itself. Each is a JNI
+     * call that pushes two to four events, all on the main thread, and SDL's event queue takes no more than 65535 events: a paste,
+     * or a deletion, of hundreds of thousands of characters held the main thread for seconds, mostly failing to queue them. Longer
+     * changes simulate only this many backspaces, and no keys for added text, which still arrives whole as text. */
+    static final int MAX_SIMULATED_KEYS = 16384;
 
     protected void updateText() {
         final Editable content = getEditable();
@@ -109,7 +115,8 @@ class SDLInputConnection extends BaseInputConnection
             matchLength += Character.charCount(codePoint);
         }
         /* FIXME: This doesn't handle graphemes, like '🌬️' */
-        for (offset = matchLength; offset < mCommittedText.length(); ) {
+        int simulated = 0;
+        for (offset = matchLength; offset < mCommittedText.length() && simulated < MAX_SIMULATED_KEYS; simulated++) {
             int codePoint = mCommittedText.codePointAt(offset);
             nativeGenerateScancodeForUnichar('\b');
             offset += Character.charCount(codePoint);
@@ -117,7 +124,7 @@ class SDLInputConnection extends BaseInputConnection
 
         if (matchLength < text.length()) {
             String pendingText = text.subSequence(matchLength, text.length()).toString();
-            if (!SDLActivity.dispatchingKeyEvent()) {
+            if (!SDLActivity.dispatchingKeyEvent() && pendingText.codePointCount(0, pendingText.length()) <= MAX_SIMULATED_KEYS) {
                 for (offset = 0; offset < pendingText.length(); ) {
                     int codePoint = pendingText.codePointAt(offset);
                     if (codePoint == '\n') {
