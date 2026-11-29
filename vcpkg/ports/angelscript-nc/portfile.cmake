@@ -192,6 +192,7 @@ vcpkg_from_github(
         fix-active-context-list-out-of-memory.patch
         fix-import-hold-out-of-memory.patch
         fix-weak-flags-of-garbage-out-of-memory.patch
+        fix-registered-weak-flag-of-garbage-out-of-memory.patch
 )
 
 vcpkg_cmake_configure(

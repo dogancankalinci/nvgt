@@ -1,0 +1,18 @@
+diff --git a/sdk/angelscript/source/as_gc.cpp b/sdk/angelscript/source/as_gc.cpp
+--- a/sdk/angelscript/source/as_gc.cpp
++++ b/sdk/angelscript/source/as_gc.cpp
+@@ -1291,7 +1291,14 @@
+ 				lost = true;
+ 		}
+ 		else if( type->beh.getWeakRefFlag )
++		{
+ 			flag = static_cast<asCLockableSharedBool*>(reinterpret_cast<asILockableSharedBool*>(engine->CallObjectMethodRetPtr(obj, type->beh.getWeakRefFlag)));
++			// ALTERED: the behaviour makes the flag when first asked for it, with asCreateLockableSharedBool (as the manual asks), which
++			// gives null with no memory: one made later, by a weak reference that a destructor breakCircles runs makes to the object, would
++			// be live, as for a script object above
++			if( flag == 0 )
++				lost = true;
++		}
+ 		if( flag )
+ 		{
+ 			// ALTERED: a flag left out of the list was neither locked below nor marked dead
