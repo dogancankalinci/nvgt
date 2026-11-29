@@ -57,30 +57,48 @@ void timer_queue_item::execute() {
 		return;
 	}
 	is_scheduled = false;
+	// Counted before the nested state is pushed, and on a failure the state popped if the text or the erase throws: each can throw
+	// std::bad_alloc (an insertion into a container, a string), and thrown with the state pushed on the script's context, the exception
+	// left loop() with that context running the callback's frames for the script's own (the clean up of loop()'s arguments went by them, a
+	// crash), past the script's try/catch; a context from the pool was never given back. The failure text is still made, and the timer
+	// erased, before the state is popped, as they were (the call stack in the text is the one seen there).
+	parent->executing_timers[this]++;
+	auto uncount = [this] {
+		auto it = parent->executing_timers.find(this);
+		if (it != parent->executing_timers.end() && --it->second == 0) parent->executing_timers.erase(it);
+	};
 	bool new_context = ACtx == NULL || ACtx->PushState() < 0;
 	asIScriptContext *ctx = (new_context ? g_ScriptEngine->RequestContext() : ACtx);
-	if (!ctx) {
-		parent->add_failure(id + "; can't get context.\r\n" + get_call_stack());
-		parent->erase(id);
-		return;
-	}
-	int rp = 0;
-	if ((rp = ctx->Prepare(callback)) < 0) {
-		char tmp[200];
-		snprintf(tmp, 200, "%s; can't prepare; %d\r\n", id.c_str(), rp);
-		parent->add_failure(tmp + get_call_stack());
-		parent->erase(id);
-		if (new_context)
-			g_ScriptEngine->ReturnContext(ctx);
-		else
-			ctx->PopState();
+	int rp = ctx ? ctx->Prepare(callback) : 0;
+	if (!ctx || rp < 0) {
+		uncount(); // Not counted yet here before, see above.
+		auto give_back = [ctx, new_context] {
+			if (!ctx) return;
+			if (new_context)
+				g_ScriptEngine->ReturnContext(ctx);
+			else
+				ctx->PopState();
+		};
+		try {
+			if (!ctx)
+				parent->add_failure(id + "; can't get context.\r\n" + get_call_stack());
+			else {
+				char tmp[200];
+				snprintf(tmp, 200, "%s; can't prepare; %d\r\n", id.c_str(), rp);
+				parent->add_failure(tmp + get_call_stack());
+			}
+			parent->erase(id); // Can let go of this item.
+		} catch (...) {
+			give_back();
+			throw;
+		}
+		give_back();
 		return;
 	}
 	ctx->SetArgObject(0, &id);
 	ctx->SetArgObject(1, &callback_data);
-	parent->executing_timers[this]++;
 	int xr = execute_nested(ctx);
-	if (--parent->executing_timers[this] == 0) parent->executing_timers.erase(this);
+	uncount();
 	// 64-bit, as the timeout is (see timer_queue_item::timeout). A callback returning 2^31 or more still asks for no delay, as it did when this was an int.
 	uint64_t ms = 0;
 	if (xr == asEXECUTION_FINISHED) {
