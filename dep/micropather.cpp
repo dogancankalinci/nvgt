@@ -30,6 +30,8 @@ distribution.
 
 #include <memory.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <new> // std::bad_alloc, see PathNodePool::NewBlock
 
 //#define DEBUG_PATH
 //#define DEBUG_PATH_DEEP
@@ -216,6 +218,10 @@ PathNodePool::PathNodePool( unsigned _allocate, unsigned _typicalAdjacent )
 	cacheCap = allocate * _typicalAdjacent;
 	cacheSize = 0;
 	cache = (NodeCost*)malloc(cacheCap * sizeof(NodeCost));
+	// NVGT: the cache only saves work, and with no memory for it (a pathfinder of 16777216 nodes asks for 18 times as many entries,
+	// 4.8 GB) none is kept: PushCache() then never stores anything. It was written through the null pointer at the first search.
+	if( !cache )
+		cacheCap = 0;
 
 	// Want the behavior that if the actual number of states is specified, the cache 
 	// will be at least that big.
@@ -226,7 +232,14 @@ PathNodePool::PathNodePool( unsigned _allocate, unsigned _typicalAdjacent )
 #endif
 	hashTable = (PathNode**)calloc( HashSize(), sizeof(PathNode*) );
 
-	blocks = firstBlock = NewBlock();
+	blocks = firstBlock = hashTable ? NewBlock() : 0;
+	// NVGT: without the hash table or the first block of nodes there is no pool: std::bad_alloc, as for new, which the pathfinder's factory
+	// passes on to the script. They were used at the null address calloc() gave (the first block at once, a crash making the pathfinder).
+	if( !firstBlock ) {
+		free( cache );
+		free( hashTable );
+		throw std::bad_alloc();
+	}
 //	printf( "HashSize=%d allocate=%d\n", HashSize(), allocate );
 	totalCollide = 0;
 }
@@ -308,6 +321,9 @@ void PathNodePool::Clear()
 PathNodePool::Block* PathNodePool::NewBlock()
 {
 	Block* block = (Block*) calloc( 1, sizeof(Block) + sizeof(PathNode)*(allocate-1) );
+	// NVGT: null with no memory for the block, for the caller to report (it was written through)
+	if( !block )
+		return 0;
 	block->nextBlock = 0;
 
 	nAvailable += allocate;
@@ -376,6 +392,10 @@ PathNode* PathNodePool::Alloc()
 		MPASSERT( nAvailable == 0 );
 
 		Block* b = NewBlock();
+		// NVGT: the search can't go on without a node: std::bad_alloc, which leaves the pool as it was (pathfinder::find() then cleans up
+		// after the search and passes the exception on to the script). The null block was written through, a crash in the middle of find().
+		if( !b )
+			throw std::bad_alloc();
 		b->nextBlock = blocks;
 		blocks = b;
 		MPASSERT( freeMemSentinel.next != &freeMemSentinel );
