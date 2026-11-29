@@ -509,6 +509,14 @@ static bool get_call_number(CScriptDictionary::CIterator& k, void* dest, int typ
 static bool call_can_hold(asITypeInfo* type) {
 	return type && (type->GetFlags() & asOBJ_REF) && !(type->GetFlags() & (asOBJ_NOCOUNT | asOBJ_SCOPED));
 }
+// Runs a function's clean up (f) when a C++ exception leaves the scope it is declared in, unless it was disarmed first, see script_function_call.
+template <class F> struct call_unwind_guard {
+	F& f;
+	bool armed;
+	~call_unwind_guard() {
+		if (armed) f();
+	}
+};
 // A delegate (an object's method made into a function) has its method's parameters but not their default values, and the method of a script class it is made of is a virtual one, which has none either: they were missing for a call of a delegate. They are those of the method's implementation in its class, as the compiler takes them for a direct call, evaluated where that was declared.
 asIScriptFunction* get_default_args_function(asIScriptFunction* func) {
 	if (func && func->GetFuncType() == asFUNC_DELEGATE && func->GetDelegateFunction()) func = func->GetDelegateFunction();
@@ -545,6 +553,54 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 	bool new_context = ACtx == NULL || ACtx->PushState() < 0;
 	asIScriptContext* ctx = (new_context ? g_ScriptEngine->RequestContext() : ACtx);
 	call_data.ctx = ctx;
+	CScriptDictionary* results = nullptr; // The result, once it is made.
+	// The call's clean up when it fails (see failure below): the nested state popped or the context given back, and what the call made, was
+	// given or holds let go of.
+	auto clean_up = [&] {
+		// The result, when an exception came once it was made: let go of first, under the call's statement limit, as when the limit was
+		// exceeded copying it (see below).
+		if (results) {
+			results->Release();
+			results = nullptr;
+		}
+		// The destructors run as the call cleans up (of the aborted function's locals, of the arguments made for it) aren't statements of the call, and run whole.
+		scope.end();
+		if (ctx) {
+			if (new_context) {
+				ctx->Unprepare();
+				g_ScriptEngine->ReturnContext(ctx);
+			} else if (call_data.aborted_ctx && !script_callbacks_stopped(ACtx)) {
+				// Our own abort, which ends the called function only, unless exit() was called too (see script_function_call_data::aborted_ctx). One made after the function's last suspend point, by a callback or a call() that the destructor of a local makes as the function returns, didn't end it: it finished with the abort still pending, which PopState() hands on to the interrupted execution, as AngelScript does with a late abort (exit()'s must reach the script), and the script that called call() ended there. A context prepared again once unprepared has no request pending.
+				if (ctx->GetState() == asEXECUTION_FINISHED) {
+					ctx->Unprepare();
+					ctx->Prepare(func);
+				}
+				ctx->PopState();
+			} else pop_nested_state(ctx);
+			ctx = nullptr;
+		}
+		if (defCtx) {
+			g_ScriptEngine->ReturnContext(defCtx);
+			defCtx = nullptr;
+		}
+		release_made_arguments(made_objects, made_handles);
+		if (args) {
+			args->DeleteAll();
+			args->Release();
+			args = NULL;
+		}
+		message_sink.End();
+		if (errors) {
+			errors->Release();
+			errors = NULL;
+		}
+	};
+	// A C++ exception from here until the call has cleaned up (std::bad_alloc from a string, a list or the result's dictionary, with no
+	// memory left) left this function with the nested state still pushed on the script's context: its execution went on with the
+	// called function's frames for its own, the clean up of the call's arguments went by them (a crash), and the script's try/catch
+	// never saw the exception. Or the context from the pool, the arguments made for the call and the handles it was given were never
+	// let go of. The call is cleaned up then too, and AngelScript raises the exception in the script, as for any registered function.
+	call_unwind_guard<decltype(clean_up)> unwind{clean_up, true};
 	if (!ctx) {
 		failure_reason = "ERROR: Failed to acquire context.";
 		goto failure;
@@ -737,7 +793,6 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 		goto failure;
 	}
 	// The result: the return value under "0" and the final value of each &out or &inout argument under its own number, which the caller's dictionary holds in place of the arguments it was given. They are gathered before anything is released, as an &out value can be the dictionary's own and a returned reference can point to an argument.
-	CScriptDictionary* results;
 	results = CScriptDictionary::Create(g_ScriptEngine);
 	if (!results) { // No memory for it: the dictionary add-on raised "Out of memory" (it was constructed at null before).
 		failure_reason = "ERROR: Out of memory";
@@ -756,6 +811,7 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 	// Copying a result runs script code too (a script class's copy constructor or opAssign): results cut short by the limit are incomplete, and the call fails.
 	if (call_data.exceeded) {
 		results->Release();
+		results = nullptr;
 		failure_reason = "maximum statement count of " + std::to_string(call_data.max_statement_count) + " exceeded";
 		goto failure;
 	}
@@ -764,9 +820,15 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 	if (args) {
 		args->DeleteAll();
 		*args = *results;
+	} else if (results->GetSize() > 0) {
+		args = results;
+		results = nullptr;
+	}
+	if (results) {
 		results->Release();
-	} else if (results->GetSize() > 0) args = results;
-	else results->Release();
+		results = nullptr;
+	}
+	unwind.armed = false;
 	if (new_context) g_ScriptEngine->ReturnContext(ctx);
 	else pop_nested_state(ctx);
 	release_made_arguments(made_objects, made_handles);
@@ -775,36 +837,15 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 		errors->Release();
 	return args;
 failure:
-	// The destructors run as the call cleans up (of the aborted function's locals, of the arguments made for it) aren't statements of the call, and run whole.
+	// The destructors run as the call cleans up aren't statements of the call, see clean_up.
 	scope.end();
 	if (errors != NULL && failure_reason != "") {
 		errors->InsertLast(&failure_reason);
 		errors->InsertLast(&callstack1);
 		errors->InsertLast(&callstack2);
 	}
-	if (ctx) {
-		if (new_context) {
-			ctx->Unprepare();
-			g_ScriptEngine->ReturnContext(ctx);
-		} else if (call_data.aborted_ctx && !script_callbacks_stopped(ACtx)) {
-			// Our own abort, which ends the called function only, unless exit() was called too (see script_function_call_data::aborted_ctx). One made after the function's last suspend point, by a callback or a call() that the destructor of a local makes as the function returns, didn't end it: it finished with the abort still pending, which PopState() hands on to the interrupted execution, as AngelScript does with a late abort (exit()'s must reach the script), and the script that called call() ended there. A context prepared again once unprepared has no request pending.
-			if (ctx->GetState() == asEXECUTION_FINISHED) {
-				ctx->Unprepare();
-				ctx->Prepare(func);
-			}
-			ctx->PopState();
-		} else pop_nested_state(ctx);
-	}
-	if (defCtx) g_ScriptEngine->ReturnContext(defCtx);
-	release_made_arguments(made_objects, made_handles);
-	if (args) {
-		args->DeleteAll();
-		args->Release();
-		args = NULL;
-	}
-	message_sink.End();
-	if (errors)
-		errors->Release();
+	unwind.armed = false;
+	clean_up();
 	return NULL;
 }
 static bool function_matches_signature(asIScriptFunction* func, asIScriptFunction* sig) {
