@@ -218,11 +218,15 @@ class SDLJoystickHandler {
         }
     }
 
-    private final ArrayList<SDLJoystick> mJoysticks;
+    // Read without a lock: every joystick motion event looks its joystick up here on the main thread, and pollInputDevices(), on
+    // SDL's thread, held this object's lock while it asked the input manager about new devices over binder (their vibrators,
+    // lights and sensors from Android 12 on) and while SDL added them, which takes SDL's joystick lock. The list is only changed
+    // by pollInputDevices(), which stays synchronized.
+    private final java.util.concurrent.CopyOnWriteArrayList<SDLJoystick> mJoysticks;
 
     SDLJoystickHandler() {
 
-        mJoysticks = new ArrayList<SDLJoystick>();
+        mJoysticks = new java.util.concurrent.CopyOnWriteArrayList<SDLJoystick>();
     }
 
     /**
@@ -346,7 +350,7 @@ class SDLJoystickHandler {
         }
     }
 
-    synchronized protected SDLJoystick getJoystick(int device_id) {
+    protected SDLJoystick getJoystick(int device_id) {
         for (SDLJoystick joystick : mJoysticks) {
             if (joystick.device_id == device_id) {
                 return joystick;
