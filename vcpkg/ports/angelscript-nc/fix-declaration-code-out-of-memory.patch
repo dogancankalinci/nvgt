@@ -1,0 +1,86 @@
+diff --git a/sdk/angelscript/source/as_builder.cpp b/sdk/angelscript/source/as_builder.cpp
+--- a/sdk/angelscript/source/as_builder.cpp
++++ b/sdk/angelscript/source/as_builder.cpp
+@@ -374,7 +374,12 @@
+ 	if( script == 0 )
+ 		return asOUT_OF_MEMORY;
+ 
+-	script->SetCode(sectionName, code, true);
++	// ALTERED: with no memory for the copy of the code (SetCode gives asOUT_OF_MEMORY) the parser read it through the null pointer
++	if( script->SetCode(sectionName, code, true) < 0 )
++	{
++		asDELETE(script, asCScriptCode);
++		return asOUT_OF_MEMORY;
++	}
+ 	script->lineOffset = lineOffset;
+ 	script->idx = engine->GetScriptSectionNameIndex(sectionName ? sectionName : "");
+ 	scripts.PushLast(script);
+@@ -533,7 +538,12 @@
+ 	if( script == 0 )
+ 		return asOUT_OF_MEMORY;
+ 
+-	script->SetCode(sectionName, code, true);
++	// ALTERED: with no memory for the copy of the code (SetCode gives asOUT_OF_MEMORY) the parser read it through the null pointer
++	if( script->SetCode(sectionName, code, true) < 0 )
++	{
++		asDELETE(script, asCScriptCode);
++		return asOUT_OF_MEMORY;
++	}
+ 	script->lineOffset = lineOffset;
+ 	script->idx = engine->GetScriptSectionNameIndex(sectionName ? sectionName : "");
+ 	scripts.PushLast(script);
+@@ -1116,7 +1126,9 @@
+ 	Reset();
+ 
+ 	asCScriptCode source;
+-	source.SetCode("", datatype, true);
++	// ALTERED: with no memory for the copy of the code (SetCode gives asOUT_OF_MEMORY) the parser read it through the null pointer
++	if( source.SetCode("", datatype, true) < 0 )
++		return asOUT_OF_MEMORY;
+ 
+ 	asCParser parser(this);
+ 	int r = parser.ParseDataType(&source, isReturnType);
+@@ -1141,7 +1153,9 @@
+ 	Reset();
+ 
+ 	asCScriptCode source;
+-	source.SetCode("", decl, true);
++	// ALTERED: with no memory for the copy of the code (SetCode gives asOUT_OF_MEMORY) the parser read it through the null pointer
++	if( source.SetCode("", decl, true) < 0 )
++		return asOUT_OF_MEMORY;
+ 
+ 	asCParser parser(this);
+ 	int r = parser.ParseTemplateDecl(&source);
+@@ -1183,7 +1197,9 @@
+ 
+ 	// Check property declaration and type
+ 	asCScriptCode source;
+-	source.SetCode(TXT_PROPERTY, decl, true);
++	// ALTERED: with no memory for the copy of the code (SetCode gives asOUT_OF_MEMORY) the parser read it through the null pointer
++	if( source.SetCode(TXT_PROPERTY, decl, true) < 0 )
++		return asOUT_OF_MEMORY;
+ 
+ 	asCParser parser(this);
+ 	int r = parser.ParsePropertyDeclaration(&source);
+@@ -1342,7 +1358,9 @@
+ 	Reset();
+ 
+ 	asCScriptCode source;
+-	source.SetCode(TXT_SYSTEM_FUNCTION, decl, true);
++	// ALTERED: with no memory for the copy of the code (SetCode gives asOUT_OF_MEMORY) the parser read it through the null pointer
++	if( source.SetCode(TXT_SYSTEM_FUNCTION, decl, true) < 0 )
++		return asOUT_OF_MEMORY;
+ 
+ 	asCParser parser(this);
+ 	int r = parser.ParseFunctionDefinition(&source, listPattern != 0);
+@@ -1564,7 +1582,9 @@
+ 	Reset();
+ 
+ 	asCScriptCode source;
+-	source.SetCode(TXT_VARIABLE_DECL, decl, true);
++	// ALTERED: with no memory for the copy of the code (SetCode gives asOUT_OF_MEMORY) the parser read it through the null pointer
++	if( source.SetCode(TXT_VARIABLE_DECL, decl, true) < 0 )
++		return asOUT_OF_MEMORY;
+ 
+ 	asCParser parser(this);
+ 

@@ -195,6 +195,7 @@ vcpkg_from_github(
         fix-registered-weak-flag-of-garbage-out-of-memory.patch
         fix-pop-active-context-assert.patch
         fix-template-instance-out-of-memory.patch
+        fix-declaration-code-out-of-memory.patch
 )
 
 vcpkg_cmake_configure(
