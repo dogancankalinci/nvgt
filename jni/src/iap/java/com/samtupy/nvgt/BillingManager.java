@@ -458,19 +458,25 @@ public class BillingManager implements PurchasesUpdatedListener {
 
 		final ProductDetails finalDetails = details;
 		mgr.activePurchaseProductId = productId;
+		// On the UI thread, as Play Billing documents launchBillingFlow() (it can wait there for its service, which can't be avoided).
 		mgr.ensureConnected(() -> activity.runOnUiThread(() -> {
-			BillingFlowParams.ProductDetailsParams.Builder pb =
-					BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(finalDetails);
-			List<ProductDetails.SubscriptionOfferDetails> subs = finalDetails.getSubscriptionOfferDetails();
-			if (subs != null && !subs.isEmpty())
-				pb.setOfferToken(subs.get(0).getOfferToken());
+			try {
+				BillingFlowParams.ProductDetailsParams.Builder pb =
+						BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(finalDetails);
+				List<ProductDetails.SubscriptionOfferDetails> subs = finalDetails.getSubscriptionOfferDetails();
+				if (subs != null && !subs.isEmpty())
+					pb.setOfferToken(subs.get(0).getOfferToken());
 
-			BillingFlowParams flowParams = BillingFlowParams.newBuilder()
-					.setProductDetailsParamsList(Collections.singletonList(pb.build()))
-					.build();
-			BillingResult result = mgr.billingClient.launchBillingFlow(activity, flowParams);
-			if (result.getResponseCode() != BillingClient.BillingResponseCode.OK)
-				mgr.reportError(result.getDebugMessage());
+				BillingFlowParams flowParams = BillingFlowParams.newBuilder()
+						.setProductDetailsParamsList(Collections.singletonList(pb.build()))
+						.build();
+				BillingResult result = mgr.billingClient.launchBillingFlow(activity, flowParams);
+				if (result.getResponseCode() != BillingClient.BillingResponseCode.OK)
+					mgr.reportError(result.getDebugMessage());
+			} catch (RuntimeException ex) {
+				// Thrown on the UI thread, this ended the app; it is reported like a flow that could not start.
+				mgr.reportError(ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
+			}
 		}), () -> mgr.reportError("Billing client unavailable for purchase"));
 		return true;
 	}
