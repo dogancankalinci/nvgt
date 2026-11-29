@@ -1,0 +1,32 @@
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -6751,7 +6751,6 @@
+ 	asCGeneric& gen = descr->IsVariadic() ? genVar : genOrdinary;
+ 
+ 	m_callingSystemFunction = descr;
+-	bool cppException = false; // ALTERED: see below
+ #ifdef AS_NO_EXCEPTIONS
+ 	func(&gen);
+ #else
+@@ -6763,8 +6762,6 @@
+ 	}
+ 	catch (...)
+ 	{
+-		cppException = true;
+-
+ 		// Convert the exception to a script exception so the VM can
+ 		// properly report the error to the application and then clean up
+ 		HandleAppException();
+@@ -6779,7 +6776,10 @@
+ 	// ALTERED: a handle returned by a function that raised a script exception is let go, as CallSystemFunction does for
+ 	// the native calling conventions: nothing released it when the script caught the exception. With an auto handle in the
+ 	// generic call mode 1 the function gave no reference, and none is added.
+-	if (m_status == asEXECUTION_EXCEPTION && !cppException && descr->returnType.IsObjectHandle())
++	// ALTERED: also when the function threw a C++ exception after setting it (SetReturnObject, which adds the reference, or the
++	// handle written at GetAddressOfReturnLocation): the reference leaked. Unlike a native call's return register, which holds
++	// garbage when the function didn't return, the generic object register holds only what the function set (0 otherwise).
++	if (m_status == asEXECUTION_EXCEPTION && descr->returnType.IsObjectHandle())
+ 	{
+ 		if (m_regs.objectRegister && !(sysFunc->returnAutoHandle && m_engine->ep.genericCallMode == 1))
+ 		{
