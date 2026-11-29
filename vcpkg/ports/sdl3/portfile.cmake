@@ -12,6 +12,7 @@ vcpkg_from_github(
         android-swap-without-activity-lock.patch
         android-window-style-wait-unlocked.patch
         android-joystick-events-without-waiting.patch
+        android-fullscreen-checks-unlocked.patch
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" SDL_STATIC)

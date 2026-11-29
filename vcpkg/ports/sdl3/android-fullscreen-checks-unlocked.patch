@@ -1,0 +1,24 @@
+diff --git a/src/video/android/SDL_androidwindow.c b/src/video/android/SDL_androidwindow.c
+index 3704b9f..cd8dd38 100644
+--- a/src/video/android/SDL_androidwindow.c
++++ b/src/video/android/SDL_androidwindow.c
+@@ -112,6 +112,10 @@ void Android_SetWindowTitle(SDL_VideoDevice *_this, SDL_Window *window)
+ 
+ SDL_FullscreenResult Android_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Window *window, SDL_VideoDisplay *display, SDL_FullscreenOp fullscreen)
+ {
++    /* Asked before the activity lock is taken, for the same reason as the window style below: the first SDL_IsChromebook() asks the
++     * package manager twice over binder (SDLActivity.isChromebook() remembers the answer after that). */
++    const bool windowed_environment = SDL_IsDeXMode() || SDL_IsChromebook();
++
+     Android_LockActivityMutex();
+ 
+     if (window == Android_Window) {
+@@ -138,7 +142,7 @@ SDL_FullscreenResult Android_SetWindowFullscreen(SDL_VideoDevice *_this, SDL_Win
+          * Samsung DeX or Chromebooks or other windowed Android environments, our window may
+          * still not be the full display size.
+          */
+-        if (!SDL_IsDeXMode() && !SDL_IsChromebook()) {
++        if (!windowed_environment) {
+             goto endfunction;
+         }
+ 
