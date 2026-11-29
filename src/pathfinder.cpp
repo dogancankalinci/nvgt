@@ -166,6 +166,16 @@ float pathfinder::get_difficulty(int x, int y, int z, int parent_x, int parent_y
 		cancel();
 		return FLT_MAX;
 	}
+	// Made before the nested state is pushed, as is everything that can throw std::bad_alloc (the legacy callback's string, the cache's entry
+	// once the state is popped): thrown with the state pushed on the script's context, the exception left find() with that context running
+	// the callback's frames for the script's own (the clean up of find()'s arguments went by them, a crash), past the script's try/catch.
+	string ud;
+	if (callback_mode == CALLBACK_LEGACY) {
+		if (StringType == nullptr)
+			StringType = get_array_type("string");
+		if (callback_data != nullptr)
+			callback_data->Retrieve((void*)&ud, StringType->GetTypeId());
+	}
 	bool new_context = ACtx == NULL || ACtx->PushState() < 0;
 	asIScriptContext* ctx = (new_context ? g_ScriptEngine->RequestContext() : ACtx);
 	if (!ctx)
@@ -198,12 +208,7 @@ float pathfinder::get_difficulty(int x, int y, int z, int parent_x, int parent_y
 			ctx->SetArgDWord(1, y);
 			ctx->SetArgDWord(2, parent_x);
 			ctx->SetArgDWord(3, parent_y);
-			string ud;
-			if (StringType == nullptr)
-				StringType = get_array_type("string");
-			if (callback_data != nullptr)
-				callback_data->Retrieve((void*)&ud, StringType->GetTypeId());
-			ctx->SetArgObject(4, (void*)&ud);
+			ctx->SetArgObject(4, (void*)&ud); // see above
 	}
 	if (execute_nested(ctx) != asEXECUTION_FINISHED) {
 		if (new_context)
@@ -218,11 +223,11 @@ float pathfinder::get_difficulty(int x, int y, int z, int parent_x, int parent_y
 	if (v < 0)
 		v = 0;
 	float val = (v < 10 ? v : FLT_MAX);
-	if (by_point) difficulty_cache[_ds][pt] = val;
 	if (new_context)
 		g_ScriptEngine->ReturnContext(ctx);
 	else
 		pop_nested_state(ctx);
+	if (by_point) difficulty_cache[_ds][pt] = val; // see above
 	return val;
 }
 void pathfinder::cancel() {
@@ -268,8 +273,30 @@ CScriptArray* pathfinder::find(int start_x, int start_y, int start_z, int end_x,
 	if (data) data->AddRef();
 	// The search starts here: the check below runs the callback for the start and the end. Marked as solving only once MicroPather was called, a find() that callback ran was a whole search of its own, which ended by clearing callback_data, so every later callback of this search got a null callback_data; and a reset() or cancel() there didn't stop this search, as it does from any later callback.
 	solving = true;
+	// A C++ exception during the search (std::bad_alloc from MicroPather's node pool, the state table or the difficulty cache, with no memory
+	// left) left solving set for good, after which every find() returned an empty array at once and reset() and cancel() only marked a search
+	// that would never end, and the search's data and array were never let go of. They are let go of then, what MicroPather and the caches
+	// kept of the search is cleared, and AngelScript raises the exception in the script.
+	struct search_end {
+		pathfinder* p;
+		CScriptAny* data;
+		CScriptArray* array;
+		bool armed;
+		~search_end() {
+			if (!armed) return;
+			p->solving = false;
+			if (data) data->Release();
+			p->callback_data = NULL;
+			p->abort = false;
+			p->must_reset = false;
+			p->total_cost = 0;
+			array->Release();
+			p->reset();
+		}
+	} unwind{this, data, array, true};
 	// Only perform this fast-fail optimization if callback is "simple", otherwise it will just produce false positives.
 	if (callback_mode == CALLBACK_SIMPLE && (get_difficulty(start_x, start_y, start_z, start_x, start_y, start_z) > 9 || get_difficulty(end_x, end_y, end_z, end_x, end_y, end_z) > 9)) {
+		unwind.armed = false;
 		solving = false;
 		if (data) data->Release();
 		callback_data = NULL;
@@ -283,6 +310,7 @@ CScriptArray* pathfinder::find(int start_x, int start_y, int start_z, int end_x,
 	this->start_z = start_z;
 	void* end = encode_state(end_x, end_y, end_z, solve_desperation);
 	if (!start || !end) {
+		unwind.armed = false;
 		solving = false;
 		if (data) data->Release();
 		callback_data = NULL;
@@ -292,6 +320,7 @@ CScriptArray* pathfinder::find(int start_x, int start_y, int start_z, int end_x,
 	}
 	micropather::MPVector<void*> path;
 	int result = pf->Solve(start, end, &path, &total_cost);
+	unwind.armed = false;
 	solving = false;
 	if (data) data->Release();
 	callback_data = NULL;
