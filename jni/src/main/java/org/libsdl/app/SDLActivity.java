@@ -226,7 +226,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     protected static Thread mSDLThread;
     protected static boolean mSDLMainFinished = false;
     protected static boolean mActivityCreated = false;
-    private static SDLFileDialogState mFileDialogState = null;
+    private static volatile SDLFileDialogState mFileDialogState = null; // Set on SDL's thread, read on the main thread.
     protected static boolean mDispatchingKeyEvent = false;
 
     public static SDLGenericMotionListener_API14 getMotionListener() {
@@ -744,24 +744,31 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
 
-        if (mFileDialogState != null && mFileDialogState.requestCode == requestCode) {
+        SDLFileDialogState fileDialogState = mFileDialogState;
+        if (fileDialogState != null && fileDialogState.requestCode == requestCode) {
             /* This is our file dialog */
             String[] filelist = null;
+            // Cleared before SDL hears the answer, whose callback can have the next dialog opened at once on another thread: cleared
+            // after, that dialog's state went, and its answer was ignored.
+            mFileDialogState = null;
 
-            if (data != null) {
+            // A picker that is cancelled, or that fails, can still hand back an Intent with neither a file nor clip data in it: the clip
+            // data was then dereferenced as null on this thread, which ended the app while the script waited for the dialog. Any result
+            // other than RESULT_OK counts as a cancelled request, and clip items without a URI are left out.
+            if (data != null && resultCode == RESULT_OK) {
                 Uri singleFileUri = data.getData();
 
                 if (singleFileUri == null) {
                     /* Use Intent.getClipData to get multiple choices */
                     ClipData clipData = data.getClipData();
-                    assert clipData != null;
-
-                    filelist = new String[clipData.getItemCount()];
-
-                    for (int i = 0; i < filelist.length; i++) {
-                        String uri = clipData.getItemAt(i).getUri().toString();
-                        filelist[i] = uri;
+                    ArrayList<String> uris = new ArrayList<>();
+                    for (int i = 0; clipData != null && i < clipData.getItemCount(); i++) {
+                        Uri uri = clipData.getItemAt(i).getUri();
+                        if (uri != null) {
+                            uris.add(uri.toString());
+                        }
                     }
+                    filelist = uris.toArray(new String[0]);
                 } else {
                     /* Only one file is selected. */
                     filelist = new String[]{singleFileUri.toString()};
@@ -773,7 +780,6 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
             // TODO: Detect the file MIME type and pass the filter value accordingly.
             SDLActivity.onNativeFileDialog(requestCode, filelist, -1);
-            mFileDialogState = null;
         }
     }
 
@@ -2240,17 +2246,21 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                 intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[]{}));
         }
 
+        /* Save current dialog state, before the picker is started: its answer comes on the main thread, which ignored an answer that
+           came before this thread had saved the state, and SDL then never called the dialog's callback. */
+        SDLFileDialogState state = new SDLFileDialogState();
+        state.requestCode = requestCode;
+        state.multipleChoice = allowMultiple;
+        mFileDialogState = state;
+
         try {
             mSingleton.startActivityForResult(intent, requestCode);
         } catch (ActivityNotFoundException e) {
             Log.e(TAG, "Unable to open file dialog.", e);
+            mFileDialogState = null;
             return false;
         }
 
-        /* Save current dialog state */
-        mFileDialogState = new SDLFileDialogState();
-        mFileDialogState.requestCode = requestCode;
-        mFileDialogState.multipleChoice = allowMultiple;
         return true;
     }
 
