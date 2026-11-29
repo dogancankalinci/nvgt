@@ -386,6 +386,17 @@ public class HIDDeviceManager {
     }
 
     private void connectHIDDeviceUSB(UsbDevice usbDevice) {
+        // Asked before this object's lock is taken, which setFrozen() takes on the main thread: from Android 10 on, the serial
+        // number comes from the USB service by binder, a call that waits for the service and fails without permission.
+        String serialNumber = null;
+        try {
+            serialNumber = usbDevice.getSerialNumber();
+        } catch (Exception e) {
+            // App permissions mean we cannot get the serial number for the device.
+        }
+        if (serialNumber == null) {
+            serialNumber = "";
+        }
         synchronized (this) {
             int interface_mask = 0;
             for (int interface_index = 0; interface_index < usbDevice.getInterfaceCount(); interface_index++) {
@@ -402,7 +413,7 @@ public class HIDDeviceManager {
                     HIDDeviceUSB device = new HIDDeviceUSB(this, usbDevice, interface_index);
                     int id = device.getId();
                     mDevicesById.put(id, device);
-                    HIDDeviceConnected(id, device.getIdentifier(), device.getVendorId(), device.getProductId(), device.getSerialNumber(), device.getVersion(), device.getManufacturerName(), device.getProductName(), usbInterface.getId(), usbInterface.getInterfaceClass(), usbInterface.getInterfaceSubclass(), usbInterface.getInterfaceProtocol(), false, 0);
+                    HIDDeviceConnected(id, device.getIdentifier(), device.getVendorId(), device.getProductId(), serialNumber, device.getVersion(), device.getManufacturerName(), device.getProductName(), usbInterface.getId(), usbInterface.getInterfaceClass(), usbInterface.getInterfaceSubclass(), usbInterface.getInterfaceProtocol(), false, 0);
                 }
             }
         }
