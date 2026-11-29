@@ -417,22 +417,41 @@ asIScriptContext *CContextMgr::AddContext(asIScriptEngine *engine, asIScriptFunc
 	ctx->SetUserData(this, CONTEXT_MGR);
 
 	// Add the context to the list for execution
+	// ALTERED: with no memory for the thread's info or for a longer list (std::bad_alloc) the prepared context was never given back (it
+	// held the function, and with it the module, for good) and a new info was lost. Both are given back, and the exception passed on.
 	SContextInfo *info = 0;
-	if( m_freeThreads.size() > 0 )
+	bool reused = false;
+	try
 	{
-		info = *m_freeThreads.rbegin();
-		m_freeThreads.pop_back();
-	}
-	else
-	{
-		info = new SContextInfo;
-	}
+		if( m_freeThreads.size() > 0 )
+		{
+			info = *m_freeThreads.rbegin();
+			reused = true;
+		}
+		else
+		{
+			info = new SContextInfo;
+		}
 
-	info->coRoutines.push_back(ctx);
-	info->currentCoRoutine      = 0;
-	info->sleeping              = false;
-	info->keepCtxAfterExecution = keepCtxAfterExec ? ctx : 0;
-	m_threads.push_back(info);
+		info->coRoutines.push_back(ctx);
+		info->currentCoRoutine      = 0;
+		info->sleeping              = false;
+		info->keepCtxAfterExecution = keepCtxAfterExec ? ctx : 0;
+		m_threads.push_back(info);
+	}
+	catch( ... )
+	{
+		if( info )
+		{
+			info->coRoutines.clear();
+			if( !reused )
+				delete info;
+		}
+		engine->ReturnContext(ctx);
+		throw;
+	}
+	if( reused )
+		m_freeThreads.pop_back();
 
 	return ctx;
 }
@@ -473,7 +492,17 @@ asIScriptContext *CContextMgr::AddContextForCoRoutine(asIScriptContext *currCtx,
 			if( m_threads[n]->coRoutines[c] == currCtx )
 			{
 				// Add the coRoutine to the list
-				m_threads[n]->coRoutines.push_back(coctx);
+				// ALTERED: with no memory for a longer list (std::bad_alloc) the prepared context was never given back (it held the
+				// co-routine's function, a delegate's object and the module for good): it is given back, and the exception passed on
+				try
+				{
+					m_threads[n]->coRoutines.push_back(coctx);
+				}
+				catch( ... )
+				{
+					engine->ReturnContext(coctx);
+					throw;
+				}
 				added = true;
 				break;
 			}
