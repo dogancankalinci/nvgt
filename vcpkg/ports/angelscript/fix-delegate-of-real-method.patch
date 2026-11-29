@@ -1,0 +1,20 @@
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -4834,7 +4834,15 @@
+ 						m_regs.programPointer += 2;
+ 
+ 						// TODO: run-time optimize: The true method could be figured out when creating the delegate
+-						CallInterfaceMethod(func->funcForDelegate);
++						// ALTERED: a delegate of a real (non-virtual) script method, which the application can make with
++						// asIScriptEngine::CreateDelegate (a method from GetMethodByIndex(n, false)), was resolved as a virtual one
++						// through its vfTableIdx, -1 for it: the virtual function table was read before its start. It is called
++						// directly, as Execute() does for one run on a context of its own (see GetRealFunc). A delegate the script
++						// makes is always of the virtual method, which goes the same way as before.
++						if( func->funcForDelegate->funcType == asFUNC_SCRIPT )
++							CallScriptFunction(func->funcForDelegate);
++						else
++							CallInterfaceMethod(func->funcForDelegate);
+ 					}
+ 				}
+ 				else if (func->funcType == asFUNC_SYSTEM)
