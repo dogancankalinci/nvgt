@@ -1753,6 +1753,13 @@ bool sound_set_spatialization(int panner, int attenuator, bool disable_previous,
 	return panner_success && attenuator_success;
 }
 
+// A spatializer's components and their ids, to put back after a change that added some and was refused for others (see audio_spatializer_impl::restore()).
+struct spatializer_state {
+	void* panner = nullptr;
+	void* attenuator = nullptr;
+	int current_panner = -1, current_attenuator = -1, preferred_panner = -1, preferred_attenuator = -1;
+	bool default_panner = false, default_attenuator = false;
+};
 class audio_spatializer_impl : public audio_node_chain_impl, public virtual audio_spatializer {
 private:
 	spatializer_component_node* panner;
@@ -2118,7 +2125,7 @@ public:
 		std::lock_guard<std::recursive_mutex> chain_lock(chain_mutex); // As the components change under it.
 		return {panner, attenuator, current_panner_id.load(), current_attenuator_id.load(), preferred_panner_id.load(), preferred_attenuator_id.load(), default_panner.load(), default_attenuator.load()};
 	}
-	// All or nothing: a component the change added is taken out, and one it replaced in place is put back as one of the old id, which takes no more depth, each with its ids; the ids of a component the change didn't touch are left as they are, as a sweep on another thread may have set them meanwhile. Put back by id alone, a replaced one kept the new component under the old ids, which the sweeps then compared against. One that can't be made again, as a plugin's out of memory or one another thread disabled meanwhile, or that is refused, as where another thread took the room, leaves the change's component under its own ids, rather than under the old one's.
+	// All or nothing: a component the change added is taken out, and one it replaced in place is put back as one of the old id, which takes no more depth, each with its ids. Put back by id alone, a replaced one kept the new component under the old ids, which the sweeps then compared against. One that can't be made again, as a plugin's out of memory or one another thread disabled meanwhile, or that is refused, as where another thread took the room, leaves the change's component under its own ids, rather than under the old one's. The preference of a component the change didn't replace is put back too, as a step that found none to make, as set_panner_by_id() for a disabled panner, sets only that: kept, the sweep installed the component once enabled, though the change was refused. Run under the chain lock change() holds from the snapshot on, so that no sweep sets ids meanwhile.
 	void restore(const spatializer_state& state) {
 		rewire_scope scope(*this);
 		if (panner != state.panner) {
@@ -2129,6 +2136,9 @@ public:
 				preferred_panner_id = state.preferred_panner;
 				default_panner = state.default_panner;
 			}
+		} else {
+			preferred_panner_id = state.preferred_panner;
+			default_panner = state.default_panner;
 		}
 		if (attenuator != state.attenuator) {
 			spatializer_component_node* a = state.attenuator && state.current_attenuator >= 0? create_audio_attenuator(state.current_attenuator, this, get_engine()) : nullptr;
@@ -2138,7 +2148,19 @@ public:
 				preferred_attenuator_id = state.preferred_attenuator;
 				default_attenuator = state.default_attenuator;
 			}
+		} else {
+			preferred_attenuator_id = state.preferred_attenuator;
+			default_attenuator = state.default_attenuator;
 		}
+	}
+	// A change of components in steps, under the chain lock throughout, so that a sweep on another thread rewires this spatializer neither between the steps nor between the snapshot and the restore: refused where the graph is too deep, it is undone (see restore()).
+	void change(const std::function<void(audio_spatializer*)>& f) {
+		rewire_scope scope(*this);
+		const spatializer_state before = snapshot();
+		f(this);
+		if (g_soundsystem_last_error != MA_TOO_BIG) return;
+		last_error_kept kept;
+		restore(before);
 	}
 	void use_default_components() override {
 		rewire_scope scope(*this);
@@ -2238,12 +2260,9 @@ public:
 		return false;
 	}
 };
-spatializer_state spatializer_snapshot(audio_spatializer* s) {
-	auto impl = dynamic_cast<audio_spatializer_impl*>(s);
-	return impl? impl->snapshot() : spatializer_state{};
-}
-void spatializer_restore(audio_spatializer* s, const spatializer_state& state) {
-	if (auto impl = dynamic_cast<audio_spatializer_impl*>(s)) impl->restore(state);
+void spatializer_change(audio_spatializer* s, const std::function<void(audio_spatializer*)>& change) {
+	if (auto impl = dynamic_cast<audio_spatializer_impl*>(s)) impl->change(change);
+	else change(s);
 }
 audio_spatializer* audio_spatializer::create(mixer* mixer, audio_engine* engine) { return new audio_spatializer_impl(mixer, engine); }
 // Rewires each spatializer for a panner or attenuator turned on or off, with a reference taken to each under g_tracked_spatializers_mutex and the rewiring done after it: done under it, a spatializer made or destroyed meanwhile, as by a processing callback placing a sound or letting one go, waited for the whole sweep, 60 ms for 700 spatializers. One whose last reference already went is passed over, its destructor taking it out. The references are let go of by swept.
