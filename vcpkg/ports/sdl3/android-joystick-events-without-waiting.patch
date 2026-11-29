@@ -1,0 +1,449 @@
+diff --git a/src/joystick/SDL_joystick.c b/src/joystick/SDL_joystick.c
+index 3ee5c21..9ba33c8 100644
+--- a/src/joystick/SDL_joystick.c
++++ b/src/joystick/SDL_joystick.c
+@@ -663,6 +663,20 @@ void SDL_LockJoysticks(void)
+     ++SDL_joysticks_locked;
+ }
+ 
++bool SDL_TryLockJoysticks(void)
++{
++    bool locked;
++
++    (void)SDL_AtomicIncRef(&SDL_joystick_lock_pending);
++    locked = SDL_TryLockMutex(SDL_joystick_lock);
++    (void)SDL_AtomicDecRef(&SDL_joystick_lock_pending);
++
++    if (locked) {
++        ++SDL_joysticks_locked;
++    }
++    return locked;
++}
++
+ void SDL_UnlockJoysticks(void)
+ {
+     bool last_unlock = false;
+diff --git a/src/joystick/SDL_joystick_c.h b/src/joystick/SDL_joystick_c.h
+index 55665db..4424c71 100644
+--- a/src/joystick/SDL_joystick_c.h
++++ b/src/joystick/SDL_joystick_c.h
+@@ -47,6 +47,9 @@ extern bool SDL_JoysticksQuitting(void);
+ // Return whether the joysticks are currently locked
+ extern bool SDL_JoysticksLocked(void);
+ 
++// Lock the joysticks if no other thread holds them, as SDL_LockJoysticks() does, returning whether they are now locked
++extern bool SDL_TryLockJoysticks(void) SDL_TRY_ACQUIRE(true, SDL_joystick_lock);
++
+ // Make sure we currently have the joysticks locked
+ extern void SDL_AssertJoysticksLocked(void) SDL_ASSERT_CAPABILITY(SDL_joystick_lock);
+ 
+diff --git a/src/joystick/android/SDL_sysjoystick.c b/src/joystick/android/SDL_sysjoystick.c
+index a015cbf..e6be6b2 100644
+--- a/src/joystick/android/SDL_sysjoystick.c
++++ b/src/joystick/android/SDL_sysjoystick.c
+@@ -222,92 +222,78 @@ static SDL_Scancode button_to_scancode(int button)
+     return SDL_SCANCODE_UNKNOWN;
+ }
+ 
+-bool Android_OnPadDown(int device_id, int keycode, int scancode)
+-{
+-    Uint64 timestamp = SDL_GetTicksNS();
+-    SDL_joylist_item *item;
+-    int button = keycode_to_SDL(keycode);
+-    if (button < 0) {
+-        button = scancode_to_SDL(scancode);
+-    }
+-    if (button >= 0) {
+-        SDL_LockJoysticks();
+-        item = JoystickByDeviceId(device_id);
+-        if (item && item->joystick) {
+-            SDL_SendJoystickButton(timestamp, item->joystick, button, true);
+-        } else {
+-            SDL_SendKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, keycode, button_to_scancode(button), true);
+-        }
+-        SDL_UnlockJoysticks();
+-        return true;
+-    }
++/* Pad, axis, hat and joystick sensor events come from Java's UI thread, which waited here for the joystick lock to deliver them. Any
++ * thread working with joysticks holds that lock for as long as the work takes: SDL's thread updates the joysticks with it (opening,
++ * polling and rumbling HIDAPI devices with USB transfers that time out after a second, and looking up new input devices through
++ * binder calls into the input manager), and script threads open, query and rumble them with it. A UI thread kept waiting long
++ * enough is reported as not responding. When another thread holds the lock, the event is queued instead, in order, and delivered by
++ * the next thread to hold the lock here: the UI thread with its next event, or SDL's thread at its next joystick update. Without the
++ * joystick subsystem nothing holds the lock for long, and the event is delivered at once, as before. */
++typedef enum
++{
++    ANDROID_PENDING_PAD,
++    ANDROID_PENDING_AXIS,
++    ANDROID_PENDING_HAT,
++    ANDROID_PENDING_SENSOR
++} ANDROID_PendingType;
++
++typedef struct
++{
++    ANDROID_PendingType type;
++    Uint64 timestamp;
++    int device_id;
++    int keycode;    // pad
++    int button;     // pad: button; axis: axis; hat: hat id
++    bool down;      // pad
++    int x, y;       // hat
++    float value;    // axis
++    SDL_SensorType sensor;
++    Uint64 sensor_timestamp;
++    float data[3];
++} ANDROID_PendingEvent;
+ 
+-    return false;
+-}
++#define ANDROID_MAX_PENDING_EVENTS 256
++static ANDROID_PendingEvent ANDROID_pending_events[ANDROID_MAX_PENDING_EVENTS];
++static int ANDROID_pending_head = 0;
++static int ANDROID_pending_count = 0;
++static SDL_SpinLock ANDROID_pending_lock;
+ 
+-bool Android_OnPadUp(int device_id, int keycode, int scancode)
++// Called with the joystick lock held
++static void ANDROID_DeliverEvent(const ANDROID_PendingEvent *event)
+ {
+-    Uint64 timestamp = SDL_GetTicksNS();
+-    SDL_joylist_item *item;
+-    int button = keycode_to_SDL(keycode);
+-    if (button < 0) {
+-        button = scancode_to_SDL(scancode);
+-    }
+-    if (button >= 0) {
+-        SDL_LockJoysticks();
+-        item = JoystickByDeviceId(device_id);
++    SDL_joylist_item *item = JoystickByDeviceId(event->device_id);
++
++    switch (event->type) {
++    case ANDROID_PENDING_PAD:
+         if (item && item->joystick) {
+-            SDL_SendJoystickButton(timestamp, item->joystick, button, false);
++            SDL_SendJoystickButton(event->timestamp, item->joystick, (Uint8)event->button, event->down);
+         } else {
+-            SDL_SendKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, keycode, button_to_scancode(button), false);
++            SDL_SendKeyboardKey(event->timestamp, SDL_GLOBAL_KEYBOARD_ID, event->keycode, button_to_scancode(event->button), event->down);
+         }
+-        SDL_UnlockJoysticks();
+-        return true;
+-    }
+-
+-    return false;
+-}
+-
+-bool Android_OnJoy(int device_id, int axis, float value)
+-{
+-    Uint64 timestamp = SDL_GetTicksNS();
+-    // Android gives joy info normalized as [-1.0, 1.0] or [0.0, 1.0]
+-    SDL_joylist_item *item;
+-
+-    SDL_LockJoysticks();
+-    item = JoystickByDeviceId(device_id);
+-    if (item && item->joystick) {
+-        SDL_SendJoystickAxis(timestamp, item->joystick, axis, (Sint16)(32767. * value));
+-    }
+-    SDL_UnlockJoysticks();
+-
+-    return true;
+-}
+-
+-bool Android_OnHat(int device_id, int hat_id, int x, int y)
+-{
+-    Uint64 timestamp = SDL_GetTicksNS();
+-    const int DPAD_UP_MASK = (1 << SDL_GAMEPAD_BUTTON_DPAD_UP);
+-    const int DPAD_DOWN_MASK = (1 << SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+-    const int DPAD_LEFT_MASK = (1 << SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+-    const int DPAD_RIGHT_MASK = (1 << SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
++        break;
+ 
+-    if (x >= -1 && x <= 1 && y >= -1 && y <= 1) {
+-        SDL_joylist_item *item;
++    case ANDROID_PENDING_AXIS:
++        if (item && item->joystick) {
++            SDL_SendJoystickAxis(event->timestamp, item->joystick, (Uint8)event->button, (Sint16)(32767. * event->value));
++        }
++        break;
+ 
+-        SDL_LockJoysticks();
+-        item = JoystickByDeviceId(device_id);
++    case ANDROID_PENDING_HAT:
+         if (item && item->joystick) {
++            const int DPAD_UP_MASK = (1 << SDL_GAMEPAD_BUTTON_DPAD_UP);
++            const int DPAD_DOWN_MASK = (1 << SDL_GAMEPAD_BUTTON_DPAD_DOWN);
++            const int DPAD_LEFT_MASK = (1 << SDL_GAMEPAD_BUTTON_DPAD_LEFT);
++            const int DPAD_RIGHT_MASK = (1 << SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+             int dpad_state = 0;
+             int dpad_delta;
+-            if (x < 0) {
++            if (event->x < 0) {
+                 dpad_state |= DPAD_LEFT_MASK;
+-            } else if (x > 0) {
++            } else if (event->x > 0) {
+                 dpad_state |= DPAD_RIGHT_MASK;
+             }
+-            if (y < 0) {
++            if (event->y < 0) {
+                 dpad_state |= DPAD_UP_MASK;
+-            } else if (y > 0) {
++            } else if (event->y > 0) {
+                 dpad_state |= DPAD_DOWN_MASK;
+             }
+ 
+@@ -315,24 +301,154 @@ bool Android_OnHat(int device_id, int hat_id, int x, int y)
+             if (dpad_delta) {
+                 if (dpad_delta & DPAD_UP_MASK) {
+                     bool down = ((dpad_state & DPAD_UP_MASK) != 0);
+-                    SDL_SendJoystickButton(timestamp, item->joystick, SDL_GAMEPAD_BUTTON_DPAD_UP, down);
++                    SDL_SendJoystickButton(event->timestamp, item->joystick, SDL_GAMEPAD_BUTTON_DPAD_UP, down);
+                 }
+                 if (dpad_delta & DPAD_DOWN_MASK) {
+                     bool down = ((dpad_state & DPAD_DOWN_MASK) != 0);
+-                    SDL_SendJoystickButton(timestamp, item->joystick, SDL_GAMEPAD_BUTTON_DPAD_DOWN, down);
++                    SDL_SendJoystickButton(event->timestamp, item->joystick, SDL_GAMEPAD_BUTTON_DPAD_DOWN, down);
+                 }
+                 if (dpad_delta & DPAD_LEFT_MASK) {
+                     bool down = ((dpad_state & DPAD_LEFT_MASK) != 0);
+-                    SDL_SendJoystickButton(timestamp, item->joystick, SDL_GAMEPAD_BUTTON_DPAD_LEFT, down);
++                    SDL_SendJoystickButton(event->timestamp, item->joystick, SDL_GAMEPAD_BUTTON_DPAD_LEFT, down);
+                 }
+                 if (dpad_delta & DPAD_RIGHT_MASK) {
+                     bool down = ((dpad_state & DPAD_RIGHT_MASK) != 0);
+-                    SDL_SendJoystickButton(timestamp, item->joystick, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, down);
++                    SDL_SendJoystickButton(event->timestamp, item->joystick, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, down);
+                 }
+                 item->dpad_state = dpad_state;
+             }
+         }
+-        SDL_UnlockJoysticks();
++        break;
++
++    case ANDROID_PENDING_SENSOR:
++        if (item && item->joystick) {
++            SDL_SendJoystickSensor(event->timestamp, item->joystick, event->sensor, event->sensor_timestamp, event->data, 3);
++        }
++        break;
++    }
++}
++
++// Called with the joystick lock held
++static void ANDROID_DeliverPendingEvents(void)
++{
++    for (;;) {
++        ANDROID_PendingEvent event;
++
++        SDL_LockSpinlock(&ANDROID_pending_lock);
++        if (ANDROID_pending_count == 0) {
++            SDL_UnlockSpinlock(&ANDROID_pending_lock);
++            break;
++        }
++        event = ANDROID_pending_events[ANDROID_pending_head];
++        ANDROID_pending_head = (ANDROID_pending_head + 1) % ANDROID_MAX_PENDING_EVENTS;
++        --ANDROID_pending_count;
++        SDL_UnlockSpinlock(&ANDROID_pending_lock);
++
++        ANDROID_DeliverEvent(&event);
++    }
++}
++
++static void ANDROID_HandleEvent(const ANDROID_PendingEvent *event)
++{
++    if (SDL_JoysticksInitialized()) {
++        if (SDL_TryLockJoysticks()) {
++            ANDROID_DeliverPendingEvents();
++            ANDROID_DeliverEvent(event);
++            SDL_UnlockJoysticks();
++            return;
++        }
++
++        SDL_LockSpinlock(&ANDROID_pending_lock);
++        /* An axis or sensor that is still queued takes the new reading in its place: a stick sends every axis with each motion
++         * event, many times a second, which would fill the queue while the lock is held for a second or two. Buttons and hats
++         * are queued one by one, as every press and release counts. */
++        if (event->type == ANDROID_PENDING_AXIS || event->type == ANDROID_PENDING_SENSOR) {
++            for (int i = 0; i < ANDROID_pending_count; ++i) {
++                ANDROID_PendingEvent *queued = &ANDROID_pending_events[(ANDROID_pending_head + i) % ANDROID_MAX_PENDING_EVENTS];
++                if (queued->type == event->type && queued->device_id == event->device_id &&
++                    (event->type == ANDROID_PENDING_AXIS ? queued->button == event->button : queued->sensor == event->sensor)) {
++                    *queued = *event;
++                    SDL_UnlockSpinlock(&ANDROID_pending_lock);
++                    return;
++                }
++            }
++        }
++        if (ANDROID_pending_count < ANDROID_MAX_PENDING_EVENTS) {
++            ANDROID_pending_events[(ANDROID_pending_head + ANDROID_pending_count) % ANDROID_MAX_PENDING_EVENTS] = *event;
++            ++ANDROID_pending_count;
++            SDL_UnlockSpinlock(&ANDROID_pending_lock);
++            return;
++        }
++        SDL_UnlockSpinlock(&ANDROID_pending_lock);
++        // The queue is full: wait for the lock, as before.
++    }
++
++    SDL_LockJoysticks();
++    ANDROID_DeliverPendingEvents();
++    ANDROID_DeliverEvent(event);
++    SDL_UnlockJoysticks();
++}
++
++static bool Android_OnPad(int device_id, int keycode, int scancode, bool down)
++{
++    Uint64 timestamp = SDL_GetTicksNS();
++    int button = keycode_to_SDL(keycode);
++    if (button < 0) {
++        button = scancode_to_SDL(scancode);
++    }
++    if (button >= 0) {
++        ANDROID_PendingEvent event;
++        SDL_zero(event);
++        event.type = ANDROID_PENDING_PAD;
++        event.timestamp = timestamp;
++        event.device_id = device_id;
++        event.keycode = keycode;
++        event.button = button;
++        event.down = down;
++        ANDROID_HandleEvent(&event);
++        return true;
++    }
++
++    return false;
++}
++
++bool Android_OnPadDown(int device_id, int keycode, int scancode)
++{
++    return Android_OnPad(device_id, keycode, scancode, true);
++}
++
++bool Android_OnPadUp(int device_id, int keycode, int scancode)
++{
++    return Android_OnPad(device_id, keycode, scancode, false);
++}
++
++bool Android_OnJoy(int device_id, int axis, float value)
++{
++    // Android gives joy info normalized as [-1.0, 1.0] or [0.0, 1.0]
++    ANDROID_PendingEvent event;
++    SDL_zero(event);
++    event.type = ANDROID_PENDING_AXIS;
++    event.timestamp = SDL_GetTicksNS();
++    event.device_id = device_id;
++    event.button = axis;
++    event.value = value;
++    ANDROID_HandleEvent(&event);
++
++    return true;
++}
++
++bool Android_OnHat(int device_id, int hat_id, int x, int y)
++{
++    if (x >= -1 && x <= 1 && y >= -1 && y <= 1) {
++        ANDROID_PendingEvent event;
++        SDL_zero(event);
++        event.type = ANDROID_PENDING_HAT;
++        event.timestamp = SDL_GetTicksNS();
++        event.device_id = device_id;
++        event.button = hat_id;
++        event.x = x;
++        event.y = y;
++        ANDROID_HandleEvent(&event);
+         return true;
+     }
+ 
+@@ -341,31 +457,27 @@ bool Android_OnHat(int device_id, int hat_id, int x, int y)
+ 
+ void Android_OnJoySensor(int device_id, int sensor_type, Uint64 sensor_timestamp, float x, float y, float z)
+ {
+-    Uint64 timestamp = SDL_GetTicksNS();
+-    SDL_joylist_item *item;
+-    SDL_SensorType sensor;
+-    float data[3];
++    ANDROID_PendingEvent event;
++    SDL_zero(event);
+ 
+     if (sensor_type == 1) { // Sensor.TYPE_ACCELEROMETER
+-        sensor = SDL_SENSOR_ACCEL;
++        event.sensor = SDL_SENSOR_ACCEL;
+     } else if (sensor_type == 4) { // Sensor.TYPE_GYROSCOPE
+-        sensor = SDL_SENSOR_GYRO;
++        event.sensor = SDL_SENSOR_GYRO;
+     } else {
+         // Unsupported sensor
+         return;
+     }
+ 
+     // The axes of sensor events and their signs are the same as SDL's, so no conversion required
+-    data[0] = x;
+-    data[1] = y;
+-    data[2] = z;
+-
+-    SDL_LockJoysticks();
+-    item = JoystickByDeviceId(device_id);
+-    if (item && item->joystick) {
+-        SDL_SendJoystickSensor(timestamp, item->joystick, sensor, sensor_timestamp, data, 3);
+-    }
+-    SDL_UnlockJoysticks();
++    event.type = ANDROID_PENDING_SENSOR;
++    event.timestamp = SDL_GetTicksNS();
++    event.device_id = device_id;
++    event.sensor_timestamp = sensor_timestamp;
++    event.data[0] = x;
++    event.data[1] = y;
++    event.data[2] = z;
++    ANDROID_HandleEvent(&event);
+ }
+ 
+ void Android_AddJoystick(int device_id, const char *name, const char *desc, int vendor_id, int product_id, int button_mask, int naxes, int axis_mask, int nhats,
+@@ -544,6 +656,9 @@ static void ANDROID_JoystickDetect(void)
+         timeout = now + 3000;
+         Android_JNI_PollInputDevices();
+     }
++
++    // Events from the UI thread that found the joystick lock busy, see ANDROID_HandleEvent()
++    ANDROID_DeliverPendingEvents();
+ }
+ 
+ static bool ANDROID_JoystickIsDevicePresent(Uint16 vendor_id, Uint16 product_id, Uint16 version, const char *name)
+@@ -569,6 +684,11 @@ static SDL_joylist_item *GetJoystickByDevIndex(int device_index)
+     return item;
+ }
+ 
++/* A device that isn't listed yet is found by the next poll of ANDROID_JoystickDetect(), at most three seconds away. The lookup polled
++ * at once before, but it is made for events from Java's UI thread, where the poll (SDLControllerManager.pollInputDevices() through
++ * JNI, which makes binder calls into the input manager with the Java joystick handler locked) held the UI thread up, for every pad
++ * key of a device SDL leaves unlisted, such as a keyboard with arrow keys. Until it is listed, its pad keys reach SDL as keys, as
++ * they do while it is listed but not opened, and its axes and hats are dropped, as they are then. */
+ static SDL_joylist_item *JoystickByDeviceId(int device_id)
+ {
+     SDL_joylist_item *item = SDL_joylist;
+@@ -580,16 +700,6 @@ static SDL_joylist_item *JoystickByDeviceId(int device_id)
+         item = item->next;
+     }
+ 
+-    // Joystick not found, try adding it
+-    ANDROID_JoystickDetect();
+-
+-    while (item) {
+-        if (item->device_id == device_id) {
+-            return item;
+-        }
+-        item = item->next;
+-    }
+-
+     return NULL;
+ }
+ 
+@@ -729,6 +839,12 @@ static void ANDROID_JoystickClose(SDL_Joystick *joystick)
+ 
+ static void ANDROID_JoystickQuit(void)
+ {
++    // Events queued for the joysticks being closed, see ANDROID_HandleEvent()
++    SDL_LockSpinlock(&ANDROID_pending_lock);
++    ANDROID_pending_head = 0;
++    ANDROID_pending_count = 0;
++    SDL_UnlockSpinlock(&ANDROID_pending_lock);
++
+ /* We don't have any way to scan for joysticks at init, so don't wipe the list
+  * of joysticks here in case this is a reinit.
+  */
