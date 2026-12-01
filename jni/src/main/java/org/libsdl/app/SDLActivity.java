@@ -636,10 +636,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
            SDLActivity.getMotionListener().reclaimRelativeMouseModeIfNeeded();
 
            SDLActivity.handleNativeState();
-           nativeFocusChanged(true);
+           queueFocusChanged(true);
 
         } else {
-           nativeFocusChanged(false);
+           queueFocusChanged(false);
            if (!mHasMultiWindow) {
                mNextNativeState = NativeState.PAUSED;
                SDLActivity.handleNativeState();
@@ -656,6 +656,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
            return;
         }
 
+        flushInput();
         SDLActivity.nativeLowMemory();
     }
 
@@ -667,6 +668,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         if (SDLActivity.mBrokenLibraries) {
            return;
         }
+
+        flushInput();
 
         if (mCurrentLocale == null || !mCurrentLocale.equals(newConfig.locale)) {
             mCurrentLocale = newConfig.locale;
@@ -702,6 +705,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         if (SDLActivity.mSDLThread != null) {
 
             // Send Quit event to "SDLThread" thread
+            flushInput();
             SDLActivity.nativeSendQuit();
 
             // Wait for "SDLThread" thread to end
@@ -779,6 +783,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             }
 
             // TODO: Detect the file MIME type and pass the filter value accordingly.
+            flushInput();
             SDLActivity.onNativeFileDialog(requestCode, filelist, -1);
         }
     }
@@ -834,6 +839,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     /* Transition to next state */
     public static void handleNativeState() {
+        // Pausing and resuming reach SDL after the input that came before them, see queueInput().
+        flushInput();
 
         if (mNextNativeState == mCurrentNativeState) {
             // Already in same state, discard.
@@ -913,6 +920,245 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         }
         return mImeHandler;
     }
+
+    // The native input calls made on the main thread, in the order they came. A long change of the text (a paste, a long deletion)
+    // becomes a simulated key press per character, each a native call that queues two to four events, and made at once they held the
+    // main thread for seconds, long enough to be reported as not responding. So a change with more calls than one message of the main
+    // thread makes (INPUT_CALLS_PER_MESSAGE) makes the rest in the messages after it, and every native input call that comes meanwhile
+    // (keys, text, touches, mouse, pen, gamepad, focus, keyboard shown and hidden) waits in this queue behind it: SDL gets every call,
+    // in the same order, only later. With nothing queued, which is nearly always, a call is made at once, as before. The lifecycle and
+    // surface calls, which must reach SDL when Android makes them, first make whatever is queued (see flushInput()). SDL's event queue
+    // holds 65535 events: a change that queued more at once lost the rest before, while now SDL's thread can take events out between the
+    // messages. Main thread only.
+    static abstract class InputSeries {
+        /** Makes up to budget of the series' calls and returns how many it made. */
+        abstract int run(int budget);
+        abstract boolean finished();
+    }
+
+    static final int INPUT_CALLS_PER_MESSAGE = 512;
+    private static final java.util.ArrayDeque<Object> mInputQueue = new java.util.ArrayDeque<Object>(); // Runnable or InputSeries
+    // While a queued call runs: the input calls it makes in turn, which go ahead of what is queued after it, as they came before.
+    private static java.util.ArrayList<Object> mInputNested = null;
+    private static boolean mInputSeriesRunning = false; // An InputSeries is making its calls, whose own input calls are made at once.
+    private static boolean mInputDrainPosted = false;
+
+    /** Whether input still waits in the queue, so that a native input call has to go through queueInput(). */
+    static boolean inputQueued() {
+        return !mInputQueue.isEmpty() || mInputNested != null;
+    }
+
+    /** Makes a native input call now, or after the input still queued. */
+    static void queueInput(Runnable call) {
+        if (mInputSeriesRunning) {
+            call.run();
+        } else if (mInputNested != null) {
+            mInputNested.add(call);
+        } else if (mInputQueue.isEmpty()) {
+            call.run();
+        } else {
+            mInputQueue.addLast(call);
+        }
+    }
+
+    /** Makes the calls of a series, as many as one message makes now when nothing is queued, the others in the messages after it. */
+    static void queueInputSeries(InputSeries series) {
+        if (mInputSeriesRunning) {
+            while (!series.finished()) {
+                series.run(Integer.MAX_VALUE);
+            }
+        } else if (mInputNested != null) {
+            mInputNested.add(series);
+        } else {
+            if (mInputQueue.isEmpty()) {
+                mInputSeriesRunning = true;
+                try {
+                    series.run(INPUT_CALLS_PER_MESSAGE);
+                } finally {
+                    mInputSeriesRunning = false;
+                }
+                if (series.finished()) {
+                    return;
+                }
+            }
+            mInputQueue.addLast(series);
+            postInputDrain();
+        }
+    }
+
+    /** Makes every queued input call now: called before a native call that has to reach SDL when it is made, after the input before it. */
+    static void flushInput() {
+        while (!mInputQueue.isEmpty() && mInputNested == null && !mInputSeriesRunning) {
+            runQueuedInput(Integer.MAX_VALUE);
+        }
+    }
+
+    private static void postInputDrain() {
+        if (!mInputDrainPosted) {
+            mInputDrainPosted = true;
+            mMainHandler.post(mInputDrain);
+        }
+    }
+
+    private static final Runnable mInputDrain = new Runnable() {
+        @Override
+        public void run() {
+            mInputDrainPosted = false;
+            runQueuedInput(INPUT_CALLS_PER_MESSAGE);
+            if (!mInputQueue.isEmpty()) {
+                postInputDrain();
+            }
+        }
+    };
+
+    // The native input calls made through the queue from more than one place.
+    static void queueFocusChanged(final boolean hasFocus) {
+        if (inputQueued()) {
+            queueInput(new Runnable() {
+                @Override
+                public void run() {
+                    nativeFocusChanged(hasFocus);
+                }
+            });
+        } else {
+            nativeFocusChanged(hasFocus);
+        }
+    }
+
+    static void queueScreenKeyboardShown() {
+        if (inputQueued()) {
+            queueInput(new Runnable() {
+                @Override
+                public void run() {
+                    onNativeScreenKeyboardShown();
+                }
+            });
+        } else {
+            onNativeScreenKeyboardShown();
+        }
+    }
+
+    static void queueScreenKeyboardHidden() {
+        if (inputQueued()) {
+            queueInput(new Runnable() {
+                @Override
+                public void run() {
+                    onNativeScreenKeyboardHidden();
+                }
+            });
+        } else {
+            onNativeScreenKeyboardHidden();
+        }
+    }
+
+    static void queueKeyboardFocusLost() {
+        if (inputQueued()) {
+            queueInput(new Runnable() {
+                @Override
+                public void run() {
+                    onNativeKeyboardFocusLost();
+                }
+            });
+        } else {
+            onNativeKeyboardFocusLost();
+        }
+    }
+
+    // A queued call's own native calls are made directly, except those that go through queueInput() or queueInputSeries() (a text
+    // change), which run after it; so in a queued call these must come after its direct native calls, as they do everywhere here.
+    private static void runQueuedInput(int budget) {
+        while (budget > 0 && !mInputQueue.isEmpty()) {
+            Object next = mInputQueue.peekFirst();
+            java.util.ArrayList<Object> nested = new java.util.ArrayList<Object>();
+            if (next instanceof InputSeries) {
+                InputSeries series = (InputSeries) next;
+                mInputSeriesRunning = true;
+                try {
+                    budget -= Math.max(1, series.run(budget));
+                } finally {
+                    mInputSeriesRunning = false;
+                }
+                if (series.finished()) {
+                    mInputQueue.pollFirst();
+                }
+            } else {
+                mInputQueue.pollFirst();
+                mInputNested = nested;
+                try {
+                    ((Runnable) next).run();
+                } finally {
+                    mInputNested = null;
+                }
+                budget--;
+            }
+            for (int i = nested.size() - 1; i >= 0; i--) {
+                mInputQueue.addFirst(nested.get(i));
+            }
+        }
+    }
+
+    /** A change of the text as SDL gets it: a simulated backspace per character no longer in the text, a simulated key press per ASCII
+     *  character added (a newline asks SDL first whether it ends text input, which ends the change there), then the added text.
+     *  onStop runs when the newline ended the change. */
+    static final class TextChange extends InputSeries {
+        private int mBackspaces;
+        private final String mText;
+        private final boolean mSimulateKeys;
+        private final Runnable mOnStop;
+        private int mOffset = 0;
+        private boolean mFinished = false;
+
+        TextChange(int backspaces, String text, boolean simulateKeys, Runnable onStop) {
+            mBackspaces = backspaces;
+            mText = text;
+            mSimulateKeys = simulateKeys && text != null;
+            mOnStop = onStop;
+        }
+
+        /** Whether a change with this added text ends at a newline, SDL ending text input there (SDL_HINT_RETURN_KEY_HIDES_IME). */
+        static boolean stopsAtNewline(String text, boolean simulateKeys) {
+            return simulateKeys && text != null && text.indexOf('\n') >= 0 && nativeGetHintBoolean("SDL_RETURN_KEY_HIDES_IME", false);
+        }
+
+        @Override
+        boolean finished() {
+            return mFinished;
+        }
+
+        @Override
+        int run(int budget) {
+            int calls = 0;
+            while (calls < budget && !mFinished) {
+                calls++;
+                if (mBackspaces > 0) {
+                    mBackspaces--;
+                    SDLInputConnection.nativeGenerateScancodeForUnichar('\b');
+                } else if (mSimulateKeys && mOffset < mText.length()) {
+                    int codePoint = mText.codePointAt(mOffset);
+                    mOffset += Character.charCount(codePoint);
+                    if (codePoint == '\n') {
+                        if (onNativeSoftReturnKey()) {
+                            mFinished = true;
+                            if (mOnStop != null) {
+                                mOnStop.run();
+                            }
+                            break;
+                        }
+                    }
+                    /* Higher code points don't generate simulated scancodes */
+                    if (codePoint > 0 && codePoint < 128) {
+                        SDLInputConnection.nativeGenerateScancodeForUnichar((char)codePoint);
+                    }
+                } else {
+                    if (mText != null) {
+                        SDLInputConnection.nativeCommitText(mText, 0);
+                    }
+                    mFinished = true;
+                }
+            }
+            return calls;
+        }
+    }
     protected static final int COMMAND_SET_KEEP_SCREEN_ON = 5;
     protected static final int COMMAND_USER = 0x8000;
 
@@ -978,7 +1224,17 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                         }
                         if (Build.VERSION.SDK_INT >= 30 /* Android 11 (R) */ &&
                             Build.VERSION.SDK_INT < 35 /* Android 15 */) {
-                            SDLActivity.onNativeInsetsChanged(0, 0, 0, 0);
+                            // Through SDL's input queue, after the input that came before it, as the insets listener's, see queueInput().
+                            if (inputQueued()) {
+                                queueInput(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        SDLActivity.onNativeInsetsChanged(0, 0, 0, 0);
+                                    }
+                                });
+                            } else {
+                                SDLActivity.onNativeInsetsChanged(0, 0, 0, 0);
+                            }
                         }
                     }
                 } else {
@@ -995,7 +1251,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                     final InputMethodManager imm = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
                     final android.os.IBinder windowToken = mTextEdit.getWindowToken();
 
-                    onNativeScreenKeyboardHidden();
+                    queueScreenKeyboardHidden();
 
                     mSurface.requestFocus();
 
@@ -1538,7 +1794,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             // (Android 5 to 16), and not about the keyboard being on screen. Asked before the show is handed over, which then holds
             // InputMethodManager's lock on the keyboard thread.
             if (imm.isAcceptingText()) {
-                onNativeScreenKeyboardShown();
+                queueScreenKeyboardShown();
             }
 
             // The show itself on the keyboard thread, see getImeHandler().
@@ -1589,6 +1845,49 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             if (device != null) {
                 source = device.getSources();
             }
+        }
+
+        if (inputQueued() && (event.getAction() == KeyEvent.ACTION_DOWN || event.getAction() == KeyEvent.ACTION_UP)) {
+            // Input that came before this key still waits (see queueInput()), so this key's native calls wait behind it, the same
+            // calls the code below makes, decided on what it reads now. Every path below handles a key down and up (true).
+            final int device_id = deviceId;
+            final boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
+            final boolean joystick = SDLControllerManager.isDeviceSDLJoystick(deviceId);
+            final boolean mouseBackOrForward = ((source & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE) && !SDLActivity.isVRHeadset() &&
+                    ((keyCode == KeyEvent.KEYCODE_BACK) || (keyCode == KeyEvent.KEYCODE_FORWARD));
+            final String text = (down && isTextInputEvent(event)) ? String.valueOf((char) event.getUnicodeChar()) : null;
+            final int scanCode = event.getScanCode();
+            final boolean dispatching = mDispatchingKeyEvent; // which SDLInputConnection reads as the text arrives
+            queueInput(new Runnable() {
+                @Override
+                public void run() {
+                    boolean wasDispatching = mDispatchingKeyEvent;
+                    mDispatchingKeyEvent = dispatching;
+                    try {
+                        if (joystick && (down ? SDLControllerManager.onNativePadDown(device_id, keyCode, scanCode) : SDLControllerManager.onNativePadUp(device_id, keyCode, scanCode))) {
+                            return;
+                        }
+                        if (mouseBackOrForward) {
+                            return;
+                        }
+                        if (down) {
+                            onNativeKeyDown(keyCode);
+                            if (text != null) {
+                                if (ic != null) {
+                                    ic.commitText(text, 1);
+                                } else {
+                                    SDLInputConnection.nativeCommitText(text, 1);
+                                }
+                            }
+                        } else {
+                            onNativeKeyUp(keyCode);
+                        }
+                    } finally {
+                        mDispatchingKeyEvent = wasDispatching;
+                    }
+                }
+            });
+            return true;
         }
 
 //        if (event.getAction() == KeyEvent.ACTION_DOWN) {
@@ -2077,6 +2376,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         boolean result = (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+        flushInput();
         nativePermissionResult(requestCode, result);
     }
 
@@ -2396,7 +2696,16 @@ class SDLClipboardHandler implements
 
     @Override
     public void onPrimaryClipChanged() {
-        SDLActivity.onNativeClipboardChanged();
+        if (SDLActivity.inputQueued()) {
+            SDLActivity.queueInput(new Runnable() {
+                @Override
+                public void run() {
+                    SDLActivity.onNativeClipboardChanged();
+                }
+            });
+        } else {
+            SDLActivity.onNativeClipboardChanged();
+        }
     }
 }
 

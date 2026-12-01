@@ -99,6 +99,7 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         Log.v("SDL", "surfaceCreated()");
+        SDLActivity.flushInput(); // After the input that came before it, see SDLActivity.queueInput().
         SDLActivity.onNativeSurfaceCreated();
     }
 
@@ -106,6 +107,7 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         Log.v("SDL", "surfaceDestroyed()");
+        SDLActivity.flushInput(); // After the input that came before it, see SDLActivity.queueInput().
 
         // Transition to pause, if needed
         SDLActivity.mNextNativeState = SDLActivity.NativeState.PAUSED;
@@ -124,6 +126,8 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         if (SDLActivity.mSingleton == null) {
             return;
         }
+
+        SDLActivity.flushInput(); // After the input that came before it, see SDLActivity.queueInput().
 
         mWidth = width;
         mHeight = height;
@@ -212,17 +216,28 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
                                                WindowInsets.Type.tappableElement() |
                                                WindowInsets.Type.displayCutout());
 
-            SDLActivity.onNativeInsetsChanged(combined.left, combined.right, combined.top, combined.bottom);
+            // Through SDL's input queue, after the input that came before them, see SDLActivity.queueInput().
+            final int left = combined.left, right = combined.right, top = combined.top, bottom = combined.bottom;
+            if (SDLActivity.inputQueued()) {
+                SDLActivity.queueInput(new Runnable() {
+                    @Override
+                    public void run() {
+                        SDLActivity.onNativeInsetsChanged(left, right, top, bottom);
+                    }
+                });
+            } else {
+                SDLActivity.onNativeInsetsChanged(left, right, top, bottom);
+            }
 
             if (insets.isVisible(WindowInsets.Type.ime())) {
                 if (!mKeyboardVisible) {
                     mKeyboardVisible = true;
-                    SDLActivity.onNativeScreenKeyboardShown();
+                    SDLActivity.queueScreenKeyboardShown();
                 }
             } else {
                 if (mKeyboardVisible) {
                     mKeyboardVisible = false;
-                    SDLActivity.onNativeScreenKeyboardHidden();
+                    SDLActivity.queueScreenKeyboardHidden();
                 }
             }
         }
@@ -297,7 +312,7 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
                 y = motionListener.getEventY(event, i);
                 relative = motionListener.inRelativeMode();
 
-                SDLActivity.onNativeMouse(buttonState, action, x, y, relative);
+                queueMouse(buttonState, action, x, y, relative);
             } else if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
                 pointerId = event.getPointerId(i);
                 x = event.getX(i);
@@ -315,7 +330,7 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
                     buttonState |= 0x08;
                 }
 
-                SDLActivity.onNativePen(pointerId, SDLActivity.getMotionListener().getPenDeviceType(event.getDevice()), buttonState, action, x, y, p);
+                queuePen(pointerId, SDLActivity.getMotionListener().getPenDeviceType(event.getDevice()), buttonState, action, x, y, p);
             } else { // MotionEvent.TOOL_TYPE_FINGER or MotionEvent.TOOL_TYPE_UNKNOWN
                 pointerId = event.getPointerId(i);
                 x = getNormalizedX(event.getX(i));
@@ -327,7 +342,7 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
                     p = 1.0f;
                 }
 
-                SDLActivity.onNativeTouch(touchDevId, pointerId, action, x, y, p);
+                queueTouch(touchDevId, pointerId, action, x, y, p);
             }
 
             // Non-primary up/down
@@ -338,6 +353,67 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         scaleGestureDetector.onTouchEvent(event);
 
         return true;
+    }
+
+    // The native calls of touch, mouse, pen and pinch events go through SDL's input queue, see SDLActivity.queueInput().
+    static void queueTouch(final int touchDevId, final int pointerFingerId, final int action, final float x, final float y, final float p) {
+        if (SDLActivity.inputQueued()) {
+            SDLActivity.queueInput(new Runnable() {
+                @Override
+                public void run() {
+                    SDLActivity.onNativeTouch(touchDevId, pointerFingerId, action, x, y, p);
+                }
+            });
+        } else {
+            SDLActivity.onNativeTouch(touchDevId, pointerFingerId, action, x, y, p);
+        }
+    }
+
+    static void queueMouse(final int button, final int action, final float x, final float y, final boolean relative) {
+        if (SDLActivity.inputQueued()) {
+            SDLActivity.queueInput(new Runnable() {
+                @Override
+                public void run() {
+                    SDLActivity.onNativeMouse(button, action, x, y, relative);
+                }
+            });
+        } else {
+            SDLActivity.onNativeMouse(button, action, x, y, relative);
+        }
+    }
+
+    static void queuePen(final int penId, final int deviceType, final int button, final int action, final float x, final float y, final float p) {
+        if (SDLActivity.inputQueued()) {
+            SDLActivity.queueInput(new Runnable() {
+                @Override
+                public void run() {
+                    SDLActivity.onNativePen(penId, deviceType, button, action, x, y, p);
+                }
+            });
+        } else {
+            SDLActivity.onNativePen(penId, deviceType, button, action, x, y, p);
+        }
+    }
+
+    // Pinch events: 0 begins, 1 updates with the scale, 2 ends.
+    private static void queuePinch(final int what, final float scale) {
+        Runnable call = new Runnable() {
+            @Override
+            public void run() {
+                if (what == 0) {
+                    SDLActivity.onNativePinchStart();
+                } else if (what == 1) {
+                    SDLActivity.onNativePinchUpdate(scale);
+                } else {
+                    SDLActivity.onNativePinchEnd();
+                }
+            }
+        };
+        if (SDLActivity.inputQueued()) {
+            SDLActivity.queueInput(call);
+        } else {
+            call.run();
+        }
     }
 
     // Sensor events
@@ -424,19 +500,19 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     @Override
     public boolean onScale(ScaleGestureDetector detector) {
         float scale = detector.getScaleFactor();
-        SDLActivity.onNativePinchUpdate(scale);
+        queuePinch(1, scale);
         return true;
     }
 
     @Override
     public boolean onScaleBegin(ScaleGestureDetector detector) {
-        SDLActivity.onNativePinchStart();
+        queuePinch(0, 0);
         return true;
     }
 
     @Override
     public void onScaleEnd(ScaleGestureDetector detector) {
-        SDLActivity.onNativePinchEnd();
+        queuePinch(2, 0);
     }
 
 }

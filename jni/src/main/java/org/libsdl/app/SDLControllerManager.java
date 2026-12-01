@@ -374,16 +374,43 @@ class SDLJoystickHandler {
                     InputDevice.MotionRange range = joystick.axes.get(i);
                     /* Normalize the value to -1...1 */
                     float value = (event.getAxisValue(range.getAxis(), actionPointerIndex) - range.getMin()) / range.getRange() * 2.0f - 1.0f;
-                    SDLControllerManager.onNativeJoy(joystick.device_id, i, value);
+                    queueJoy(joystick.device_id, i, value);
                 }
                 for (int i = 0; i < joystick.hats.size() / 2; i++) {
                     int hatX = Math.round(event.getAxisValue(joystick.hats.get(2 * i).getAxis(), actionPointerIndex));
                     int hatY = Math.round(event.getAxisValue(joystick.hats.get(2 * i + 1).getAxis(), actionPointerIndex));
-                    SDLControllerManager.onNativeHat(joystick.device_id, i, hatX, hatY);
+                    queueHat(joystick.device_id, i, hatX, hatY);
                 }
             }
         }
         return true;
+    }
+
+    // Through SDL's input queue, after the input that came before them, see SDLActivity.queueInput().
+    private static void queueJoy(final int device_id, final int axis, final float value) {
+        if (SDLActivity.inputQueued()) {
+            SDLActivity.queueInput(new Runnable() {
+                @Override
+                public void run() {
+                    SDLControllerManager.onNativeJoy(device_id, axis, value);
+                }
+            });
+        } else {
+            SDLControllerManager.onNativeJoy(device_id, axis, value);
+        }
+    }
+
+    private static void queueHat(final int device_id, final int hat_id, final int x, final int y) {
+        if (SDLActivity.inputQueued()) {
+            SDLActivity.queueInput(new Runnable() {
+                @Override
+                public void run() {
+                    SDLControllerManager.onNativeHat(device_id, hat_id, x, y);
+                }
+            });
+        } else {
+            SDLControllerManager.onNativeHat(device_id, hat_id, x, y);
+        }
     }
 
     String getJoystickDescriptor(InputDevice joystickDevice) {
@@ -794,7 +821,7 @@ class SDLGenericMotionListener_API14 implements View.OnGenericMotionListener {
                     case MotionEvent.ACTION_SCROLL:
                         x = event.getAxisValue(MotionEvent.AXIS_HSCROLL, i);
                         y = event.getAxisValue(MotionEvent.AXIS_VSCROLL, i);
-                        SDLActivity.onNativeMouse(buttonState, action, x, y, false);
+                        SDLSurface.queueMouse(buttonState, action, x, y, false);
                         consumed = true;
                         break;
 
@@ -810,7 +837,7 @@ class SDLGenericMotionListener_API14 implements View.OnGenericMotionListener {
                             // In absolute mode, we get touch events alongside the mouse clicks, and handle those elsewhere. 
                             // In relative mode, we ONLY get the ACTION_BUTTON_PRESS/ACTION_BUTTON_RELEASE, so if we don't consume them they
                             // will be turned into key events for Enter or Select or Back or something similar.
-                            SDLActivity.onNativeMouse(buttonState, action, x, y, isRelative);
+                            SDLSurface.queueMouse(buttonState, action, x, y, isRelative);
                             consumed = true;                            
                         }
                         break;
@@ -838,7 +865,7 @@ class SDLGenericMotionListener_API14 implements View.OnGenericMotionListener {
                             buttons |= 0x08;
                         }
 
-                        SDLActivity.onNativePen(event.getPointerId(i), getPenDeviceType(event.getDevice()), buttons, action, x, y, p);
+                        SDLSurface.queuePen(event.getPointerId(i), getPenDeviceType(event.getDevice()), buttons, action, x, y, p);
                         consumed = true;
                         break;
                 }
@@ -1025,6 +1052,19 @@ class SDLJoySensorListener implements SensorEventListener {
 
     @Override
     public void onSensorChanged(SensorEvent event) {
-        SDLControllerManager.onNativeJoySensor(device_id, event.sensor.getType(), event.timestamp, event.values[0], event.values[1], event.values[2]);
+        // Through SDL's input queue, after the input that came before it, see SDLActivity.queueInput().
+        final int sensor_type = event.sensor.getType();
+        final long timestamp = event.timestamp;
+        final float x = event.values[0], y = event.values[1], z = event.values[2];
+        if (SDLActivity.inputQueued()) {
+            SDLActivity.queueInput(new Runnable() {
+                @Override
+                public void run() {
+                    SDLControllerManager.onNativeJoySensor(device_id, sensor_type, timestamp, x, y, z);
+                }
+            });
+        } else {
+            SDLControllerManager.onNativeJoySensor(device_id, sensor_type, timestamp, x, y, z);
+        }
     }
 }

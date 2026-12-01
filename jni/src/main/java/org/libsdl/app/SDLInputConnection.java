@@ -31,7 +31,7 @@ class SDLInputConnection extends BaseInputConnection
     }
 
     @Override
-    public boolean sendKeyEvent(KeyEvent event) {
+    public boolean sendKeyEvent(final KeyEvent event) {
         /*
          * This used to handle the keycodes from soft keyboard (and IME-translated input from hardkeyboard)
          * However, as of Ice Cream Sandwich and later, almost all soft keyboard doesn't generate key presses
@@ -45,6 +45,19 @@ class SDLInputConnection extends BaseInputConnection
          */
 
         if (event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
+            if (SDLActivity.inputQueued()) {
+                // After the input still queued, see SDLActivity.queueInput(). What this returns isn't handed back to the input method: the
+                // framework makes this call for it from a message and drops the result.
+                SDLActivity.queueInput(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!SDLActivity.onNativeSoftReturnKey()) {
+                            SDLInputConnection.super.sendKeyEvent(event);
+                        }
+                    }
+                });
+                return true;
+            }
             if (SDLActivity.onNativeSoftReturnKey()) {
                 return true;
             }
@@ -76,10 +89,8 @@ class SDLInputConnection extends BaseInputConnection
         // Workaround to capture backspace key. Ref: http://stackoverflow.com/questions>/14560344/android-backspace-in-webview-baseinputconnection
         // and https://bugzilla.libsdl.org/show_bug.cgi?id=2265
         if (beforeLength > 0 && afterLength == 0) {
-            // backspace(s), at most MAX_SIMULATED_KEYS, see there
-            for (int i = 0; i < beforeLength && i < MAX_SIMULATED_KEYS; i++) {
-                nativeGenerateScancodeForUnichar('\b');
-            }
+            // backspace(s), in the input queue, see SDLActivity.queueInputSeries()
+            SDLActivity.queueInputSeries(new SDLActivity.TextChange(beforeLength, null, false, null));
             return true;
        }
 
@@ -90,21 +101,17 @@ class SDLInputConnection extends BaseInputConnection
         return true;
     }
 
-    /* Simulated key presses for one change of the text, which arrive as SDL key events alongside the text itself. Each is a JNI
-     * call that pushes two to four events, all on the main thread, and SDL's event queue takes no more than 65535 events: a paste,
-     * or a deletion, of hundreds of thousands of characters held the main thread for seconds, mostly failing to queue them. Longer
-     * changes simulate only this many backspaces, and no keys for added text, which still arrives whole as text. */
-    static final int MAX_SIMULATED_KEYS = 16384;
-
+    // The change is sent through SDL's input queue (SDLActivity.queueInputSeries()), which sends a long one a part at a time after the
+    // main thread's other messages; it is worked out here, against the text sent before it, as the next change is against this one.
     protected void updateText() {
         final Editable content = getEditable();
         if (content == null) {
             return;
         }
 
-        String text = content.toString();
+        final String text = content.toString();
         int compareLength = Math.min(text.length(), mCommittedText.length());
-        int matchLength, offset;
+        int matchLength;
 
         /* Backspace over characters that are no longer in the string */
         for (matchLength = 0; matchLength < compareLength; ) {
@@ -115,33 +122,28 @@ class SDLInputConnection extends BaseInputConnection
             matchLength += Character.charCount(codePoint);
         }
         /* FIXME: This doesn't handle graphemes, like '🌬️' */
-        int simulated = 0;
-        for (offset = matchLength; offset < mCommittedText.length() && simulated < MAX_SIMULATED_KEYS; simulated++) {
-            int codePoint = mCommittedText.codePointAt(offset);
-            nativeGenerateScancodeForUnichar('\b');
-            offset += Character.charCount(codePoint);
-        }
+        int backspaces = mCommittedText.codePointCount(matchLength, mCommittedText.length());
 
+        String pendingText = null;
+        boolean simulateKeys = false;
         if (matchLength < text.length()) {
-            String pendingText = text.subSequence(matchLength, text.length()).toString();
-            if (!SDLActivity.dispatchingKeyEvent() && pendingText.codePointCount(0, pendingText.length()) <= MAX_SIMULATED_KEYS) {
-                for (offset = 0; offset < pendingText.length(); ) {
-                    int codePoint = pendingText.codePointAt(offset);
-                    if (codePoint == '\n') {
-                        if (SDLActivity.onNativeSoftReturnKey()) {
-                            return;
-                        }
-                    }
-                    /* Higher code points don't generate simulated scancodes */
-                    if (codePoint > 0 && codePoint < 128) {
-                        nativeGenerateScancodeForUnichar((char)codePoint);
-                    }
-                    offset += Character.charCount(codePoint);
+            pendingText = text.subSequence(matchLength, text.length()).toString();
+            simulateKeys = !SDLActivity.dispatchingKeyEvent();
+        }
+        // A newline that ends text input ends the change too, and the text sent stays as it was, for the next change to compare with.
+        final String committed = mCommittedText;
+        if (!SDLActivity.TextChange.stopsAtNewline(pendingText, simulateKeys)) {
+            mCommittedText = text;
+        }
+        SDLActivity.queueInputSeries(new SDLActivity.TextChange(backspaces, pendingText, simulateKeys, new Runnable() {
+            @Override
+            public void run() {
+                // Only seen at the newline itself when text input was told to end there since the change was worked out.
+                if (mCommittedText == text) {
+                    mCommittedText = committed;
                 }
             }
-            SDLInputConnection.nativeCommitText(pendingText, 0);
-        }
-        mCommittedText = text;
+        }));
     }
 
     public static native void nativeCommitText(String text, int newCursorPosition);
