@@ -81,6 +81,39 @@ public class SDLControllerManager
     }
 
     /**
+     * This method is called by SDL using JNI: pollInputDevices() on a thread of its own. SDL called pollInputDevices() every three seconds
+     * with its joystick lock held, which Java's UI thread waits for to deliver every gamepad key, axis and hat event, and a poll asks the
+     * input manager about the devices over binder calls (their vibrators, lights and sensors too from Android 12 on), so a system slow to
+     * answer held the UI thread up. SDL waits only for the first poll (pollInputDevices()), which lists the devices attached when its
+     * joysticks start; the poll takes SDL's joystick lock only to add or remove a device. A poll asked for while another waits to start is
+     * the same poll.
+     */
+    static void pollInputDevicesLater() {
+        if (mPollPending.getAndSet(true)) {
+            return;
+        }
+        getPollHandler().post(new Runnable() {
+            @Override
+            public void run() {
+                mPollPending.set(false);
+                mJoystickHandler.pollInputDevices();
+            }
+        });
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean mPollPending = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static android.os.Handler mPollHandler;
+
+    private static synchronized android.os.Handler getPollHandler() {
+        if (mPollHandler == null) {
+            android.os.HandlerThread thread = new android.os.HandlerThread("SDLInputDevices");
+            thread.start();
+            mPollHandler = new android.os.Handler(thread.getLooper());
+        }
+        return mPollHandler;
+    }
+
+    /**
      * This method is called by SDL using JNI.
      */
     static void joystickSetLED(int device_id, int red, int green, int blue) {
@@ -218,11 +251,12 @@ class SDLJoystickHandler {
         }
     }
 
-    // Read without a lock: every joystick motion event looks its joystick up here on the main thread, and pollInputDevices(), on
-    // SDL's thread, held this object's lock while it asked the input manager about new devices over binder (their vibrators,
-    // lights and sensors from Android 12 on) and while SDL added them, which takes SDL's joystick lock. The list is only changed
-    // by pollInputDevices(), which stays synchronized.
+    // Read without a lock: every joystick motion event looks its joystick up here on the main thread, and pollInputDevices() holds
+    // this object's lock while it asks the input manager about new devices over binder (their vibrators, lights and sensors from
+    // Android 12 on). The list is only changed by pollInputDevices().
     private final java.util.concurrent.CopyOnWriteArrayList<SDLJoystick> mJoysticks;
+    // The devices a poll is adding, which another poll leaves to it; under this object's lock.
+    private final java.util.HashSet<Integer> mAdding = new java.util.HashSet<Integer>();
 
     SDLJoystickHandler() {
 
@@ -231,14 +265,22 @@ class SDLJoystickHandler {
 
     /**
      * Handles adding and removing of input devices.
+     *
+     * The devices are looked at with this object's lock held, and handed to SDL after it is let go of: SDL adds and removes them with
+     * its joystick lock, which it holds while it calls the first poll (pollInputDevices()), so a poll on another thread that held this
+     * lock while it waited for SDL's would leave both threads waiting. SDL gets the same calls in the same order as before.
      */
-    synchronized void pollInputDevices() {
+    void pollInputDevices() {
+        ArrayList<SDLJoystick> added = new ArrayList<SDLJoystick>();
+        ArrayList<int[]> addedInfo = new ArrayList<int[]>();
+        ArrayList<Integer> removedDevices = null;
+        synchronized (this) {
         int[] deviceIds = InputDevice.getDeviceIds();
 
         for (int device_id : deviceIds) {
             if (SDLControllerManager.isDeviceSDLJoystick(device_id)) {
                 SDLJoystick joystick = getJoystick(device_id);
-                if (joystick == null) {
+                if (joystick == null && !mAdding.contains(device_id)) {
                     InputDevice joystickDevice = InputDevice.getDevice(device_id);
                     joystick = new SDLJoystick();
                     joystick.device_id = device_id;
@@ -302,17 +344,15 @@ class SDLJoystickHandler {
                         }
                     }
 
-                    mJoysticks.add(joystick);
-                    SDLControllerManager.nativeAddJoystick(joystick.device_id, joystick.name, joystick.desc,
-                            getVendorId(joystickDevice), getProductId(joystickDevice),
-                            getButtonMask(joystickDevice), joystick.axes.size(), getAxisMask(joystick.axes), joystick.hats.size()/2, can_rumble, has_rgb_led,
-                            has_accelerometer, has_gyroscope);
+                    mAdding.add(device_id);
+                    added.add(joystick);
+                    addedInfo.add(new int[] { getVendorId(joystickDevice), getProductId(joystickDevice), getButtonMask(joystickDevice),
+                            getAxisMask(joystick.axes), can_rumble ? 1 : 0, has_rgb_led ? 1 : 0, has_accelerometer ? 1 : 0, has_gyroscope ? 1 : 0 });
                 }
             }
         }
 
         /* Check removed devices */
-        ArrayList<Integer> removedDevices = null;
         for (SDLJoystick joystick : mJoysticks) {
             int device_id = joystick.device_id;
             int i;
@@ -326,10 +366,25 @@ class SDLJoystickHandler {
                 removedDevices.add(device_id);
             }
         }
+        }
+
+        for (int i = 0; i < added.size(); i++) {
+            SDLJoystick joystick = added.get(i);
+            int[] info = addedInfo.get(i);
+            mJoysticks.add(joystick);
+            SDLControllerManager.nativeAddJoystick(joystick.device_id, joystick.name, joystick.desc,
+                    info[0], info[1],
+                    info[2], joystick.axes.size(), info[3], joystick.hats.size()/2, info[4] != 0, info[5] != 0,
+                    info[6] != 0, info[7] != 0);
+            synchronized (this) {
+                mAdding.remove(joystick.device_id);
+            }
+        }
 
         if (removedDevices != null) {
             for (int device_id : removedDevices) {
                 SDLControllerManager.nativeRemoveJoystick(device_id);
+                synchronized (this) {
                 for (int i = 0; i < mJoysticks.size(); i++) {
                     if (mJoysticks.get(i).device_id == device_id) {
                         if (Build.VERSION.SDK_INT >= 31 /* Android 12.0 (S) */) {
@@ -345,6 +400,7 @@ class SDLJoystickHandler {
                         mJoysticks.remove(i);
                         break;
                     }
+                }
                 }
             }
         }
