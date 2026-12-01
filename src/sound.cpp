@@ -4656,12 +4656,14 @@ public:
 		return spatializer;
 	}
 	// Runs f on the spatializer, made for it if none was: one made for a change the graph was too deep for, as a panner refused, is taken off again, rather than left empty in the chain, taking depth and processing for nothing.
-	template <class F> void with_spatializer(F f) {
+	// A change of components is undone should the graph be too deep for it, under the spatializer's chain lock (see spatializer_change()); a reverb3d change (components false) isn't run under that lock, as it takes the topology lock, which is taken before any chain lock: under it, it deadlocked with set_mixer() on another thread, which holds the topology lock and reads spatializers' reverb3ds under their chain locks. It keeps the old reverb3d itself on any refusal and changes no component, so there is nothing to undo.
+	template <class F> void with_spatializer(F f, bool components = true) {
 		const bool had = made_spatializer() != nullptr;
 		audio_spatializer* s = get_spatializer();
 		if (!s) return; // None to be made, its refusal set.
 		g_soundsystem_last_error = MA_SUCCESS;
-		spatializer_change(s, f); // Undone should the graph be too deep for it: a component added before another was refused taken out again, as for an hrtf switch on a spatializer without components.
+		if (components) spatializer_change(s, f); // A component added before another was refused taken out again, as for an hrtf switch on a spatializer without components.
+		else f(s);
 		if (g_soundsystem_last_error == MA_SUCCESS) return;
 		last_error_kept kept;
 		if (!had) let_go_of_spatializer(); // Any refusal, as a reverb3d's loop: kept, it stayed empty in the chain.
@@ -4819,8 +4821,8 @@ public:
 		g_soundsystem_last_error = MA_INVALID_ARGS;
 		return false;
 	}
-	void set_reverb3d(reverb3d* verb) override { if (reverb3d_takeable(verb, postpan) && (verb || made_spatializer())) with_spatializer([verb](audio_spatializer* s) { s->set_reverb3d(verb); }); }
-	void set_reverb3d_at(reverb3d* verb, audio_spatializer_reverb3d_placement placement) override { if (reverb3d_takeable(verb, placement) && (verb || made_spatializer())) with_spatializer([verb, placement](audio_spatializer* s) { s->set_reverb3d(verb, placement); }); }
+	void set_reverb3d(reverb3d* verb) override { if (reverb3d_takeable(verb, postpan) && (verb || made_spatializer())) with_spatializer([verb](audio_spatializer* s) { s->set_reverb3d(verb); }, false); }
+	void set_reverb3d_at(reverb3d* verb, audio_spatializer_reverb3d_placement placement) override { if (reverb3d_takeable(verb, placement) && (verb || made_spatializer())) with_spatializer([verb, placement](audio_spatializer* s) { s->set_reverb3d(verb, placement); }, false); }
 	reverb3d* get_reverb3d() const override { audio_spatializer* made = made_spatializer(); return made? made->get_reverb3d() : nullptr; }
 	reverb3d* get_reverb3d_sent_to() const override { // Read by the loop check of another thread, under the topology lock, which close() clears this under (see get_spatializer()).
 		audio_spatializer* sending = reinterpret_cast<std::atomic<audio_spatializer*>&>(spatializer).load(std::memory_order_acquire);
