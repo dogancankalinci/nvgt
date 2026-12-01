@@ -232,7 +232,25 @@ public class HIDDeviceManager {
             // We may not have registered, that's okay
         }
         if (mUsbThread != null) {
-            mUsbThread.quitSafely(); // After what is queued already.
+            // Ends once the broadcast it is handling, if any, is done; those queued behind it were forgotten by unregisterReceiver().
+            // Waited for, as close() then shuts the devices down and lets go of SDL's callbacks: a permission answer still opening
+            // a device on that thread could otherwise open it, with an input thread reporting to a manager set to null, after close()
+            // had shut it down. When the broadcasts were handled on the main thread, which also calls this, one was never in the middle
+            // of being handled here.
+            mUsbThread.quitSafely();
+            if (Thread.currentThread() != mUsbThread) {
+                boolean interrupted = false;
+                while (mUsbThread.isAlive()) {
+                    try {
+                        mUsbThread.join();
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             mUsbThread = null;
         }
     }
