@@ -757,9 +757,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             mFileDialogState = null;
 
             // A picker that is cancelled, or that fails, can still hand back an Intent with neither a file nor clip data in it: the clip
-            // data was then dereferenced as null on this thread, which ended the app while the script waited for the dialog. Any result
-            // other than RESULT_OK counts as a cancelled request, and clip items without a URI are left out.
-            if (data != null && resultCode == RESULT_OK) {
+            // data was then dereferenced as null on this thread, which ended the app while the script waited for the dialog; such an
+            // Intent now answers with no file, and clip items without a URI, which ended it the same way, are left out. Whatever files
+            // an Intent names are the answer, whatever the result code, as before.
+            if (data != null) {
                 Uri singleFileUri = data.getData();
 
                 if (singleFileUri == null) {
