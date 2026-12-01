@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.graphics.Typeface;
 import android.text.method.ScrollingMovementMethod;
+import android.text.PrecomputedText;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
@@ -344,7 +345,40 @@ public final class DialogUtils {
 			container.addView(lbl, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 			ScrollView scroller = new ScrollView(activity);
 			TextView tv = new TextView(activity);
-			tv.setText(text);
+			if (Build.VERSION.SDK_INT >= 28 && text.length() >= MEASURED_OFF_UI_THREAD_LENGTH) {
+				// TextView measures every character of its text on the UI thread as the dialog is first laid out, which takes seconds
+				// for a text of megabytes, long enough to be reported as not responding. Such a text is measured on a thread of its own
+				// (PrecomputedText, with the view's own text parameters) and the dialog shows when that is done, laid out from it: the same
+				// text, the same layout. Should the view's parameters change meanwhile, TextView refuses the measurement, and the text is
+				// set as it was before.
+				final PrecomputedText.Params params = tv.getTextMetricsParams();
+				Thread thread = new Thread(() -> {
+					CharSequence measured = text;
+					try {
+						measured = PrecomputedText.create(text, params);
+					} catch (RuntimeException e) {}
+					final CharSequence shown = measured;
+					activity.runOnUiThread(() -> showInfoBox(activity, caption, container, scroller, tv, shown, text, done));
+				}, "NVGT info box text");
+				thread.setDaemon(true);
+				thread.start();
+			} else {
+				showInfoBox(activity, caption, container, scroller, tv, text, text, done);
+			}
+			} catch (RuntimeException e) {
+				done.complete(null);
+			}
+		});
+		return done;
+	}
+	private static final int MEASURED_OFF_UI_THREAD_LENGTH = 65536;
+	private static void showInfoBox(Activity activity, String caption, LinearLayout container, ScrollView scroller, TextView tv, CharSequence shown, String text, CompletableFuture<Void> done) {
+		try {
+			try {
+				tv.setText(shown);
+			} catch (IllegalArgumentException e) {
+				tv.setText(text);
+			}
 			tv.setMovementMethod(new ScrollingMovementMethod());
 			scroller.addView(tv, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 			container.addView(scroller, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
@@ -357,11 +391,9 @@ public final class DialogUtils {
 				})
 				.setOnCancelListener(dlg -> done.complete(null))
 				.show();
-			} catch (RuntimeException e) {
-				done.complete(null);
-			}
-		});
-		return done;
+		} catch (RuntimeException e) {
+			done.complete(null);
+		}
 	}
 
 	public static String inputBoxSync(Activity activity, String caption, String prompt, String defaultText) {
