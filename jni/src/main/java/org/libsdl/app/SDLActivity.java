@@ -703,6 +703,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     protected void onDestroy() {
         Log.v(TAG, "onDestroy()");
 
+        answerDialogsAsActivityGoes();
+
         if (mHIDDeviceManager != null) {
             HIDDeviceManager.release(mHIDDeviceManager);
             mHIDDeviceManager = null;
@@ -736,6 +738,14 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         SDLActivity.nativeQuit();
 
         super.onDestroy();
+    }
+
+    /** Answers the dialogs that script threads wait for on this activity as it is destroyed. Android removes a dialog's window together with
+     *  its activity's (WindowManagerGlobal.closeAll() right after onDestroy(), Android 5 to 16) without dismissing the dialog, so its dismiss
+     *  listener never ran and the thread waited for good; when that was SDL's thread, it didn't quit either within the second onDestroy()
+     *  gives it. Each gets the answer a dialog gives when it goes without a choice, before SDL is told to quit. */
+    private void answerDialogsAsActivityGoes() {
+        answerMessageboxesAsActivityGoes();
     }
 
     @Override
@@ -2201,6 +2211,35 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         }
     }
 
+    // The message box dialogs this activity shows, by call, with the button each has had chosen (-1 for none yet): answered as the activity
+    // goes, see answerDialogsAsActivityGoes(). UI thread only.
+    private static final class MessageboxShown {
+        final AlertDialog dialog;
+        final int[] selection;
+
+        MessageboxShown(AlertDialog dialog, int[] selection) {
+            this.dialog = dialog;
+            this.selection = selection;
+        }
+    }
+    private final SparseArray<MessageboxShown> messageboxShown = new SparseArray<MessageboxShown>();
+
+    // Each message box still up gets the button chosen, -1 when none was: a button's click chooses it at once (the dismiss listener that
+    // answers comes in a later message). Its dialog goes now rather than with the activity's windows; its dismiss listener, still to come,
+    // answers the same.
+    private void answerMessageboxesAsActivityGoes() {
+        for (int i = 0; i < messageboxShown.size(); i++) {
+            MessageboxShown shown = messageboxShown.valueAt(i);
+            messageboxAnswered(messageboxShown.keyAt(i), shown.selection[0]);
+            try {
+                shown.dialog.dismiss();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Unable to dismiss the message box", e);
+            }
+        }
+        messageboxShown.clear();
+    }
+
     /**
      * This method is called by SDL using JNI.
      * Shows the messagebox from UI thread and block calling thread.
@@ -2226,6 +2265,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         if ((buttonFlags.length != buttonIds.length) && (buttonIds.length != buttonTexts.length)) {
             return -1; // implementation broken
+        }
+
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            // Asked on the UI thread, which then waited below for the answer of a dialog that only this same thread can show and answer:
+            // it never came, and the app stopped responding for good. The caller gets no button (-1) at once, as for a box that can't show.
+            Log.w(TAG, "A message box can't be shown and waited for on the UI thread");
+            return -1;
         }
 
         // collect arguments for Dialog
@@ -2277,6 +2323,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     protected void messageboxCreateAndShow(Bundle args) {
 
+        final int call = args.getInt("messageboxCall");
+        if (isDestroyed()) {
+            // Asked for once the activity was destroyed (a script thread still running): see showMessageBoxDialog().
+            messageboxAnswered(call, -1);
+            return;
+        }
+
         // TODO set values from "flags" to messagebox dialog
 
         // get colors
@@ -2304,7 +2357,6 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         // create dialog with title and a listener to wake up calling thread
 
-        final int call = args.getInt("messageboxCall");
         final int[] selection = { -1 }; // This dialog's button, see messageboxAnswered().
         final AlertDialog dialog = new AlertDialog.Builder(this).create();
         dialog.setTitle(args.getString("title"));
@@ -2312,6 +2364,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface unused) {
+                messageboxShown.remove(call);
                 messageboxAnswered(call, selection[0]);
             }
         });
@@ -2417,7 +2470,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         });
 
         if (!measureOffUiThread) {
-            showMessageBoxDialog(dialog, call);
+            showMessageBoxDialog(dialog, call, selection);
             return;
         }
         final android.text.PrecomputedText.Params params = message.getTextMetricsParams();
@@ -2440,13 +2493,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                             } catch (IllegalArgumentException e) {
                                 message.setText(messageText);
                             }
-                            dialog.show();
                         } catch (RuntimeException e) {
-                            // The activity's window went while the text was measured: the caller gets no button (-1) instead of waiting
-                            // for a dialog that can't show.
                             Log.w(TAG, "Unable to show the message box", e);
                             messageboxAnswered(call, -1);
+                            return;
                         }
+                        // The activity can have been destroyed while the text was measured, see showMessageBoxDialog().
+                        showMessageBoxDialog(dialog, call, selection);
                     }
                 });
             }
@@ -2457,20 +2510,27 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         } catch (OutOfMemoryError | RuntimeException e) {
             // No thread could be started: measured here, as before.
             message.setText(messageText);
-            showMessageBoxDialog(dialog, call);
+            showMessageBoxDialog(dialog, call, selection);
         }
     }
 
     /** Shows a message box's dialog, or answers its caller with no button (-1) when it can't show: once the activity's window has gone (the
-     *  activity was destroyed while a script thread still asked for a message box), Dialog.show() throws, which ended the app on this thread.
-     *  The dialog of a long text answers the same way, see messageboxCreateAndShow(). */
-    private void showMessageBoxDialog(AlertDialog dialog, int call) {
+     *  activity was destroyed while a script thread still asked for a message box), Dialog.show() threw, which ended the app on this thread,
+     *  or, while the system hadn't removed the destroyed activity yet, showed a dialog whose window went with the activity's without an
+     *  answer; so a destroyed activity shows none. A dialog shown is answered as the activity goes (answerDialogsAsActivityGoes()). */
+    private void showMessageBoxDialog(AlertDialog dialog, int call, int[] selection) {
+        if (isDestroyed()) {
+            messageboxAnswered(call, -1);
+            return;
+        }
         try {
             dialog.show();
         } catch (RuntimeException e) {
             Log.w(TAG, "Unable to show the message box", e);
             messageboxAnswered(call, -1);
+            return;
         }
+        messageboxShown.put(call, new MessageboxShown(dialog, selection));
     }
 
     private static final int MESSAGEBOX_MEASURED_OFF_UI_THREAD_LENGTH = 65536;
