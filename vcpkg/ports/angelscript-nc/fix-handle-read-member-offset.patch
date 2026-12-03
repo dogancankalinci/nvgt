@@ -1,0 +1,25 @@
+diff --git a/sdk/angelscript/source/as_bytecode.cpp b/sdk/angelscript/source/as_bytecode.cpp
+index a32b402..829b6c0 100644
+--- a/sdk/angelscript/source/as_bytecode.cpp
++++ b/sdk/angelscript/source/as_bytecode.cpp
+@@ -2041,8 +2041,19 @@ void asCByteCode::ProtectHandleReads()
+ 				break;
+ 			if( q->op == asBC_ObjInfo || q->op == asBC_VarDecl )
+ 				continue;
++			// ALTERED: nothing may act on the value read before the destination's first address is pushed above it, and no
++			// ChkNullS may come in between. RDSREFCPY reads the handle from the address the read used (the read itself is
++			// removed, or PshGPtr becomes PGA), so an ADDSi there (a handle member of the object a global variable or a member
++			// holds: PshGPtr g, ADDSi, RDSPtr) was added to that address instead of the object's and the handle was read from
++			// the wrong memory, and a CHKREF or ChkNullS on that slot checked the address instead of the handle. The read that
++			// comes last before the destination (the RDSPtr after such an ADDSi) is scanned on its own and fused when it qualifies.
++			if( (depth == 0 && q->stackInc == 0) || q->op == asBC_ChkNullS )
++			{
++				q = 0;
++				break;
++			}
+ 			if( q->op != asBC_PshVPtr && q->op != asBC_PSF && q->op != asBC_PGA && q->op != asBC_PshGPtr && q->op != asBC_ADDSi &&
+-				q->op != asBC_RDSPtr && q->op != asBC_CHKREF && q->op != asBC_ChkNullS )
++				q->op != asBC_RDSPtr && q->op != asBC_CHKREF )
+ 			{
+ 				q = 0;
+ 				break;

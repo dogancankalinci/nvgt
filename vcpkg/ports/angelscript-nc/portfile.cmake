@@ -203,6 +203,7 @@ vcpkg_from_github(
         fix-nested-requests-out-of-memory.patch
         fix-compound-bitwise-assignment-temporary.patch
         fix-handle-use-across-threads.patch
+        fix-handle-read-member-offset.patch
 )
 
 vcpkg_cmake_configure(
