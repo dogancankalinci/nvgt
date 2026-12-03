@@ -1,0 +1,25 @@
+// A compound assignment to a property of a temporary (the handle a function returned) keeps the temporary alive until the value has been
+// written. The destructor sets the property to 100 and keeps the object (resurrection), so the value afterwards is 100 when the write came
+// first and the computed value when it came after the destruction (a write to a destroyed object).
+final class compound_temp_obj {
+	int x = 5;
+	~compound_temp_obj() {
+		x = 100;
+		@compound_temp_kept = this;
+	}
+}
+compound_temp_obj@ compound_temp_kept;
+compound_temp_obj@ compound_temp_make() {
+	return compound_temp_obj();
+}
+
+void test_compound_assignment_temporary() {
+	@compound_temp_kept = null; compound_temp_make().x += 2; assert(compound_temp_kept.x == 100);
+	@compound_temp_kept = null; compound_temp_make().x |= 2; assert(compound_temp_kept.x == 100);
+	@compound_temp_kept = null; compound_temp_make().x &= 3; assert(compound_temp_kept.x == 100);
+	@compound_temp_kept = null; compound_temp_make().x ^= 6; assert(compound_temp_kept.x == 100);
+	@compound_temp_kept = null; compound_temp_make().x <<= 2; assert(compound_temp_kept.x == 100);
+	@compound_temp_kept = null; compound_temp_make().x >>= 1; assert(compound_temp_kept.x == 100);
+	@compound_temp_kept = null; compound_temp_make().x >>>= 1; assert(compound_temp_kept.x == 100);
+	@compound_temp_kept = null;
+}
