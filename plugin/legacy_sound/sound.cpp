@@ -13,7 +13,9 @@
 */
 
 //#define SOUND_DEBUG
+#include <chrono>
 #include <string>
+#include <thread>
 #include <algorithm>
 #include <unordered_set>
 #include <vector>
@@ -522,6 +524,24 @@ BOOL CALLBACK bass_seekproc_push(QWORD offset, void* user) {
 // deletes it. close() sets detached and lets go of the callbacks once the channel is out of its mixer, after which BASS reads
 // no more; a stream whose creation fails is deleted by load_script() (BASS calls the close callback first, which then runs
 // the script's).
+// The script callbacks below run on BASS's threads, its mixing thread and the reaper's, which NVGT doesn't count among its script threads, so its exit could release the context pool and shut the engine down under one. NVGT tells plugins it is shutting down once its script threads have ended and before it releases the engine (legacy_sound_shutdown()): from then on no callback starts, and those running are waited for.
+static std::atomic<bool> g_script_procs_stopped{false};
+static std::atomic<int> g_script_procs_running{0};
+struct script_proc_scope {
+	bool entered;
+	script_proc_scope() {
+		g_script_procs_running.fetch_add(1);
+		entered = !g_script_procs_stopped.load();
+		if (!entered) g_script_procs_running.fetch_sub(1);
+	}
+	~script_proc_scope() {
+		if (entered) g_script_procs_running.fetch_sub(1);
+	}
+};
+static void legacy_sound_shutdown() {
+	g_script_procs_stopped.store(true);
+	while (g_script_procs_running.load() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
 struct legacy_script_stream {
 	asIScriptFunction* close;
 	asIScriptFunction* len;
@@ -549,6 +569,8 @@ void CALLBACK bass_closeproc_script(void* user) {
 	}
 	if (!s->close)
 		return;
+	script_proc_scope scope;
+	if (!scope.entered) return;
 	asIScriptContext* ctx = g_ScriptEngine->RequestContext();
 	if (!ctx) return;
 	if (ctx->Prepare(s->close) < 0)
@@ -567,6 +589,8 @@ QWORD CALLBACK bass_lenproc_script(void* user) {
 	unsigned long long ret = 0;
 	if (!s->len || s->detached.load())
 		return 0;
+	script_proc_scope scope;
+	if (!scope.entered) return 0;
 	asIScriptContext* ctx = g_ScriptEngine->RequestContext();
 	if (!ctx) return 0;
 	if (ctx->Prepare(s->len) < 0)
@@ -589,6 +613,8 @@ DWORD CALLBACK bass_readproc_script(void* buffer, DWORD length, void* user) {
 	std::string data;
 	if (!s->read || s->detached.load())
 		return -1;
+	script_proc_scope scope;
+	if (!scope.entered) return -1;
 	asIScriptContext* ctx = g_ScriptEngine->RequestContext();
 	if (!ctx) return -1;
 	if (ctx->Prepare(s->read) < 0) goto finish;
@@ -614,6 +640,8 @@ BOOL CALLBACK bass_seekproc_script(QWORD offset, void* user) {
 	bool ret = false;
 	if (!s->seek || s->detached.load())
 		return false;
+	script_proc_scope scope;
+	if (!scope.entered) return false;
 	asIScriptContext* ctx = g_ScriptEngine->RequestContext();
 	if (!ctx) return false;
 	if (ctx->Prepare(s->seek) < 0)
@@ -2754,6 +2782,7 @@ plugin_main(nvgt_plugin_shared* shared) {
 	#endif
 	RegisterScriptLegacyPack(shared->script_engine);
 	RegisterScriptSound(shared->script_engine);
+	nvgt_register_shutdown_notification(legacy_sound_shutdown);
 	nvgt_bundle_shared_library("bass");
 	nvgt_bundle_shared_library("bass_fx");
 	nvgt_bundle_shared_library("bassmix");
