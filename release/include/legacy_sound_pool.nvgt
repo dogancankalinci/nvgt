@@ -845,6 +845,8 @@ class sound_pool {
 				continue;
 			if (current.looping == true)
 				continue;
+			if (current.paused == true) // Kept, as clean_unused() keeps it: its slot was handed to the next sound played, destroying the paused one, as after pause_all() for a pause menu.
+				continue;
 			if (@current.handle == null) {
 				slot = i;
 				break;
