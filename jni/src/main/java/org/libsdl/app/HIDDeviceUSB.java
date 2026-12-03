@@ -102,8 +102,19 @@ class HIDDeviceUSB implements HIDDevice {
         return getManufacturerName() + " " + getProductName() + "(0x" + String.format("%x", getVendorId()) + "/0x" + String.format("%x", getProductId()) + ")";
     }
 
+    // open(), close() and shutdown() hold this object's lock. They come on SDL's thread (HIDDeviceManager.openDevice() and closeDevice()),
+    // on the thread of the USB broadcasts (a permission answer opens, a detach shuts down) and on the main thread (HIDDeviceManager.close(),
+    // as the activity is destroyed), and ran at the same time: two closes read mInputThread and mConnection again after the other had set
+    // them to null (a NullPointerException, on the main thread too), and an open that ran on as the device was shut down started an input
+    // thread whose reports went to the manager set to null meanwhile (a NullPointerException on that thread, which ended the app). A close
+    // waits for an open in progress (the system's openDevice() call, the interface claim) and the other way round; neither waits for
+    // anything that takes this lock. A device shut down doesn't open again, as with its manager gone it couldn't.
     @Override
-    public boolean open() {
+    public synchronized boolean open() {
+        if (mManager == null) {
+            Log.w(TAG, "Unable to open USB device " + getDeviceName() + ": it was shut down");
+            return false;
+        }
         mConnection = mManager.getUSBManager().openDevice(mDevice);
         if (mConnection == null) {
             Log.w(TAG, "Unable to open USB device " + getDeviceName());
@@ -276,7 +287,7 @@ class HIDDeviceUSB implements HIDDevice {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
         mRunning = false;
         if (mInputThread != null) {
             while (mInputThread.isAlive()) {
@@ -301,7 +312,7 @@ class HIDDeviceUSB implements HIDDevice {
     }
 
     @Override
-    public void shutdown() {
+    public synchronized void shutdown() {
         close();
         mManager = null;
     }
