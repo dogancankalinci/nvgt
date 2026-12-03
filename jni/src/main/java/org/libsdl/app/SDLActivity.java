@@ -2183,11 +2183,23 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     /** Result of current messagebox. Also used for blocking the calling thread. */
     protected final int[] messageboxSelection = new int[1];
-    // The message boxes whose dialog couldn't show once its long text was measured (see messageboxCreateAndShow()), by the number each call
-    // has, for the calling thread to find should that be known before it waits: the notify alone was lost then, and the thread waited for
-    // good. Both under messageboxSelection's lock.
+    // The answer of each message box, by the number its call has, kept for its calling thread: the button chosen as the dialog went, or -1
+    // when it couldn't show (see messageboxCreateAndShow()), which can be known before that thread waits. All the calls shared one
+    // selection and one notify(), which woke whichever waiting thread it picked: with two message boxes up at once (SDL lets any thread
+    // show one) a thread could return the other dialog's button, or none, while its own dialog stayed up. A thread that stopped waiting
+    // (interrupted) leaves messageboxWaiting, and its answer isn't kept. All under messageboxSelection's lock.
     private int messageboxCalls = 0;
-    private final java.util.HashSet<Integer> messageboxFailedCalls = new java.util.HashSet<Integer>();
+    private final java.util.HashSet<Integer> messageboxWaiting = new java.util.HashSet<Integer>();
+    private final java.util.HashMap<Integer, Integer> messageboxAnswers = new java.util.HashMap<Integer, Integer>();
+
+    private void messageboxAnswered(int call, int selection) {
+        synchronized (messageboxSelection) {
+            if (messageboxWaiting.contains(call)) {
+                messageboxAnswers.put(call, selection);
+            }
+            messageboxSelection.notifyAll();
+        }
+    }
 
     /**
      * This method is called by SDL using JNI.
@@ -2229,6 +2241,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         final int call;
         synchronized (messageboxSelection) {
             call = ++messageboxCalls;
+            messageboxWaiting.add(call);
         }
         args.putInt("messageboxCall", call);
 
@@ -2245,20 +2258,21 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         synchronized (messageboxSelection) {
             try {
-                if (!messageboxFailedCalls.contains(call)) {
+                while (!messageboxAnswers.containsKey(call)) {
                     messageboxSelection.wait();
                 }
             } catch (InterruptedException ex) {
                 ex.printStackTrace();
-                messageboxFailedCalls.remove(call);
+                messageboxWaiting.remove(call);
+                messageboxAnswers.remove(call);
                 return -1;
             }
-            messageboxFailedCalls.remove(call);
+            messageboxWaiting.remove(call);
+
+            // return selected value
+
+            return messageboxAnswers.remove(call);
         }
-
-        // return selected value
-
-        return messageboxSelection[0];
     }
 
     protected void messageboxCreateAndShow(Bundle args) {
@@ -2290,15 +2304,15 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         // create dialog with title and a listener to wake up calling thread
 
+        final int call = args.getInt("messageboxCall");
+        final int[] selection = { -1 }; // This dialog's button, see messageboxAnswered().
         final AlertDialog dialog = new AlertDialog.Builder(this).create();
         dialog.setTitle(args.getString("title"));
         dialog.setCancelable(false);
         dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface unused) {
-                synchronized (messageboxSelection) {
-                    messageboxSelection.notify();
-                }
+                messageboxAnswered(call, selection[0]);
             }
         });
 
@@ -2338,6 +2352,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             button.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    selection[0] = id;
                     messageboxSelection[0] = id;
                     dialog.dismiss();
                 }
@@ -2406,7 +2421,6 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             return;
         }
         final android.text.PrecomputedText.Params params = message.getTextMetricsParams();
-        final int call = args.getInt("messageboxCall");
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -2431,10 +2445,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                             // The activity's window went while the text was measured: the caller gets no button (-1) instead of waiting
                             // for a dialog that can't show.
                             Log.w(TAG, "Unable to show the message box", e);
-                            synchronized (messageboxSelection) {
-                                messageboxFailedCalls.add(call);
-                                messageboxSelection.notify();
-                            }
+                            messageboxAnswered(call, -1);
                         }
                     }
                 });
