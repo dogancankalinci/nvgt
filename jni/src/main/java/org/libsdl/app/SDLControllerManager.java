@@ -517,7 +517,11 @@ class SDLJoystickHandler {
                     java.util.Set<Integer> axisStrsSet = new java.util.HashSet<Integer>();
                     joystick.lights = new ArrayList<Light>();
 
-                    List<InputDevice.MotionRange> ranges = joystickDevice.getMotionRanges();
+                    // A copy: getMotionRanges() is the device's own list (InputDevice on Android 5 to 16), which the input manager shares
+                    // with every user of the device, the main thread among them (getMotionRange() reads it there, as ViewRootImpl's touch
+                    // navigation handler does on Android 5), and sorting it in place here, on the thread polling, reordered it under such
+                    // a reader. The axes are sorted the same.
+                    List<InputDevice.MotionRange> ranges = new ArrayList<InputDevice.MotionRange>(joystickDevice.getMotionRanges());
                     Collections.sort(ranges, new RangeComparator());
                     for (InputDevice.MotionRange range : ranges) {
                         if (((range.getSource() & InputDevice.SOURCE_CLASS_JOYSTICK) != 0) && axisStrsSet.add(range.getAxis())) {
