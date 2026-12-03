@@ -1,0 +1,134 @@
+diff --git a/sdk/angelscript/source/as_compiler.cpp b/sdk/angelscript/source/as_compiler.cpp
+index 1ba8384..756fb9e 100644
+--- a/sdk/angelscript/source/as_compiler.cpp
++++ b/sdk/angelscript/source/as_compiler.cpp
+@@ -15075,6 +15075,23 @@ int asCCompiler::ProcessPropertyGetSetAccessor(asCExprContext *ctx, asCExprConte
+ 		return -1;
+ 	}
+ 
++	// ALTERED: the left expression is compiled after the right one (CompileAssignment) but its code, and the get accessor's call,
++	// run before the right expression's code here, while what the left expression keeps until after the set accessor's call
++	// (the object it returned, the temporaries of its deferred expressions) stays in its variables. Those were allocated without
++	// regard to the right expression, so one could be a variable the right expression uses and releases on its own: f().prop
++	// += (g() is null ? 1 : 2) put the null constant of the comparison in the variable that held f()'s object, which was then
++	// never released (a leak of the object, and of everything it holds). Such variables are given new ones in the right
++	// expression's code.
++	{
++		asCArray<int> live;
++		if( lctx->type.isTemporary )
++			live.PushLast(lctx->type.stackOffset);
++		for( asUINT n = 0; n < lctx->deferredParams.GetLength(); n++ )
++			if( lctx->deferredParams[n].argType.isTemporary )
++				live.PushLast(lctx->deferredParams[n].argType.stackOffset);
++		MoveVariablesOutOf(rctx, live, &lctx->bc);
++	}
++
+ 	asCExprContext before(engine);
+ 	bool takeExtraRef = func->objectType && (func->objectType->flags & (asOBJ_REF|asOBJ_SCOPED)) == asOBJ_REF;
+ 	// When compound assignment on value/scoped types has been allowed by the application (see above),
+@@ -16891,8 +16908,20 @@ int asCCompiler::CompileOperator(asCScriptNode *node, asCExprContext *lctx, asCE
+ 		}
+ 
+ 		// Process the property get accessors (if any)
+-		if( ProcessPropertyGetAccessor(lctx, node) < 0 )
+-			return -1;
++		// ALTERED: with the variables of the right operand reserved, as CompileOverloadedDualOperator does: the call of the left
++		// operand's get accessor is compiled after the right operand, but runs before it, and the temporaries it keeps until
++		// after the right operand's code (the hold on the object, a handle or object returned) could take a variable the right
++		// operand uses for something else and has released by then. The right operand's code then overwrote it without
++		// releasing what it held: gh.prop + (f() is null ? 1 : 2) leaked a reference to gh's object (its hold's variable was
++		// the one f()'s result went to), and the hold was lost.
++		{
++			int l = int(reservedVariables.GetLength());
++			rctx->bc.GetVarsUsed(reservedVariables);
++			int r = ProcessPropertyGetAccessor(lctx, node);
++			reservedVariables.SetLength(l);
++			if( r < 0 )
++				return -1;
++		}
+ 		if( ProcessPropertyGetAccessor(rctx, node) < 0 )
+ 			return -1;
+ 
+@@ -17083,6 +17112,39 @@ void asCCompiler::ConvertToVariableNotIn(asCExprContext *ctx, asCExprContext *ex
+ 	reservedVariables.SetLength(l);
+ }
+ 
++// ALTERED: gives each variable of live that the code of ctx also uses a new variable in ctx's code: one of the same type and
++// kind, not used in ctx's code nor in other's. For code compiled before other's (ctx's temporaries are released by then) that
++// runs after it, while other keeps live's variables, see ProcessPropertyGetSetAccessor.
++void asCCompiler::MoveVariablesOutOf(asCExprContext *ctx, const asCArray<int> &live, asCByteCode *other)
++{
++	for( asUINT n = 0; n < live.GetLength(); n++ )
++	{
++		int oldVar = live[n];
++		if( oldVar == 0 || !ctx->bc.IsVarUsed(oldVar) )
++			continue;
++		int slot = GetVariableSlot(oldVar);
++		if( slot < 0 )
++			continue;
++		asCDataType dt = variableAllocations[slot];
++		bool onHeap = variableIsOnHeap[slot];
++		int l = int(reservedVariables.GetLength());
++		ctx->bc.GetVarsUsed(reservedVariables);
++		if( other ) other->GetVarsUsed(reservedVariables);
++		for( asUINT m = 0; m < live.GetLength(); m++ )
++			reservedVariables.PushLast(live[m]);
++		int newVar = AllocateVariable(dt, true, onHeap, dt.IsReference(), !onHeap);
++		reservedVariables.SetLength(l);
++		ctx->bc.ExchangeVar(oldVar, newVar);
++		for( asUINT m = 0; m < ctx->deferredParams.GetLength(); m++ )
++			if( ctx->deferredParams[m].argType.stackOffset == oldVar )
++				ctx->deferredParams[m].argType.stackOffset = short(newVar);
++		if( ctx->type.stackOffset == oldVar && ctx->type.isVariable )
++			ctx->type.stackOffset = short(newVar);
++		// Only ctx's code uses it, and it has released it there
++		ReleaseTemporaryVariable(newVar, 0);
++	}
++}
++
+ void asCCompiler::ImplicitConvObjectToBestMathType(asCExprContext *ctx, asCScriptNode *node)
+ {
+ 	asCArray<int> funcs;
+@@ -18618,8 +18680,15 @@ void asCCompiler::CompileBooleanOperator(asCScriptNode *node, asCExprContext *lc
+ void asCCompiler::CompileOperatorOnHandles(asCScriptNode *node, asCExprContext *lctx, asCExprContext *rctx, asCExprContext *ctx, eTokenType opToken)
+ {
+ 	// Process the property accessor as get
+-	if( ProcessPropertyGetAccessor(lctx, node) < 0 )
+-		return;
++	// ALTERED: with the variables of the right operand reserved, see CompileOperator
++	{
++		int l = int(reservedVariables.GetLength());
++		rctx->bc.GetVarsUsed(reservedVariables);
++		int r = ProcessPropertyGetAccessor(lctx, node);
++		reservedVariables.SetLength(l);
++		if( r < 0 )
++			return;
++	}
+ 	if( ProcessPropertyGetAccessor(rctx, node) < 0 )
+ 		return;
+ 
+@@ -18629,9 +18698,9 @@ void asCCompiler::CompileOperatorOnHandles(asCScriptNode *node, asCExprContext *
+ 	// Make sure lctx doesn't end up with a variable used in rctx
+ 	if( lctx->type.isTemporary && rctx->bc.IsVarUsed(lctx->type.stackOffset) )
+ 	{
+-		asCArray<int> vars;
+-		rctx->bc.GetVarsUsed(vars);
+-		int offset = AllocateVariable(lctx->type.dataType, true);
++		// ALTERED: a variable not used in rctx, as CompileOperator takes. The list of rctx's variables was made but not used,
++		// so the variable given to rctx could be another one rctx uses, whose two uses were then merged into one.
++		int offset = AllocateVariableNotIn(lctx->type.dataType, true, false, rctx);
+ 		rctx->bc.ExchangeVar(lctx->type.stackOffset, offset);
+ 		ReleaseTemporaryVariable(offset, 0);
+ 	}
+diff --git a/sdk/angelscript/source/as_compiler.h b/sdk/angelscript/source/as_compiler.h
+index 4793fa9..f368b84 100644
+--- a/sdk/angelscript/source/as_compiler.h
++++ b/sdk/angelscript/source/as_compiler.h
+@@ -458,6 +458,7 @@ protected:
+ 
+ 	int AllocateVariable(const asCDataType &type, bool isTemporary, bool forceOnHeap = false, bool asReference = false, bool forceOnStack = false); // ALTERED: forceOnStack, see AllocateVariable
+ 	int AllocateVariableNotIn(const asCDataType &type, bool isTemporary, bool forceOnHeap, asCExprContext *ctx);
++	void MoveVariablesOutOf(asCExprContext *ctx, const asCArray<int> &live, asCByteCode *other); // ALTERED: see ProcessPropertyGetSetAccessor
+ 	int GetVariableOffset(int varIndex);
+ 	int GetVariableSlot(int varOffset);
+ 	void DeallocateVariable(int pos);
