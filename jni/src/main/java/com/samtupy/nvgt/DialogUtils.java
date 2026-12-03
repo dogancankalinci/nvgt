@@ -305,19 +305,61 @@ public final class DialogUtils {
 				.create();
 			dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
 			dialog.setCanceledOnTouchOutside(false);
-			dialog.show();
-			edit.setOnEditorActionListener((v, actionId, event) -> {
-				if (actionId == EditorInfo.IME_ACTION_DONE) {
-					dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
-					return true;
+			if (Build.VERSION.SDK_INT >= 28 && prompt.length() >= MEASURED_OFF_UI_THREAD_LENGTH) {
+				// The dialog's message view measures every character of the prompt on this thread as the dialog is first laid out, as
+				// infoBox's text view does: a long prompt is measured on a thread of its own instead, with the parameters of that view, made
+				// here with the prompt in it (create()), and the dialog shows once that is done, laid out from it. The default text can't
+				// be measured ahead so: an editable view copies whatever text it is given into an Editable (TextView.setText(), Android 9
+				// to 16), which it measures again.
+				dialog.create();
+				View found = dialog.findViewById(android.R.id.message);
+				if (found instanceof TextView) {
+					final TextView message = (TextView) found;
+					final PrecomputedText.Params params = message.getTextMetricsParams();
+					Thread thread = new Thread(() -> {
+						CharSequence measured = prompt;
+						try {
+							measured = PrecomputedText.create(prompt, params);
+						} catch (RuntimeException e) {}
+						final CharSequence shown = measured;
+						activity.runOnUiThread(() -> {
+							try {
+								try {
+									message.setText(shown);
+								} catch (IllegalArgumentException e) {
+									message.setText(prompt);
+								}
+								showInputBox(dialog, edit);
+							} catch (RuntimeException e) {
+								result.complete("\u00FF");
+							}
+						});
+					}, "NVGT input box prompt");
+					thread.setDaemon(true);
+					try {
+						thread.start();
+						return;
+					} catch (OutOfMemoryError | RuntimeException e) {
+						// No thread could be started (the process is at its thread limit): measured here, as before.
+					}
 				}
-				return false;
-			});
+			}
+			showInputBox(dialog, edit);
 			} catch (RuntimeException e) {
 				result.complete("\u00FF");
 			}
 		});
 		return result;
+	}
+	private static void showInputBox(AlertDialog dialog, EditText edit) {
+		dialog.show();
+		edit.setOnEditorActionListener((v, actionId, event) -> {
+			if (actionId == EditorInfo.IME_ACTION_DONE) {
+				dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
+				return true;
+			}
+			return false;
+		});
 	}
 
 
@@ -340,25 +382,36 @@ public final class DialogUtils {
 			int padding = (int)(16 * activity.getResources().getDisplayMetrics().density);
 			container.setPadding(padding, padding, padding, padding);
 			TextView lbl = new TextView(activity);
-			lbl.setText(prompt);
+			// A long prompt is measured with the text, see below.
+			final boolean measurePrompt = Build.VERSION.SDK_INT >= 28 && prompt.length() >= MEASURED_OFF_UI_THREAD_LENGTH;
+			if (!measurePrompt) lbl.setText(prompt);
 			lbl.setTypeface(Typeface.DEFAULT_BOLD);
 			container.addView(lbl, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 			ScrollView scroller = new ScrollView(activity);
 			TextView tv = new TextView(activity);
-			if (Build.VERSION.SDK_INT >= 28 && text.length() >= MEASURED_OFF_UI_THREAD_LENGTH) {
+			final boolean measureText = Build.VERSION.SDK_INT >= 28 && text.length() >= MEASURED_OFF_UI_THREAD_LENGTH;
+			if (measurePrompt || measureText) {
 				// TextView measures every character of its text on the UI thread as the dialog is first laid out, which takes seconds
-				// for a text of megabytes, long enough to be reported as not responding. Such a text is measured on a thread of its own
-				// (PrecomputedText, with the view's own text parameters) and the dialog shows when that is done, laid out from it: the same
-				// text, the same layout. Should the view's parameters change meanwhile, TextView refuses the measurement, and the text is
-				// set as it was before.
-				final PrecomputedText.Params params = tv.getTextMetricsParams();
+				// for a text of megabytes, long enough to be reported as not responding. Such a text, and such a prompt, are measured on a
+				// thread of their own (PrecomputedText, with each view's own text parameters, the prompt's bold typeface among them) and the
+				// dialog shows when that is done, laid out from them: the same texts, the same layout. Should a view's parameters change
+				// meanwhile, TextView refuses the measurement, and the text is set as it was before.
+				final PrecomputedText.Params promptParams = measurePrompt ? lbl.getTextMetricsParams() : null;
+				final PrecomputedText.Params params = measureText ? tv.getTextMetricsParams() : null;
 				Thread thread = new Thread(() -> {
-					CharSequence measured = text;
-					try {
-						measured = PrecomputedText.create(text, params);
-					} catch (RuntimeException e) {}
-					final CharSequence shown = measured;
-					activity.runOnUiThread(() -> showInfoBox(activity, caption, container, scroller, tv, shown, text, done));
+					CharSequence measuredPrompt = prompt, measured = text;
+					if (measurePrompt) {
+						try {
+							measuredPrompt = PrecomputedText.create(prompt, promptParams);
+						} catch (RuntimeException e) {}
+					}
+					if (measureText) {
+						try {
+							measured = PrecomputedText.create(text, params);
+						} catch (RuntimeException e) {}
+					}
+					final CharSequence shownPrompt = measurePrompt ? measuredPrompt : null, shown = measured;
+					activity.runOnUiThread(() -> showInfoBox(activity, caption, container, lbl, shownPrompt, prompt, scroller, tv, shown, text, done));
 				}, "NVGT info box text");
 				thread.setDaemon(true);
 				try {
@@ -366,10 +419,10 @@ public final class DialogUtils {
 				} catch (OutOfMemoryError | RuntimeException e) {
 					// No thread could be started (the process is at its thread limit): measured here, as before, rather than the error
 					// ending the app on this thread.
-					showInfoBox(activity, caption, container, scroller, tv, text, text, done);
+					showInfoBox(activity, caption, container, lbl, measurePrompt ? prompt : null, prompt, scroller, tv, text, text, done);
 				}
 			} else {
-				showInfoBox(activity, caption, container, scroller, tv, text, text, done);
+				showInfoBox(activity, caption, container, lbl, null, prompt, scroller, tv, text, text, done);
 			}
 			} catch (RuntimeException e) {
 				done.complete(null);
@@ -378,8 +431,16 @@ public final class DialogUtils {
 		return done;
 	}
 	private static final int MEASURED_OFF_UI_THREAD_LENGTH = 65536;
-	private static void showInfoBox(Activity activity, String caption, LinearLayout container, ScrollView scroller, TextView tv, CharSequence shown, String text, CompletableFuture<Void> done) {
+	// shownPrompt is the prompt for lbl when it was left to be set here (a long one), otherwise null.
+	private static void showInfoBox(Activity activity, String caption, LinearLayout container, TextView lbl, CharSequence shownPrompt, String prompt, ScrollView scroller, TextView tv, CharSequence shown, String text, CompletableFuture<Void> done) {
 		try {
+			if (shownPrompt != null) {
+				try {
+					lbl.setText(shownPrompt);
+				} catch (IllegalArgumentException e) {
+					lbl.setText(prompt);
+				}
+			}
 			try {
 				tv.setText(shown);
 			} catch (IllegalArgumentException e) {
