@@ -352,7 +352,15 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         /* Control activity re-creation */
         if (mSDLMainFinished || mActivityCreated) {
-              boolean allow_recreate = SDLActivity.nativeAllowRecreateActivity();
+              boolean allow_recreate;
+              try {
+                  allow_recreate = SDLActivity.nativeAllowRecreateActivity();
+              } catch (UnsatisfiedLinkError e) {
+                  // SDL's library didn't load for the activity before this one (mBrokenLibraries), so its native methods aren't there: the
+                  // call ended the app here as it was started again, rather than showing the error below once more. With no library there is
+                  // no native state to keep or to throw away, so this activity goes on, loading the libraries again.
+                  allow_recreate = true;
+              }
               if (mSDLMainFinished) {
                   Log.v(TAG, "SDL main() finished");
               }
@@ -625,7 +633,9 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         // If we are gaining focus, we can always try to restore our USB devices. If we are losing focus,
         // only try to relinquish them if we don't have background events allowed (for multi-window Android setups).
-        if (hasFocus || !SDLActivity.nativeGetHintBoolean("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", false)) {
+        // Not asked when SDL's library didn't load (there are no USB devices then): its native methods aren't there, and the call ended the
+        // app as the error dialog onCreate() shows took the focus.
+        if (hasFocus || (!SDLActivity.mBrokenLibraries && !SDLActivity.nativeGetHintBoolean("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", false))) {
             if (mHIDDeviceManager != null) {
                 mHIDDeviceManager.setFrozen(!hasFocus);
             }            
