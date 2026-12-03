@@ -1330,6 +1330,8 @@ legacy_mixer* sound_environment::new_mixer() {
 legacy_sound* sound_environment::new_sound() {
 	legacy_sound* s = new legacy_sound();
 	attach(s);
+	s->home_env = this;
+	add_ref();
 	return s;
 }
 void sound_environment::update() {
@@ -1424,6 +1426,8 @@ legacy_sound::~legacy_sound() {
 	hrtf_effect = NULL;
 	// From the environment too, once nothing plays it: close() detaches a loaded sound, but one from new_sound() never loaded, or whose load failed, stayed attached, its source in the simulator and the environment's reference never given back, which kept the environment and its thread running for good.
 	if (env) env->detach(this);
+	if (home_env) home_env->release();
+	home_env = NULL;
 }
 void sound_base::AddRef() {
 	asAtomicInc(RefCount);
@@ -1708,6 +1712,8 @@ BOOL legacy_sound::postload(const string& filename) {
 		effect_settings.hrtf = phonon_hrtf;
 		iplBinauralEffectCreate(phonon_context, &phonon_audio_settings, &effect_settings, &hrtf_effect);
 	}
+	// Back in the environment it was made in, which close() detached it from: its next load, or a load after a close, played without it, with no error and no way to attach it again.
+	if (home_env && !env) home_env->attach(this);
 	if (!parent_mixer)
 		parent_mixer = g_default_mixer? g_default_mixer : output;
 	if (!output_mixer) {

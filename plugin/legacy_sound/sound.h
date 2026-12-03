@@ -156,6 +156,7 @@ public:
 	BASS_CHANNELINFO channel_info;
 	sound_preload* preload_ref;
 	struct legacy_script_stream* script_stream; // The callbacks of a stream made by sound.load() from script callbacks, owned by that stream (see sound.cpp).
+	sound_environment* home_env = NULL; // The environment new_sound() made this sound in, referenced: close() detaches the sound, and each later load attaches it again (see postload()).
 	BOOL script_loading;
 	thread_mutex_t close_mutex;
 	std::atomic<bool> closing; // Set before the BASS channel is torn down so file callbacks stop touching it without taking a lock on the audio thread.
