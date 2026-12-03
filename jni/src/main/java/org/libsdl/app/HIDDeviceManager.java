@@ -58,7 +58,12 @@ public class HIDDeviceManager {
     private boolean mIsChromebook = false;
     private UsbManager mUsbManager;
     private Handler mHandler;
-    private android.os.HandlerThread mUsbThread; // Handles the USB broadcasts, see initializeUSB().
+    private android.os.HandlerThread mUsbThread; // Handles the USB broadcasts, see initializeUSB(). Under mUsbLock.
+    // Orders initializeUSB(), on SDL's thread, against shutdownUSB(), on the main thread in close(): an onDestroy() that came while SDL's
+    // joysticks were starting found nothing registered yet, and initializeUSB() then registered the receiver, on the destroyed activity,
+    // and started the broadcast thread, which stayed for good. shutdownUSB() sets mUsbShutDown under it.
+    private final Object mUsbLock = new Object();
+    private boolean mUsbShutDown = false;
     private BluetoothManager mBluetoothManager;
     private List<BluetoothDevice> mLastBluetoothDevices;
 
@@ -205,22 +210,28 @@ public class HIDDeviceManager {
         filter.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         filter.addAction(HIDDeviceManager.ACTION_USB_PERMISSION);
-        if (mUsbThread == null) {
-            android.os.HandlerThread thread = new android.os.HandlerThread("SDLHidUsb");
-            try {
-                thread.start();
-                mUsbThread = thread;
-            } catch (OutOfMemoryError | RuntimeException e) {
-                // No thread could be started (the process is at its thread limit), which ended initialize() with the error before
-                // any USB device was listed: the broadcasts are handled on the main thread then, as before (a null Handler).
-                Log.w(TAG, "Unable to start the USB broadcast thread", e);
+        synchronized (mUsbLock) {
+            if (mUsbShutDown) {
+                // close() came first (see mUsbLock): nothing to listen for.
+                return;
             }
-        }
-        Handler usbHandler = mUsbThread != null ? new Handler(mUsbThread.getLooper()) : null;
-        if (Build.VERSION.SDK_INT >= 33) { /* Android 13.0 (TIRAMISU) */
-            mContext.registerReceiver(mUsbBroadcast, filter, null, usbHandler, Context.RECEIVER_EXPORTED);
-        } else {
-            mContext.registerReceiver(mUsbBroadcast, filter, null, usbHandler);
+            if (mUsbThread == null) {
+                android.os.HandlerThread thread = new android.os.HandlerThread("SDLHidUsb");
+                try {
+                    thread.start();
+                    mUsbThread = thread;
+                } catch (OutOfMemoryError | RuntimeException e) {
+                    // No thread could be started (the process is at its thread limit), which ended initialize() with the error before
+                    // any USB device was listed: the broadcasts are handled on the main thread then, as before (a null Handler).
+                    Log.w(TAG, "Unable to start the USB broadcast thread", e);
+                }
+            }
+            Handler usbHandler = mUsbThread != null ? new Handler(mUsbThread.getLooper()) : null;
+            if (Build.VERSION.SDK_INT >= 33) { /* Android 13.0 (TIRAMISU) */
+                mContext.registerReceiver(mUsbBroadcast, filter, null, usbHandler, Context.RECEIVER_EXPORTED);
+            } else {
+                mContext.registerReceiver(mUsbBroadcast, filter, null, usbHandler);
+            }
         }
 
         for (UsbDevice usbDevice : mUsbManager.getDeviceList().values()) {
@@ -233,23 +244,29 @@ public class HIDDeviceManager {
     }
 
     private void shutdownUSB() {
-        try {
-            mContext.unregisterReceiver(mUsbBroadcast);
-        } catch (Exception e) {
-            // We may not have registered, that's okay
+        android.os.HandlerThread usbThread;
+        synchronized (mUsbLock) {
+            mUsbShutDown = true;
+            try {
+                mContext.unregisterReceiver(mUsbBroadcast);
+            } catch (Exception e) {
+                // We may not have registered, that's okay
+            }
+            usbThread = mUsbThread;
+            mUsbThread = null;
         }
-        if (mUsbThread != null) {
+        if (usbThread != null) {
             // Ends once the broadcast it is handling, if any, is done; those queued behind it were forgotten by unregisterReceiver().
             // Waited for, as close() then shuts the devices down and lets go of SDL's callbacks: a permission answer still opening
             // a device on that thread could otherwise open it, with an input thread reporting to a manager set to null, after close()
             // had shut it down. When the broadcasts were handled on the main thread, which also calls this, one was never in the middle
             // of being handled here.
-            mUsbThread.quitSafely();
-            if (Thread.currentThread() != mUsbThread) {
+            usbThread.quitSafely();
+            if (Thread.currentThread() != usbThread) {
                 boolean interrupted = false;
-                while (mUsbThread.isAlive()) {
+                while (usbThread.isAlive()) {
                     try {
-                        mUsbThread.join();
+                        usbThread.join();
                     } catch (InterruptedException e) {
                         interrupted = true;
                     }
@@ -258,7 +275,6 @@ public class HIDDeviceManager {
                     Thread.currentThread().interrupt();
                 }
             }
-            mUsbThread = null;
         }
     }
 
