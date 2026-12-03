@@ -14,6 +14,7 @@
 
 #define NOMINMAX
 #include <miniaudio.h>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include "jolt.h"
@@ -260,9 +261,11 @@ public:
 	virtual ~sound_shape() = default;
 	void duplicate() const { asAtomicInc(refcount); }
 	void release() const { if (asAtomicDec(refcount) < 1) delete this; }
-	void set_position(const vector3& new_position) { position = new_position; }
-	vector3 get_position() const { return position; }
-	bool is_in_shape(const vector3& listener_position, vector3& sound_position) { position = sound_position; return contains(listener_position, sound_position); }
+	// One shape can be given to several mixers, whose set_shape() calls on different threads set its position at once: under a lock of all shapes', a static, which leaves the class's layout, which plugins build against, as it was.
+	static std::mutex& position_mutex() { static std::mutex m; return m; }
+	void set_position(const vector3& new_position) { std::lock_guard<std::mutex> lock(position_mutex()); position = new_position; }
+	vector3 get_position() const { std::lock_guard<std::mutex> lock(position_mutex()); return position; }
+	bool is_in_shape(const vector3& listener_position, vector3& sound_position) { set_position(sound_position); return contains(listener_position, sound_position); }
 	virtual bool contains(const vector3&  listener_position, vector3& sound_position) { return sound_position == listener_position; }
 };
 typedef sound_shape* sound_shape_setup_callback(mixer* connected_sound, CScriptHandle* shape_reference);
