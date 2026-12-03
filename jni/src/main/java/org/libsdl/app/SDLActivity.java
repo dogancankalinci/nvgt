@@ -2668,6 +2668,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         final boolean result = (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            // Called by requestPermissions() itself, on the thread SDL asked on (requestPermission(), a script's thread), when another request
+            // is still open: Activity cancels this one at once (Android 7 to 16). The input queue belongs to the main thread, which can be
+            // changing it meanwhile, so the answer goes to SDL here, as it always did; it answers this thread's own request.
+            nativePermissionResult(requestCode, result);
+            return;
+        }
         // Through SDL's input queue, after the input that came before it, see queueInput().
         queueInput(new Runnable() {
             @Override
