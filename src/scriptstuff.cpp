@@ -542,12 +542,28 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 	// Every statement run on this thread from here until the results are gathered is the call's, whatever context runs it: the copy constructor or opAssign copying an argument or the result (run on a context of their own, as the call's is already prepared), a default value, a callback run on a context of its own, a script random generator. Only the call's own context and its defaults counted, so a copy that never ended hung the script whatever the limit.
 	script_function_call_scope scope(call_data);
 	// The values passed to reference parameters, which the arguments point to, so they last until the call returns (8 bytes hold any primitive or a handle).
-	std::vector<asQWORD> ref_values(func->GetParamCount());
+	std::vector<asQWORD> ref_values;
 	// What reference parameters are given, released once the call is over: objects made here (a copy of an argument of a value type, a default value, room for an &out result) or held here (an argument of a reference type), and the handles held in ref_values.
 	std::vector<std::pair<void*, asITypeInfo*>> made_objects;
 	std::vector<std::pair<void**, asITypeInfo*>> made_handles;
 	// Where each &out or &inout argument's value is once the function has returned (parameter index, address, type id), given back in the result under the argument's number.
 	std::vector<std::tuple<asUINT, void*, int>> out_args;
+	// Room for every entry the lists can get, made before anything is taken or made: a parameter adds at most one entry to made_objects or
+	// made_handles, and one to out_args. Each entry was added after its reference was taken or its object made (AddRefScriptObject,
+	// CreateScriptObjectCopy, CreateScriptObject), and a list that couldn't grow (std::bad_alloc, no memory left) left that reference or
+	// object out of what the clean up lets go of: it was never let go of. And with no memory for these lists, as for ref_values before,
+	// the references to args and errors this function was given (see failure) were never let go of; nothing else is taken yet, and they
+	// are let go of as they are (args isn't emptied, as it wasn't).
+	try {
+		ref_values.assign(func->GetParamCount(), 0);
+		made_objects.reserve(func->GetParamCount());
+		made_handles.reserve(func->GetParamCount());
+		out_args.reserve(func->GetParamCount());
+	} catch (...) {
+		if (args) args->Release();
+		if (errors) errors->Release();
+		throw;
+	}
 	asIScriptContext* defCtx = nullptr; // Evaluates default arguments, as async does.
 	asIScriptContext* ACtx = asGetActiveContext();
 	bool new_context = ACtx == NULL || ACtx->PushState() < 0;
