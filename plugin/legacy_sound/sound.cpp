@@ -2603,10 +2603,19 @@ BOOL set_master_volume_r(float volume) {
 	volume /= 100.0;
 	return set_master_volume(volume + 1.0);
 }
+// sound_input_devices lists the enabled devices that aren't loopback, which sound_input_device_count counts, and sound_input_device takes and gives an index into that list: BASS's own index counts the others too, so once one of them came before an enabled device, the device picked from the list wasn't the one set. Unchanged where none is left out.
+static bool listed_input_device(const BASS_DEVICEINFO& inf) { return !(inf.flags & BASS_DEVICE_LOOPBACK) && (inf.flags & BASS_DEVICE_ENABLED); }
 unsigned int get_input_device() {
 	if (!sound_initialized)
 		init_sound();
-	return BASS_RecordGetDevice();
+	DWORD raw = BASS_RecordGetDevice();
+	if (raw == (DWORD)-1) return raw;
+	BASS_DEVICEINFO inf;
+	unsigned int listed = 0;
+	for (DWORD i = 0; i < raw && BASS_RecordGetDeviceInfo(i, &inf); i++) {
+		if (listed_input_device(inf)) listed++;
+	}
+	return listed;
 }
 unsigned int get_input_device_count() {
 	if (!sound_initialized)
@@ -2643,7 +2652,7 @@ CScriptArray* list_input_devices() {
 	if (!array) return NULL;
 	BASS_DEVICEINFO inf;
 	for (DWORD i = 0; BASS_RecordGetDeviceInfo(i, &inf); i++) {
-		if (inf.flags & BASS_DEVICE_LOOPBACK || !(inf.flags & BASS_DEVICE_ENABLED)) continue;
+		if (!listed_input_device(inf)) continue;
 		string name = inf.name? inf.name : "";
 		array->InsertLast(&name);
 	}
@@ -2652,6 +2661,20 @@ CScriptArray* list_input_devices() {
 BOOL set_input_device(unsigned int device) {
 	if (!sound_initialized)
 		init_sound();
+	if (device != (unsigned int)-1) { // -1, BASS's default device, as it is.
+		BASS_DEVICEINFO inf;
+		unsigned int listed = 0;
+		DWORD raw = (DWORD)-1;
+		for (DWORD i = 0; BASS_RecordGetDeviceInfo(i, &inf); i++) {
+			if (!listed_input_device(inf)) continue;
+			if (listed++ == device) {
+				raw = i;
+				break;
+			}
+		}
+		if (raw == (DWORD)-1) return FALSE;
+		device = raw;
+	}
 	if (!BASS_RecordInit(device))
 		return FALSE;
 	return BASS_RecordSetDevice(device);
