@@ -1161,11 +1161,16 @@ class SDLJoySensorListener implements SensorEventListener {
 
     @Override
     public void onSensorChanged(SensorEvent event) {
-        // Through SDL's input queue, after the input that came before it, see SDLActivity.queueInput().
         final int sensor_type = event.sensor.getType();
         final long timestamp = event.timestamp;
         final float x = event.values[0], y = event.values[1], z = event.values[2];
-        if (SDLActivity.inputQueued()) {
+        // The input queue belongs to the main thread, and an input device's sensor manager calls this on a thread of its own ("SensorThread",
+        // InputDeviceSensorManager on Android 13 to 16, for a listener registered without a Handler, as SDLSensorManager registers it): there the
+        // call goes to SDL at once, as it always went, and its order against the main thread's input was never fixed. On the main thread it goes
+        // through SDL's input queue, after the input that came before it, see SDLActivity.queueInput().
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            SDLControllerManager.onNativeJoySensor(device_id, sensor_type, timestamp, x, y, z);
+        } else if (SDLActivity.inputQueued()) {
             SDLActivity.queueInput(new Runnable() {
                 @Override
                 public void run() {
