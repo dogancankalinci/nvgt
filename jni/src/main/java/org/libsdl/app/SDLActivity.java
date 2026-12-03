@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.Dialog;
 import android.app.UiModeManager;
-import android.content.ActivityNotFoundException;
 import android.content.ClipboardManager;
 import android.content.ClipData;
 import android.content.Context;
@@ -747,6 +746,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     private void answerDialogsAsActivityGoes() {
         answerMessageboxesAsActivityGoes();
         com.samtupy.nvgt.DialogUtils.activityDestroyed(this); // NVGT's input and info boxes
+        answerFileDialogAsActivityGoes();
     }
 
     @Override
@@ -2898,16 +2898,34 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         /* Save current dialog state, before the picker is started: its answer comes on the main thread, which ignored an answer that
            came before this thread had saved the state, and SDL then never called the dialog's callback. */
+        final SDLActivity activity = mSingleton;
         SDLFileDialogState state = new SDLFileDialogState();
         state.requestCode = requestCode;
         state.multipleChoice = allowMultiple;
-        mFileDialogState = state;
+        state.activity = activity;
+        synchronized (mFileDialogLock) {
+            if (activity.mFileDialogsRefused) {
+                // The activity was destroyed (see answerFileDialogAsActivityGoes()): no result would come to it, and the caller waited for
+                // good. It fails, as a picker that can't start does.
+                Log.e(TAG, "Unable to open file dialog: the activity is destroyed.");
+                return false;
+            }
+            mFileDialogState = state;
+        }
 
         try {
-            mSingleton.startActivityForResult(intent, requestCode);
-        } catch (ActivityNotFoundException e) {
+            activity.startActivityForResult(intent, requestCode);
+        } catch (RuntimeException e) {
+            // Not only ActivityNotFoundException: any other exception went on into SDL's C code on this thread, still pending, with the
+            // state left saved. It fails the same way.
             Log.e(TAG, "Unable to open file dialog.", e);
-            mFileDialogState = null;
+            synchronized (mFileDialogLock) {
+                if (mFileDialogState != state) {
+                    // Answered meanwhile, as the activity went: SDL has had its callback called, which a failure here would call again.
+                    return true;
+                }
+                mFileDialogState = null;
+            }
             return false;
         }
 
@@ -2918,6 +2936,43 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     static class SDLFileDialogState {
         int requestCode;
         boolean multipleChoice;
+        SDLActivity activity; // The one that started the picker, to which its result comes.
+    }
+
+    // Guards the saving of mFileDialogState by showFileDialog(), on SDL's thread, against answerFileDialogAsActivityGoes(), with
+    // mFileDialogsRefused.
+    private static final Object mFileDialogLock = new Object();
+    private boolean mFileDialogsRefused = false; // Under mFileDialogLock.
+
+    /** The file dialog this activity started, whose result no longer comes once the activity is destroyed (the system delivers a result to the
+     *  activity that asked for it), answers as cancelled (no file), as the picker would; the script waited for good. A file dialog asked for
+     *  after this fails (see showFileDialog()). The answer goes to SDL through its input queue, which onDestroy() then makes, before SDL is
+     *  told to quit. */
+    private void answerFileDialogAsActivityGoes() {
+        SDLFileDialogState state;
+        synchronized (mFileDialogLock) {
+            mFileDialogsRefused = true;
+            state = mFileDialogState;
+            if (state == null || state.activity != this) {
+                return;
+            }
+            mFileDialogState = null;
+        }
+        final int requestCode = state.requestCode;
+        Runnable answer = new Runnable() {
+            @Override
+            public void run() {
+                SDLActivity.onNativeFileDialog(requestCode, new String[0], -1);
+            }
+        };
+        if (mBrokenLibraries) {
+            return; // No SDL: no dialog could have been asked for.
+        }
+        if (mSDLThread != null) {
+            queueInput(answer); // See queueInput(); made by onDestroy()'s flushInput() if not now.
+        } else {
+            answer.run();
+        }
     }
 
     /**
