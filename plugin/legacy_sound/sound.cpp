@@ -851,10 +851,18 @@ static sound_preload* sound_preload_insert(const std::string& filename, unsigned
 	sound_preload_total += size;
 	return pre;
 }
+// Frees an entry already out of the cache (see sound_preload_invalidate()). Caller must hold preload_mutex.
+static void sound_preload_free_orphan(sound_preload* p) {
+	free(p->data);
+	p->fn.~string();
+	free(p);
+}
 void sound_preload_release(sound_preload* p) {
 	std::lock_guard<std::recursive_mutex> scopelock(preload_mutex);
 	if (p->ref > 0)
 		p->ref -= 1;
+	if (p->orphaned && p->ref == 0)
+		sound_preload_free_orphan(p);
 	// Entries are kept after release so the next play of the same sound is free; the LRU
 	// budget in sound_preload_make_room is what eventually retires them.
 }
@@ -864,9 +872,21 @@ static void sound_preload_invalidate(sound_preload* p) {
 	std::lock_guard<std::recursive_mutex> scopelock(preload_mutex);
 	if (p->ref > 0)
 		p->ref -= 1;
-	if (p->ref > 0) return; // still playing somewhere: leave that copy be, it will retire on its own
+	if (p->orphaned) {
+		if (p->ref == 0) sound_preload_free_orphan(p);
+		return;
+	}
 	auto it = sound_preloads.find(p->fn);
-	if (it != sound_preloads.end() && it->second == p) sound_preload_destroy_locked(it);
+	if (it == sound_preloads.end() || it->second != p) return;
+	if (p->ref == 0) {
+		sound_preload_destroy_locked(it);
+		return;
+	}
+	// Still playing somewhere: that copy is kept for it, but out of the cache, so the file's new bytes get an entry of their own. Left in, the load reading the new file found it under the same key and played the old bytes again, as did every load until the last sound using them let go, which a close only does later, through the reaper.
+	if (p->size <= sound_preload_total) sound_preload_total -= p->size;
+	else sound_preload_total = 0;
+	sound_preloads.erase(it);
+	p->orphaned = true;
 }
 // Reads a disk file's identity. A cached copy is only reused while both of these still match, so
 // a game that rewrites a file under the same name (temporary speech files, downloaded clips)

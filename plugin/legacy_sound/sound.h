@@ -43,6 +43,7 @@ typedef struct {
 	bool from_file; // Entry was read from a plain file on disk, so it must be revalidated against it.
 	unsigned long long mtime; // Modification time of that file when the bytes were read.
 	unsigned int fsize; // Its size at that moment; together with mtime this detects a rewritten file.
+	bool orphaned; // Taken out of the cache while still in use, its file rewritten: freed by its last release (see sound_preload_invalidate()).
 	bool stamp_fresh; // The file was written so shortly before it was read that a rewrite may not have moved its time, which file systems keep in steps (about 16 ms on Windows, 2 s on FAT): read again at its next load rather than trusted.
 	std::string fn;
 } sound_preload;
