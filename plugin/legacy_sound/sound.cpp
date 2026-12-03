@@ -89,6 +89,9 @@ static legacy_mixer* g_default_mixer = NULL;
 // The mixer graph (every mixer's child sets, plus the parent pointers that index into them) is reachable from any script thread: a game can create, attach or close sounds on a worker thread while the main thread does the same through the shared mixer everything hangs off. std::unordered_set is not thread safe, so one thread's insert rehashing the bucket array under another thread's erase corrupts the heap. Every graph mutation therefore runs under this lock, and it is recursive because these operations legitimately re-enter each other (set_mixer -> remove_mixer, destructor -> set_mixer -> add_mixer).
 static std::recursive_mutex g_mixer_graph_mutex;
 #define LOCK_MIXER_GRAPH() std::lock_guard<std::recursive_mutex> mixer_graph_lock(g_mixer_graph_mutex)
+// Every sound alive, under that lock: a sound unloaded keeps its parent mixer as a raw pointer, which a mixer that goes is to move to output, as it moves the sounds loaded in it (see ~legacy_mixer).
+class legacy_sound;
+static std::unordered_set<legacy_sound*> g_live_sounds;
 static bool hrtf = TRUE;
 #define hrtf_framesize 512
 static IPLContext phonon_context = NULL;
@@ -1361,6 +1364,10 @@ void sound_environment::set_source_position(sound_base* s, float x, float y, flo
 
 
 legacy_sound::legacy_sound() {
+	{
+		LOCK_MIXER_GRAPH();
+		g_live_sounds.insert(this);
+	}
 	RefCount = 1;
 	channel = 0;
 	memset(&channel_info, 0, sizeof(BASS_CHANNELINFO));
@@ -1395,6 +1402,10 @@ legacy_sound::legacy_sound() {
 	memstream_legacy_encrypt = false;
 }
 legacy_sound::~legacy_sound() {
+	{
+		LOCK_MIXER_GRAPH();
+		g_live_sounds.erase(this);
+	}
 	if (!sound_initialized)
 		return;
 	close();
@@ -2159,6 +2170,10 @@ legacy_mixer::~legacy_mixer() {
 			legacy_sound* s = *sounds.begin();
 			sounds.erase(sounds.begin());
 			s->set_mixer(output);
+		}
+		// And every sound left pointing here though it isn't loaded in it, as one given this mixer before its load, closed while in it, or given an effect before its load: kept, the pointer was used after this mixer was freed by the sound's next load, effect or set_mixer().
+		for (legacy_sound* s : g_live_sounds) {
+			if (s->parent_mixer == this) s->parent_mixer = output;
 		}
 	}
 	mixers.clear();
