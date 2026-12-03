@@ -683,7 +683,7 @@ class sound_pool {
 
 	bool set_sounds_amp(string owner, int priority, float amp) {
 		for (uint slot = 0; slot <= highest_slot; slot++) {
-			if (items[slot].owner.substr(0, owner.length()) != owner or items[slot].priority != priority)
+			if (items[slot].owner.substr(0, owner.length()) != owner or items[slot].priority != priority or @items[slot].handle == null) // An empty slot, whose owner "" every owner starts with, had no sound.
 				continue;
 			items[slot].handle.set_fx("$amp:volume:" + amp);
 		}
