@@ -1,0 +1,145 @@
+diff --git a/src/core/android/SDL_android.c b/src/core/android/SDL_android.c
+index c850cd9..1975808 100644
+--- a/src/core/android/SDL_android.c
++++ b/src/core/android/SDL_android.c
+@@ -34,6 +34,7 @@
+ #include "../../joystick/android/SDL_sysjoystick_c.h"
+ #include "../../haptic/android/SDL_syshaptic_c.h"
+ #include "../../hidapi/android/hid.h"
++#include "../../video/SDL_clipboard_c.h"
+ #include "../../SDL_hints_c.h"
+ 
+ #include <android/log.h>
+@@ -1515,14 +1516,27 @@ retry:
+     SDL_UnlockMutex(Android_ActivityMutex);
+ }
+ 
++/* The UI thread's natives below that use SDL's window or video device without the activity lock (the screen keyboard's state, text input,
++ * the system theme) hold the clipboard lock while they do, see SDL_LockClipboard(): SDL_VideoQuit() frees the video device with it held,
++ * and Android_DestroyWindow() takes it before the window can be freed, so with it held the device and the window these natives find are
++ * there, or else NULL, while they use them. Without it, a native that had read the window, the keyboard focus or the device just before
++ * the window or the video subsystem went (NVGT's destroy_window() quits the video subsystem) wrote to freed memory, which ends the app. The
++ * other threads hold the clipboard lock only to change the clipboard's few fields (SDL_clipboard.c, with the app's clipboard data callbacks,
++ * which are SDL's own text ones for NVGT) and to free the window or the device, so the UI thread doesn't wait for long here, nor for the
++ * activity lock as the input natives do. Nothing that holds the clipboard lock takes the activity lock (Android_DestroyWindow() takes them in
++ * the other order), so neither waits for the other. */
+ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeScreenKeyboardShown)(JNIEnv *env, jclass jcls)
+ {
++    SDL_LockClipboard();
+     SDL_SendScreenKeyboardShown();
++    SDL_UnlockClipboard();
+ }
+ 
+ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeScreenKeyboardHidden)(JNIEnv *env, jclass jcls)
+ {
++    SDL_LockClipboard();
+     SDL_SendScreenKeyboardHidden();
++    SDL_UnlockClipboard();
+ }
+ 
+ // Keydown
+@@ -1557,11 +1571,15 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeKeyUp)(
+ JNIEXPORT jboolean JNICALL SDL_JAVA_INTERFACE(onNativeSoftReturnKey)(
+     JNIEnv *env, jclass jcls)
+ {
++    jboolean result = JNI_FALSE;
++
++    SDL_LockClipboard(); // See onNativeScreenKeyboardShown()
+     if (SDL_GetHintBoolean(SDL_HINT_RETURN_KEY_HIDES_IME, false)) {
+         SDL_StopTextInput(Android_Window);
+-        return JNI_TRUE;
++        result = JNI_TRUE;
+     }
+-    return JNI_FALSE;
++    SDL_UnlockClipboard();
++    return result;
+ }
+ 
+ // Keyboard Focus Lost
+@@ -1569,7 +1587,9 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeKeyboardFocusLost)(
+     JNIEnv *env, jclass jcls)
+ {
+     // Calling SDL_StopTextInput will take care of hiding the keyboard and cleaning up the DummyText widget
++    SDL_LockClipboard(); // See onNativeScreenKeyboardShown()
+     SDL_StopTextInput(Android_Window);
++    SDL_UnlockClipboard();
+ }
+ 
+ // Touch
+@@ -1684,7 +1704,9 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeLocaleChanged)(
+ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeDarkModeChanged)(
+     JNIEnv *env, jclass cls, jboolean enabled)
+ {
++    SDL_LockClipboard(); // See onNativeScreenKeyboardShown()
+     Android_SetDarkMode(enabled);
++    SDL_UnlockClipboard();
+ }
+ 
+ // Send Quit event to "SDLThread" thread
+@@ -1764,7 +1786,9 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE_INPUT_CONNECTION(nativeCommitText)(
+ {
+     const char *utftext = (*env)->GetStringUTFChars(env, text, NULL);
+ 
++    SDL_LockClipboard(); // See onNativeScreenKeyboardShown(): the keyboard focus is a window
+     SDL_SendKeyboardText(utftext);
++    SDL_UnlockClipboard();
+ 
+     (*env)->ReleaseStringUTFChars(env, text, utftext);
+ }
+@@ -1773,7 +1797,9 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE_INPUT_CONNECTION(nativeGenerateScancod
+     JNIEnv *env, jclass cls,
+     jchar chUnicode)
+ {
++    SDL_LockClipboard(); // See onNativeScreenKeyboardShown(): the keyboard focus is a window
+     SDL_SendKeyboardUnicodeKey(0, chUnicode);
++    SDL_UnlockClipboard();
+ }
+ 
+ JNIEXPORT jstring JNICALL SDL_JAVA_INTERFACE(nativeGetHint)(
+diff --git a/src/video/android/SDL_androidwindow.c b/src/video/android/SDL_androidwindow.c
+index cd8dd38..9cb8d2f 100644
+--- a/src/video/android/SDL_androidwindow.c
++++ b/src/video/android/SDL_androidwindow.c
+@@ -23,6 +23,7 @@
+ #ifdef SDL_VIDEO_DRIVER_ANDROID
+ 
+ #include "../SDL_sysvideo.h"
++#include "../SDL_clipboard_c.h"
+ #include "../../events/SDL_keyboard_c.h"
+ #include "../../events/SDL_mouse_c.h"
+ #include "../../events/SDL_windowevents_c.h"
+@@ -96,7 +97,9 @@ bool Android_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Proper
+     SDL_SetWindowSafeAreaInsets(window, Android_SafeInsetLeft, Android_SafeInsetRight, Android_SafeInsetTop, Android_SafeInsetBottom);
+ 
+     window->internal = data;
++    SDL_LockClipboard(); // Read by the UI thread's natives with it held, see Android_DestroyWindow()
+     Android_Window = window;
++    SDL_UnlockClipboard();
+ 
+ endfunction:
+ 
+@@ -189,11 +192,23 @@ void Android_SetWindowResizable(SDL_VideoDevice *_this, SDL_Window *window, bool
+ 
+ void Android_DestroyWindow(SDL_VideoDevice *_this, SDL_Window *window)
+ {
++    bool was_current;
++
+     Android_LockActivityMutex();
+ 
+-    if (window == Android_Window) {
++    /* The UI thread's natives that use the window without the activity lock (text input, the screen keyboard's state, see
++     * onNativeScreenKeyboardShown() in SDL_android.c) find it through Android_Window or the keyboard focus, which SDL_DestroyWindow() has
++     * let go of before this, and hold the clipboard lock while they use it: once this has had that lock, none of them still has the window,
++     * which SDL_DestroyWindow() frees after this returns. Also for a window that never became Android_Window (its creation failed after it
++     * had the keyboard focus). */
++    SDL_LockClipboard();
++    was_current = (window == Android_Window);
++    if (was_current) {
+         Android_Window = NULL;
++    }
++    SDL_UnlockClipboard();
+ 
++    if (was_current) {
+         if (window->internal) {
+             SDL_WindowData *data = window->internal;
+ 
