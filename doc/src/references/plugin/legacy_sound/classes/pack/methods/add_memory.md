@@ -1,7 +1,7 @@
 # add_memory
 Add content stored in memory to a pack.
 
-`bool pack::add_memory(const string&in pack_filename, const string&in data, bool replace = false);`
+`bool pack::add_memory(const string&in pack_filename, const string&in data, bool allow_replace = false);`
 
 ## Arguments:
 * const string&in pack_filename: the name the file should have in your pack.

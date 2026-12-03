@@ -1,5 +1,5 @@
 # pack_set_global_identifier
-Set the global identifier of all your packs (e.g. the first 8-bytes that determine if you have a valid pack or not).
+Set the identifier that packs created from now on use (the first 8 bytes that determine whether a file is a valid pack).
 
 `bool pack_set_global_identifier(const string&in ident);`
 
@@ -13,3 +13,4 @@ bool: true if the identifier was properly set, false otherwise.
 * The default pack identifier is "NVPK" followed by 4 NULL bytes.
 * Your pack identifier should be 8 characters or less. If it's less than 8 characters, 0s will be added as padding on the end. If it's larger than 8, the first 8 characters will be used.
 * NVGT will refuse to open any pack files that do not match this identifier.
+* Each pack copies the identifier when it is created, so packs that already exist keep theirs; change one of those with its own `set_pack_identifier()`.
