@@ -1952,10 +1952,15 @@ float legacy_sound::get_length() {
 		return -1;
 	if (length > 0) return length / 1000.0;
 	QWORD length;
-	if (loaded_filename != "")
+	if (loaded_filename != "") {
 		length = BASS_ChannelGetLength(channel, BASS_POS_BYTE);
-	else
-		length = BASS_ChannelGetData(channel, NULL, BASS_DATA_AVAILABLE);
+		if (length == (QWORD)-1) return -1;
+	} else {
+		// BASS's error is a DWORD -1, which taken as a count read as 0xFFFFFFFF bytes: a push stream, made as a decoding channel, whose available data BASS doesn't report, read over three hours long.
+		DWORD available = BASS_ChannelGetData(channel, NULL, BASS_DATA_AVAILABLE);
+		if (available == (DWORD)-1) return -1;
+		length = available;
+	}
 	if (length > 0)
 		return BASS_ChannelBytes2Seconds(channel, length);
 	else
@@ -1971,7 +1976,7 @@ float legacy_sound::get_position() {
 	if (!channel)
 		return -1;
 	QWORD pos = BASS_ChannelGetPosition(channel, BASS_POS_BYTE);
-	if (pos > 0)
+	if (pos != (QWORD)-1) // BASS's error: the start, 0, read as -1, and the error as a position.
 		return BASS_ChannelBytes2Seconds(channel, pos);
 	else
 		return -1;
