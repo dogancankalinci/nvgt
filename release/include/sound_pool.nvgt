@@ -35,6 +35,7 @@ class sound_pool_item {
 	int forward_range;
 	bool is_3d;
 	bool paused;
+	bool handle_paused; // pause_sound() paused the sound itself, which resume_sound() plays again, a slot fed by pushes too.
 	bool stationary;
 	bool occlude;
 	double start_offset;
@@ -92,6 +93,7 @@ class sound_pool_item {
 		lower_range = 0;
 		is_3d = false;
 		paused = false;
+		handle_paused = false;
 		stationary = false;
 		occlude = true;
 		start_offset = 0.0;
@@ -556,8 +558,10 @@ class sound_pool {
 		if (items[slot].paused == true)
 			return false;
 		items[slot].paused = true;
-		if (items[slot].handle.playing == true)
+		if (items[slot].handle.playing == true) {
 			items[slot].handle.pause();
+			items[slot].handle_paused = true;
+		}
 		return true;
 	}
 
@@ -576,9 +580,10 @@ class sound_pool {
 		if (items[slot].handle.active == true and (items[slot].filename == "" or items[slot].handle.playing == false)) {
 			if (items[slot].looping == true and items[slot].filename != "")
 				items[slot].handle.play_looped();
-			else if (items[slot].filename != "")
-				items[slot].handle.play(); // From where pause_sound() paused it: left paused here, it was then taken for finished and destroyed by clean_unused(), though resume_sound() returned true.
+			else if (items[slot].filename != "" or items[slot].handle_paused)
+				items[slot].handle.play(); // From where pause_sound() paused it, a file or a slot fed by pushes: left paused here, it was then taken for finished and destroyed by clean_unused(), though resume_sound() returned true.
 		}
+		items[slot].handle_paused = false;
 		return true;
 	}
 
