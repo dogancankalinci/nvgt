@@ -1235,6 +1235,11 @@ sound_environment::~sound_environment() {
 	asAtomicDec(ref_count); // ref_count < 0 shuts down thread.
 	wake.notify_all(); // Out of a wait for changes at once.
 	thread_join(env_thread);
+	for (IPLStaticMesh& m : meshes) {
+		iplStaticMeshRemove(m, scene);
+		iplStaticMeshRelease(&m);
+	}
+	meshes.clear();
 	iplSceneRelease(&scene);
 	iplSimulatorRelease(&sim);
 }
@@ -1287,8 +1292,10 @@ bool sound_environment::add_box(const std::string& material, float minx, float m
 	IPLStaticMesh mesh = NULL;
 	{
 		std::lock_guard<std::mutex> g(sim_mutex); // Not alongside the environment's thread committing the scene, which applies its pending changes.
-		iplStaticMeshCreate(scene, &mesh_settings, &mesh);
+		if (iplStaticMeshCreate(scene, &mesh_settings, &mesh) != IPL_STATUS_SUCCESS || !mesh) // Added as null, as it was, on a failure.
+			return false;
 		iplStaticMeshAdd(mesh, scene);
+		meshes.push_back(mesh);
 	}
 	{
 		std::lock_guard<std::mutex> g(lock);

@@ -90,6 +90,7 @@ public:
 	float listener_x, listener_y, listener_z, listener_rotation;
 	bool listener_modified;
 	thread_ptr_t env_thread;
+	std::vector<IPLStaticMesh> meshes; // The boxes' meshes, released with the scene: never released, as they were, each box's mesh outlived its environment.
 	std::mutex sim_mutex; // Around commits, which only the environment's thread makes, and around what may not overlap one: a script thread's direct simulation and scene changes. Not around reflections, which Steam Audio runs alongside a direct simulation on another thread.
 	sound_environment();
 	~sound_environment();
