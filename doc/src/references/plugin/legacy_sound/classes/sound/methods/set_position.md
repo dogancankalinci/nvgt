@@ -15,4 +15,4 @@ Sets the sound's position in 3d space.
 * float volume_step = 1.0: the volume step (very similar to pan_step but for volume).
 
 ## Returns:
-bool: true if the position was successfully set, false otherwise.
+bool: true if the position was successfully set, false otherwise (any argument that is NaN or infinite, which leaves the previous position in place).
