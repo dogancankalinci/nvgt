@@ -119,7 +119,6 @@ legacy_pack::legacy_pack() {
 	set_pack_identifier(get_pack_global_identifier());
 	next_stream_idx = 0;
 	open_mode = PACK_OPEN_MODE_NONE;
-	delay_close = false;
 	file_offset = 0;
 	mptr_size = 0;
 	RefCount = 1;
@@ -252,13 +251,15 @@ bool legacy_pack::open(const string& filename_in, pack_open_mode mode, bool meml
 }
 
 bool legacy_pack::close() {
-	while (delay_close) Poco::Thread::sleep(5);
-	delay_close = false;
+	// The streams the script opened, whose index was its only way to them, closed with the pack: dropped from the map, as they were, they kept their file handle (the pack file stayed open, undeletable on Windows), their memory and their reference on the pack, which was then never freed. Streams of sounds stay theirs to close; they read nothing once the pack has closed (see open_serial).
+	std::vector<pack_stream*> script_streams;
+	bool ret = false;
+	{
+	std::lock_guard<std::recursive_mutex> sg(script_streams_mutex); // As the script's stream calls take it, before the streams lock.
 	// Held for the whole teardown: a sound being cached on another thread reads through
 	// read_file_locked(), which takes this same lock, so the handle cannot be closed underneath
 	// a read in progress.
 	std::lock_guard<std::mutex> g(streams_mutex);
-	bool ret = false;
 	if (fptr && (open_mode == PACK_OPEN_MODE_APPEND || open_mode == PACK_OPEN_MODE_CREATE)) {
 		pack_header h;
 		memset(&h, 0, sizeof(pack_header));
@@ -273,6 +274,8 @@ bool legacy_pack::close() {
 		ret = false;
 	pack_items.clear();
 	pack_filenames.clear();
+	for (auto& e : pack_streams)
+		if (e.second->script) script_streams.push_back(e.second);
 	pack_streams.clear();
 	current_filename = "";
 	file_offset = 0;
@@ -283,6 +286,15 @@ bool legacy_pack::close() {
 		free(mptr);
 	mptr = NULL;
 	mptr_size = 0;
+	}
+	if (script_streams.empty()) return ret;
+	AddRef(); // Held while their references go: the last one could otherwise free the pack under this loop.
+	for (pack_stream* s : script_streams) {
+		if (s->reader) fclose(s->reader);
+		delete s;
+		Release();
+	}
+	Release(); // Nothing of the pack is touched after this, which can free it.
 	return ret;
 }
 
@@ -662,8 +674,12 @@ pack_stream* legacy_pack::stream_open(const string& pack_filename, unsigned int 
 	return s;
 }
 unsigned int legacy_pack::stream_open_script(const string& pack_filename, unsigned int offset) {
+	std::lock_guard<std::recursive_mutex> g(script_streams_mutex); // Marked before close() can look for it.
 	pack_stream* stream = stream_open(pack_filename, offset);
-	if (stream) return stream->stridx;
+	if (stream) {
+		stream->script = true;
+		return stream->stridx;
+	}
 	else return 0xffffffff;
 }
 

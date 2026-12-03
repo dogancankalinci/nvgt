@@ -36,7 +36,7 @@ typedef struct {
 	unsigned int filecount;
 } pack_header;
 
-typedef struct {
+typedef struct pack_stream { // Named: an unnamed struct given its name by a typedef can't have a member's default value.
 	std::string filename; // Filename associated with the stream, passed to pack::read_file.
 	unsigned int offset; // Current offset in the stream.
 	unsigned int filesize; // For convenience, only fetch it once and save it here.
@@ -47,6 +47,7 @@ typedef struct {
 	unsigned int item_offset; // Cached pack_item.offset so reads skip the per-call name lookup.
 	unsigned int namelen; // Cached pack_item.namelen for the pack_char_decrypt calls.
 	int64_t read_pos; // Current position of reader within the pack file, -1 = unknown.
+	bool script = false; // Opened by the script (stream_open_script()), which close() then closes with the pack.
 	uint64_t open_serial; // The opening of the pack this stream was made in (see legacy_pack::open_serial): read after the pack closed or opened again, it gives nothing, rather than another member's bytes at its old offsets.
 } pack_stream;
 
@@ -74,7 +75,6 @@ class legacy_pack {
 public:
 	uint64_t get_open_serial() const { return open_serial.load(); }
 	unsigned int next_stream_idx;
-	bool delay_close;
 	legacy_pack();
 	void AddRef();
 	void Release();
