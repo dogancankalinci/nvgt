@@ -1,0 +1,23 @@
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+index 7785911..9648cca 100644
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -1960,6 +1960,18 @@ int asCContext::PushState()
+ 			return asOUT_OF_MEMORY;
+ 	}
+ 
++	// ALTERED: room for the requests put aside below, made before anything changes: with no memory for a longer list (a nesting
++	// deeper than the list's own room holds) the requests were taken from the interrupted execution and then dropped (an exit()
++	// made before the nested call was lost, and the script went on), and PopState took the entry of an outer nested call for
++	// this one's, which gave an outer call's requests to the wrong execution. The nested call is refused instead, as when the
++	// call stack can't grow (see above).
++	if( m_nestedRequests.GetLength() == m_nestedRequests.GetCapacity() )
++	{
++		m_nestedRequests.Allocate(m_nestedRequests.GetCapacity() * 2 + 1, true);
++		if( m_nestedRequests.GetLength() == m_nestedRequests.GetCapacity() )
++			return asOUT_OF_MEMORY;
++	}
++
+ 	// Push the current script function that is calling the system function
+ 	// This cannot fail, since the memory was already allocated above
+ 	PushCallState();
