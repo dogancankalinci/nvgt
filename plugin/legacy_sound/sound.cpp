@@ -2428,11 +2428,18 @@ BOOL legacy_mixer::set_mixer(legacy_mixer* m) {
 		m = output;
 	if (this == output)
 		return FALSE;
+	// Not into itself or a mixer under it: there it fed itself, a loop nothing pulls, its sounds silent while they read as playing.
+	for (legacy_mixer* p = m; p; p = p->parent_mixer)
+		if (p == this) return FALSE;
+	legacy_mixer* old = parent_mixer;
 	if (parent_mixer)
 		parent_mixer->remove_mixer(this, TRUE);
-	if (m)
-		return m->add_mixer(this);
-	return false;
+	if (m && m->add_mixer(this))
+		return TRUE;
+	// The move failed: back where it was, or on output, as a sound's set_mixer() falls back, rather than attached nowhere and silent.
+	if (!(old && old->add_mixer(this)))
+		output->add_mixer(this);
+	return FALSE;
 }
 
 BOOL legacy_mixer::is_sliding() {
