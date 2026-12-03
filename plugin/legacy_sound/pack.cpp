@@ -10,6 +10,7 @@
  * 3. This notice may not be removed or altered from any source distribution.
 */
 
+#include <atomic>
 #include <errno.h>
 #include <obfuscate.h>
 #include <Poco/FileStream.h>
@@ -115,6 +116,8 @@ bool legacy_pack::open(const string& filename_in, pack_open_mode mode, bool meml
 	if (fptr || mptr) {
 			if (!close()) return false; // A pack file is already opened and was unable to close, maybe some sounds are actively playing from it.
 		}
+	static std::atomic<uint64_t> next_open_serial{0};
+	open_serial = ++next_open_serial; // See open_serial.
 	if (mode <= PACK_OPEN_MODE_NONE || mode >= PACK_OPEN_MODES_TOTAL)
 		return false; // Invalid mode.
 	// Every failure leaves the pack closed. The handle was closed but kept: is_active() was true after a failed open, the next open or

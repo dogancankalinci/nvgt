@@ -13,6 +13,7 @@
 #pragma once
 
 #include <angelscript.h>
+#include <atomic>
 #include <stdio.h>
 #include <cstring>
 #include <unordered_map>
@@ -59,6 +60,7 @@ class legacy_pack {
 	pack_open_mode open_mode;
 	std::string pack_ident;
 	uint64_t file_offset; // Offset into opened file where pack is contained, used for embedding packs into executables.
+	std::atomic<uint64_t> open_serial{0}; // Which opening of a pack this is, a new number for every open() of any pack: the sound cache keys a member by it, so that a member of another pack, or of the same pack reopened on another file, never plays the bytes cached for this one.
 	uint64_t mptr_size; // How much of the pack mptr holds (what could be read of it, which a damaged pack's items can claim more than).
 	int RefCount;
 	// stream_open/stream_close mutate pack_streams from whichever thread creates or frees a sound (the
@@ -67,6 +69,7 @@ class legacy_pack {
 	std::mutex streams_mutex;
 	pack_stream* find_stream(unsigned int idx);
 public:
+	uint64_t get_open_serial() const { return open_serial.load(); }
 	unsigned int next_stream_idx;
 	bool delay_close;
 	legacy_pack();

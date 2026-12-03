@@ -721,6 +721,10 @@ static bool sound_preload_make_room(size_t need) {
 	}
 	return true;
 }
+// The cache's keys: a pack member under the opening of the pack it was read from (see legacy_pack::open_serial), a file on disk under its path, and a memory or script stream under the preload name its load gave. Keyed by the name alone, a member of one pack played the bytes cached for another's of the same name, or for a file on disk of that name, and the other way round.
+static std::string preload_pack_key(legacy_pack* p, const std::string& filename) { return "p" + std::to_string(p->get_open_serial()) + "|" + filename; }
+static std::string preload_disk_key(const std::string& filename) { return "d|" + filename; }
+static std::string preload_stream_key(const std::string& preload_filename) { return "m|" + preload_filename; }
 // Looks up a cache entry and takes a reference on it while still holding the lock, so the
 // cleanup/eviction paths can never free an entry between lookup and use.
 sound_preload* get_sound_preload(const std::string& filename) {
@@ -932,6 +936,7 @@ static unsigned char* sound_read_pack_member_chunked(legacy_pack* p, const std::
 // devices, and it never touches BASS.
 typedef struct {
 	std::string filename;
+	std::string key; // its cache key (see preload_pack_key())
 	legacy_pack* p; // referenced while queued so it cannot be freed under the read; NULL for a plain file
 } preload_fill_job;
 static std::mutex g_fill_mutex;
@@ -951,7 +956,7 @@ static int sound_fill_thread(void*) {
 				g_fill_queue.erase(g_fill_queue.begin());
 			}
 			if (!g_fill_stopped.load()) {
-				sound_preload* have = get_sound_preload(job.filename);
+				sound_preload* have = get_sound_preload(job.key);
 				if (have) sound_preload_release(have); // someone cached it first
 				else {
 					unsigned int size = 0;
@@ -959,7 +964,7 @@ static int sound_fill_thread(void*) {
 					unsigned char* data = job.p ? sound_read_pack_member_chunked(job.p, job.filename, size)
 					                            : sound_read_disk_file(job.filename, size, mtime, SOUND_PRELOAD_MAX_ITEM);
 					if (data) {
-						sound_preload* pre = sound_preload_insert(job.filename, data, size, job.p == NULL, mtime, size);
+						sound_preload* pre = sound_preload_insert(job.key, data, size, job.p == NULL, mtime, size);
 						if (pre) sound_preload_release(pre); // nobody is holding it; it is there for the next play
 					}
 				}
@@ -970,16 +975,17 @@ static int sound_fill_thread(void*) {
 	}
 	return 0;
 }
-static void sound_preload_fill_later(const std::string& filename, legacy_pack* p) {
+static void sound_preload_fill_later(const std::string& filename, const std::string& key, legacy_pack* p) {
 	if (g_fill_stopped.load()) return;
 	{
 		std::lock_guard<std::mutex> g(g_fill_mutex);
 		if (g_fill_queue.size() >= SOUND_PRELOAD_FILL_QUEUE_MAX) return; // a backlog this deep means the cache is not the bottleneck
 		for (size_t i = 0; i < g_fill_queue.size(); i++)
-			if (g_fill_queue[i].filename == filename) return; // already waiting
+			if (g_fill_queue[i].key == key) return; // already waiting
 		if (p) p->AddRef();
 		preload_fill_job job;
 		job.filename = filename;
+		job.key = key;
 		job.p = p;
 		g_fill_queue.push_back(job);
 	}
@@ -1426,7 +1432,10 @@ BOOL legacy_sound::load(const string& filename, legacy_pack* containing_pack, BO
 		return load_url(filename);
 	channel = 0;
 	closing.store(false);
-	sound_preload* pre = (allow_preloads ? get_sound_preload(filename) : NULL);
+	// From the pack when it holds the member, else from disk, as the reads below choose; cached under that source (see preload_pack_key()).
+	const bool from_pack = containing_pack && containing_pack->is_active() && containing_pack->file_exists(filename);
+	const std::string preload_key = from_pack? preload_pack_key(containing_pack, filename) : preload_disk_key(filename);
+	sound_preload* pre = (allow_preloads ? get_sound_preload(preload_key) : NULL);
 	if (pre != NULL && pre->from_file) {
 		// Cached from a plain file: only reuse it while that file is still the one we read.
 		unsigned long long mtime = 0;
@@ -1453,12 +1462,12 @@ BOOL legacy_sound::load(const string& filename, legacy_pack* containing_pack, BO
 		// play streams, and the one after it comes from memory like everything else.
 		unsigned int member_size = containing_pack->get_file_size(filename);
 		if (member_size > SOUND_PRELOAD_SYNC_MAX && member_size <= SOUND_PRELOAD_MAX_ITEM)
-			sound_preload_fill_later(filename, containing_pack);
+			sound_preload_fill_later(filename, preload_key, containing_pack);
 		unsigned int size = 0;
 		unsigned char* data = sound_read_pack_member(containing_pack, filename, size, SOUND_PRELOAD_SYNC_MAX);
 		if (data) {
 			data = sound_promote_short(data, size);
-			pre = sound_preload_insert(filename, data, size);
+			pre = sound_preload_insert(preload_key, data, size);
 			if (pre) {
 				preload_ref = pre;
 				channel = BASS_StreamCreateFile(TRUE, pre->data, 0, pre->size, BASS_SAMPLE_FLOAT | BASS_STREAM_DECODE);
@@ -1475,14 +1484,14 @@ BOOL legacy_sound::load(const string& filename, legacy_pack* containing_pack, BO
 		unsigned int stamp_size = 0;
 		unsigned long long stamp_mtime = 0;
 		if (sound_file_stamp(filename, stamp_mtime, stamp_size) && stamp_size > SOUND_PRELOAD_SYNC_MAX && stamp_size <= SOUND_PRELOAD_MAX_ITEM)
-			sound_preload_fill_later(filename, NULL);
+			sound_preload_fill_later(filename, preload_key, NULL);
 		unsigned int size = 0;
 		unsigned long long mtime = 0;
 		unsigned char* data = sound_read_disk_file(filename, size, mtime, SOUND_PRELOAD_SYNC_MAX);
 		if (data) {
 			unsigned int on_disk = size;
 			data = sound_promote_short(data, size);
-			pre = sound_preload_insert(filename, data, size, true, mtime, on_disk);
+			pre = sound_preload_insert(preload_key, data, size, true, mtime, on_disk);
 			if (pre) {
 				preload_ref = pre;
 				channel = BASS_StreamCreateFile(TRUE, pre->data, 0, pre->size, BASS_SAMPLE_FLOAT | BASS_STREAM_DECODE);
@@ -1536,7 +1545,7 @@ BOOL legacy_sound::load_script(asIScriptFunction* close, asIScriptFunction* len,
 	}
 	if (channel)
 		this->close();
-	sound_preload* pre = (preload_filename != "" ? get_sound_preload(preload_filename) : NULL);
+	sound_preload* pre = (preload_filename != "" ? get_sound_preload(preload_stream_key(preload_filename)) : NULL);
 	if (pre != NULL) {
 		preload_ref = pre; // get_sound_preload already took a reference for us
 		if (pre->data && pre->size)
@@ -1561,7 +1570,7 @@ BOOL legacy_sound::load_script(asIScriptFunction* close, asIScriptFunction* len,
 		if (channel) script_stream = stream;
 		else delete stream; // BASS has called its close callback already.
 		if (preload_filename != "" && channel && !pre)
-			sound_preload_capture_pcm(channel, preload_filename);
+			sound_preload_capture_pcm(channel, preload_stream_key(preload_filename));
 	}
 	return postload(preload_filename != "" ? preload_filename : "script_stream");
 }
@@ -1573,7 +1582,7 @@ BOOL legacy_sound::load_memstream(string& data, unsigned int size, const std::st
 		return FALSE;
 	if (channel)
 		this->close();
-	sound_preload* pre = (preload_filename != "" ? get_sound_preload(preload_filename) : NULL);
+	sound_preload* pre = (preload_filename != "" ? get_sound_preload(preload_stream_key(preload_filename)) : NULL);
 	if (pre != NULL) {
 		preload_ref = pre; // get_sound_preload already took a reference for us
 		if (pre->data && pre->size)
@@ -1596,7 +1605,7 @@ BOOL legacy_sound::load_memstream(string& data, unsigned int size, const std::st
 		script_loading = TRUE;
 		channel = BASS_StreamCreateFileUser(STREAMFILE_NOBUFFER, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT, &prox, this);
 		if (preload_filename != "" && channel && !pre)
-			sound_preload_capture_pcm(channel, preload_filename);
+			sound_preload_capture_pcm(channel, preload_stream_key(preload_filename));
 	}
 	return postload(preload_filename != "" ? preload_filename : "script_stream");
 }
