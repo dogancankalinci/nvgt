@@ -99,19 +99,27 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         Log.v("SDL", "surfaceCreated()");
-        SDLActivity.flushInput(); // After the input that came before it, see SDLActivity.queueInput().
-        SDLActivity.onNativeSurfaceCreated();
+        // Through SDL's input queue, after the input that came before it, see SDLActivity.queueInput().
+        SDLActivity.queueInput(new Runnable() {
+            @Override
+            public void run() {
+                SDLActivity.onNativeSurfaceCreated();
+            }
+        });
     }
 
     // Called when we lose the surface
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         Log.v("SDL", "surfaceDestroyed()");
-        SDLActivity.flushInput(); // After the input that came before it, see SDLActivity.queueInput().
 
         // Transition to pause, if needed
         SDLActivity.mNextNativeState = SDLActivity.NativeState.PAUSED;
         SDLActivity.handleNativeState();
+
+        // SDL has to let go of the surface before this returns, for which it has to be paused, after the input that came before the pause:
+        // the pause queued just now or earlier and everything before it is made now, see SDLActivity.flushInput().
+        SDLActivity.flushInput();
 
         mIsSurfaceReady = false;
         SDLActivity.onNativeSurfaceDestroyed();
@@ -126,8 +134,6 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         if (SDLActivity.mSingleton == null) {
             return;
         }
-
-        SDLActivity.flushInput(); // After the input that came before it, see SDLActivity.queueInput().
 
         mWidth = width;
         mHeight = height;
@@ -152,8 +158,16 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
 
         Log.v("SDL", "Window size: " + width + "x" + height);
         Log.v("SDL", "Device size: " + nDeviceWidth + "x" + nDeviceHeight);
-        SDLActivity.nativeSetScreenResolution(width, height, nDeviceWidth, nDeviceHeight, density, mDisplay.getRefreshRate());
-        SDLActivity.onNativeResize();
+        // Through SDL's input queue, after the input that came before them, as is the surface change below, see SDLActivity.queueInput().
+        final int surfaceWidth = width, surfaceHeight = height, deviceWidth = nDeviceWidth, deviceHeight = nDeviceHeight;
+        final float deviceDensity = density, refreshRate = mDisplay.getRefreshRate();
+        SDLActivity.queueInput(new Runnable() {
+            @Override
+            public void run() {
+                SDLActivity.nativeSetScreenResolution(surfaceWidth, surfaceHeight, deviceWidth, deviceHeight, deviceDensity, refreshRate);
+                SDLActivity.onNativeResize();
+            }
+        });
 
         // Prevent a screen distortion glitch,
         // for instance when the device is in Landscape and a Portrait App is resumed.
@@ -197,7 +211,12 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         }
 
         /* If the surface has been previously destroyed by onNativeSurfaceDestroyed, recreate it here */
-        SDLActivity.onNativeSurfaceChanged();
+        SDLActivity.queueInput(new Runnable() {
+            @Override
+            public void run() {
+                SDLActivity.onNativeSurfaceChanged();
+            }
+        });
 
         /* Surface is ready */
         mIsSurfaceReady = true;

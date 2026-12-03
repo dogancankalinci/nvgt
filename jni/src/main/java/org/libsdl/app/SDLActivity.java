@@ -656,8 +656,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
            return;
         }
 
-        flushInput();
-        SDLActivity.nativeLowMemory();
+        // Through SDL's input queue, after the input that came before it, see queueInput().
+        queueInput(new Runnable() {
+            @Override
+            public void run() {
+                SDLActivity.nativeLowMemory();
+            }
+        });
     }
 
     @Override
@@ -669,21 +674,29 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
            return;
         }
 
-        flushInput();
-
-        if (mCurrentLocale == null || !mCurrentLocale.equals(newConfig.locale)) {
+        final boolean localeChanged = mCurrentLocale == null || !mCurrentLocale.equals(newConfig.locale);
+        if (localeChanged) {
             mCurrentLocale = newConfig.locale;
-            SDLActivity.onNativeLocaleChanged();
         }
+        final int nightMode = newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK;
 
-        switch (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK) {
-        case Configuration.UI_MODE_NIGHT_NO:
-            SDLActivity.onNativeDarkModeChanged(false);
-            break;
-        case Configuration.UI_MODE_NIGHT_YES:
-            SDLActivity.onNativeDarkModeChanged(true);
-            break;
-        }
+        // Through SDL's input queue, after the input that came before them, see queueInput().
+        queueInput(new Runnable() {
+            @Override
+            public void run() {
+                if (localeChanged) {
+                    SDLActivity.onNativeLocaleChanged();
+                }
+                switch (nightMode) {
+                case Configuration.UI_MODE_NIGHT_NO:
+                    SDLActivity.onNativeDarkModeChanged(false);
+                    break;
+                case Configuration.UI_MODE_NIGHT_YES:
+                    SDLActivity.onNativeDarkModeChanged(true);
+                    break;
+                }
+            }
+        });
     }
 
     @Override
@@ -704,7 +717,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         if (SDLActivity.mSDLThread != null) {
 
-            // Send Quit event to "SDLThread" thread
+            // Send Quit event to "SDLThread" thread, after the input still queued, which has to reach SDL before it quits, see flushInput().
             flushInput();
             SDLActivity.nativeSendQuit();
 
@@ -784,8 +797,14 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             }
 
             // TODO: Detect the file MIME type and pass the filter value accordingly.
-            flushInput();
-            SDLActivity.onNativeFileDialog(requestCode, filelist, -1);
+            // Through SDL's input queue, after the input that came before it, see queueInput().
+            final String[] files = filelist;
+            queueInput(new Runnable() {
+                @Override
+                public void run() {
+                    SDLActivity.onNativeFileDialog(requestCode, files, -1);
+                }
+            });
         }
     }
 
@@ -840,9 +859,6 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     /* Transition to next state */
     public static void handleNativeState() {
-        // Pausing and resuming reach SDL after the input that came before them, see queueInput().
-        flushInput();
-
         if (mNextNativeState == mCurrentNativeState) {
             // Already in same state, discard.
             return;
@@ -858,9 +874,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         // Try a transition to paused state
         if (mNextNativeState == NativeState.PAUSED) {
             if (mSDLThread != null) {
-                // A pause that reaches SDL while it creates a renderer deadlocks both threads, see DialogUtils.
-                com.samtupy.nvgt.DialogUtils.waitForRendererCreation();
-                nativePause();
+                queueInput(mNativePause); // Through SDL's input queue, after the input that came before it, see queueInput().
             }
             if (mSurface != null) {
                 mSurface.handlePause();
@@ -879,11 +893,14 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
                     mSDLThread = new Thread(new SDLMain(), "SDLThread");
                     mSurface.enableSensor(Sensor.TYPE_ACCELEROMETER, true);
+                    // SDL's thread reads the surface's size as it creates its window: whatever is queued, the size among it (see
+                    // SDLSurface.surfaceChanged()), is made first, as it was before the thread started. Nothing is queued then in practice.
+                    flushInput();
                     mSDLThread.start();
 
                     // No nativeResume(), don't signal Android_ResumeSem
                 } else {
-                    nativeResume();
+                    queueInput(mNativeResume); // Through SDL's input queue, after the input that came before it, see queueInput().
                 }
                 mSurface.handleResume();
 
@@ -891,6 +908,23 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             }
         }
     }
+
+    // The pause and the resume as SDL gets them, see handleNativeState().
+    private static final Runnable mNativePause = new Runnable() {
+        @Override
+        public void run() {
+            // A pause that reaches SDL while it creates a renderer deadlocks both threads, see DialogUtils.
+            com.samtupy.nvgt.DialogUtils.waitForRendererCreation();
+            nativePause();
+        }
+    };
+
+    private static final Runnable mNativeResume = new Runnable() {
+        @Override
+        public void run() {
+            nativeResume();
+        }
+    };
 
     // Messages from the SDLMain thread
     protected static final int COMMAND_CHANGE_TITLE = 1;
@@ -948,9 +982,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     // main thread for seconds, long enough to be reported as not responding. So a change with more calls than one message of the main
     // thread makes (INPUT_CALLS_PER_MESSAGE) makes the rest in the messages after it, and every native input call that comes meanwhile
     // (keys, text, touches, mouse, pen, gamepad, focus, keyboard shown and hidden) waits in this queue behind it: SDL gets every call,
-    // in the same order, only later. With nothing queued, which is nearly always, a call is made at once, as before. The lifecycle and
-    // surface calls, which must reach SDL when Android makes them, first make whatever is queued (see flushInput()). SDL's event queue
-    // holds 65535 events: a change that queued more at once lost the rest before, while now SDL's thread can take events out between the
+    // in the same order, only later. With nothing queued, which is nearly always, a call is made at once, as before. The lifecycle,
+    // configuration, permission, file dialog and surface calls go through the queue too, after the input that came before them; only
+    // those SDL has to have handled before Android goes on first make whatever is queued (see flushInput()). SDL's event queue holds
+    // 65535 events: a change that queued more at once lost the rest before, while now SDL's thread can take events out between the
     // messages. Main thread only.
     static abstract class InputSeries {
         /** Makes up to budget of the series' calls and returns how many it made. */
@@ -1008,9 +1043,14 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         }
     }
 
-    /** Makes every queued input call now: called before a native call that has to reach SDL when it is made, after the input before it.
-     *  A gamepad call that waits for SDL's joystick lock on the joystick thread is waited for, and the ones after it are made here, waiting
-     *  for the lock as they did before (see JoystickCall). */
+    /** Makes every queued input call now: called before a native call that SDL has to have handled, after the input before it, before
+     *  Android goes on: SDLSurface.surfaceDestroyed(), as SDL must let go of the surface, and be paused, before it returns, and onDestroy(),
+     *  before SDL quits. A gamepad call that waits for SDL's joystick lock on the joystick thread is waited for, and the ones after it are
+     *  made here, waiting for the lock as they did before (see JoystickCall); the rest of a long text change is made at once. Every other
+     *  lifecycle call goes through queueInput() instead: the focus changes, pauses and resumes, configuration changes, memory warnings,
+     *  permission and file dialog answers and the surface's creation and changes, which made all that queued input here, waited here for
+     *  a joystick call while HIDAPI held SDL's joystick lock to set a USB gamepad up (seconds for a device that doesn't answer), with the
+     *  input that came meanwhile timing out behind it. */
     static void flushInput() {
         while (!mInputQueue.isEmpty() && mInputNested == null && !mInputSeriesRunning) {
             runQueuedInput(Integer.MAX_VALUE, true);
@@ -2604,9 +2644,14 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        boolean result = (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED);
-        flushInput();
-        nativePermissionResult(requestCode, result);
+        final boolean result = (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+        // Through SDL's input queue, after the input that came before it, see queueInput().
+        queueInput(new Runnable() {
+            @Override
+            public void run() {
+                nativePermissionResult(requestCode, result);
+            }
+        });
     }
 
     /**
