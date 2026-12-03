@@ -794,7 +794,7 @@ class sound_pool {
 			@current = @items[i];
 			if (current.looping == false and @current.handle == null)
 				continue;
-			if (current.looping == false and current.handle.playing == false)
+			if (current.looping == false and current.handle.playing == false and current.paused == false and current.persistent == false) // A paused or persistent sound is kept too: left out, the updates and lookups that stop at highest_slot missed it, and it no longer followed the listener.
 				continue;
 			highest_slot = i;
 		}
