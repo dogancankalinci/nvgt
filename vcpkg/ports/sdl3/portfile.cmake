@@ -23,6 +23,7 @@ vcpkg_from_github(
         android-clipboard-state-changes-under-a-lock.patch
         android-hidapi-java-handler-holders-counted-per-reference.patch
         android-ui-natives-use-window-and-device-under-a-lock.patch
+        android-input-not-delivered-while-video-quits.patch
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" SDL_STATIC)

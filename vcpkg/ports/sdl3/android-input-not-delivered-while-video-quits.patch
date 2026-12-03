@@ -1,0 +1,217 @@
+diff --git a/src/core/android/SDL_android.c b/src/core/android/SDL_android.c
+index 1975808..77345b0 100644
+--- a/src/core/android/SDL_android.c
++++ b/src/core/android/SDL_android.c
+@@ -1516,14 +1516,69 @@ retry:
+     SDL_UnlockMutex(Android_ActivityMutex);
+ }
+ 
++/* SDL_VideoQuit() frees the touch devices, the mouse's state and the keyboards with their keymap (SDL_QuitTouch(), SDL_QuitMouse(),
++ * SDL_QuitKeyboard()) before it destroys the window, and with no lock Java's threads take, while the UI thread's input natives below still
++ * found the window and went on into that state, as did the keyboard key of a gamepad SDL hasn't opened (Android_SendJavaKeyboardKey(), on
++ * the UI thread or the joystick input one): a key, touch, mouse or pen event, a focus change or a simulated key that came just then read
++ * and wrote freed memory, which ends the app. NVGT's destroy_window() quits the video subsystem, and its exit SDL as a whole, while the
++ * activity is still up. SDL_VideoQuit() now marks the video device quitting with the activity lock and the clipboard lock held (here),
++ * before any of that goes, and these natives, which hold one of the two, hand nothing to SDL once it is marked (a pinch too, which comes
++ * with the touches), as SDL itself posts no window or display event then ("Only post if we are not currently quitting",
++ * SDL_windowevents.c): with the lock taken, none of them is still in that state as it goes. Input that comes while the window goes reaches
++ * no window, as input that comes after it doesn't. */
++void Android_BeginVideoQuit(void)
++{
++    SDL_VideoDevice *device = SDL_GetVideoDevice();
++
++    Android_LockActivityMutex();
++    SDL_LockClipboard();
++    if (device) {
++        device->is_quitting = true;
++    }
++    SDL_UnlockClipboard();
++    Android_UnlockActivityMutex();
++}
++
++// Whether SDL_VideoQuit() has begun, see Android_BeginVideoQuit(). Called with the clipboard lock held, under which the device stays.
++static bool Android_VideoQuitting(void)
++{
++    SDL_VideoDevice *device = SDL_GetVideoDevice();
++    return device && device->is_quitting;
++}
++
++/* The window the UI thread's input goes to: Android_Window, unless SDL_VideoQuit() has begun (see Android_BeginVideoQuit()). Called with the
++ * activity lock held, under which the window, and so the video device that made it, stays. */
++static SDL_Window *Android_InputWindow(void)
++{
++    if (Android_Window) {
++        SDL_VideoDevice *device = SDL_GetVideoDevice();
++        if (device && device->is_quitting) {
++            return NULL;
++        }
++    }
++    return Android_Window;
++}
++
++// A keyboard key Java's threads deliver with no lock of the video subsystem held (a gamepad key SDL hasn't opened a gamepad for, see
++// SDL_sysjoystick.c): with the clipboard lock, and not while SDL_VideoQuit() frees the keyboards, see Android_BeginVideoQuit().
++void Android_SendJavaKeyboardKey(Uint64 timestamp, SDL_KeyboardID keyboardID, int rawcode, SDL_Scancode scancode, bool down)
++{
++    SDL_LockClipboard();
++    if (!Android_VideoQuitting()) {
++        SDL_SendKeyboardKey(timestamp, keyboardID, rawcode, scancode, down);
++    }
++    SDL_UnlockClipboard();
++}
++
+ /* The UI thread's natives below that use SDL's window or video device without the activity lock (the screen keyboard's state, text input,
+  * the system theme) hold the clipboard lock while they do, see SDL_LockClipboard(): SDL_VideoQuit() frees the video device with it held,
+  * and Android_DestroyWindow() takes it before the window can be freed, so with it held the device and the window these natives find are
+  * there, or else NULL, while they use them. Without it, a native that had read the window, the keyboard focus or the device just before
+  * the window or the video subsystem went (NVGT's destroy_window() quits the video subsystem) wrote to freed memory, which ends the app. The
+  * other threads hold the clipboard lock only to change the clipboard's few fields (SDL_clipboard.c, with the app's clipboard data callbacks,
+- * which are SDL's own text ones for NVGT) and to free the window or the device, so the UI thread doesn't wait for long here, nor for the
+- * activity lock as the input natives do. Nothing that holds the clipboard lock takes the activity lock (Android_DestroyWindow() takes them in
++ * which are SDL's own text ones for NVGT), to free the window or the device and, on Java's joystick input thread, to deliver a gamepad key
++ * as a keyboard key (Android_SendJavaKeyboardKey()), so the UI thread doesn't wait for long here, nor for the activity lock as the input
++ * natives do. Nothing that holds the clipboard lock takes the activity lock (Android_DestroyWindow() takes them in
+  * the other order), so neither waits for the other. */
+ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeScreenKeyboardShown)(JNIEnv *env, jclass jcls)
+ {
+@@ -1546,7 +1601,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeKeyDown)(
+ {
+     SDL_LockMutex(Android_ActivityMutex);
+ 
+-    if (Android_Window) {
++    if (Android_InputWindow()) { // See Android_BeginVideoQuit()
+         Android_OnKeyDown(keycode);
+     }
+ 
+@@ -1560,7 +1615,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeKeyUp)(
+ {
+     SDL_LockMutex(Android_ActivityMutex);
+ 
+-    if (Android_Window) {
++    if (Android_InputWindow()) { // See Android_BeginVideoQuit()
+         Android_OnKeyUp(keycode);
+     }
+ 
+@@ -1600,7 +1655,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeTouch)(
+ {
+     SDL_LockMutex(Android_ActivityMutex);
+ 
+-    Android_OnTouch(Android_Window, touch_device_id_in, pointer_finger_id_in, action, x, y, p);
++    Android_OnTouch(Android_InputWindow(), touch_device_id_in, pointer_finger_id_in, action, x, y, p); // See Android_BeginVideoQuit()
+ 
+     SDL_UnlockMutex(Android_ActivityMutex);
+ }
+@@ -1611,7 +1666,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePinchStart)(
+ {
+     SDL_LockMutex(Android_ActivityMutex);
+ 
+-    if (Android_Window) {
++    if (Android_InputWindow()) { // See Android_BeginVideoQuit()
+         SDL_SendPinch(SDL_EVENT_PINCH_BEGIN, 0, Android_Window, 0);
+     }
+ 
+@@ -1623,7 +1678,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePinchUpdate)(
+ {
+     SDL_LockMutex(Android_ActivityMutex);
+ 
+-    if (Android_Window) {
++    if (Android_InputWindow()) { // See Android_BeginVideoQuit()
+         SDL_SendPinch(SDL_EVENT_PINCH_UPDATE, 0, Android_Window, scale);
+     }
+ 
+@@ -1635,7 +1690,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePinchEnd)(
+ {
+     SDL_LockMutex(Android_ActivityMutex);
+ 
+-    if (Android_Window) {
++    if (Android_InputWindow()) { // See Android_BeginVideoQuit()
+         SDL_SendPinch(SDL_EVENT_PINCH_END, 0, Android_Window, 0);
+     }
+ 
+@@ -1649,7 +1704,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeMouse)(
+ {
+     SDL_LockMutex(Android_ActivityMutex);
+ 
+-    Android_OnMouse(Android_Window, button, action, x, y, relative);
++    Android_OnMouse(Android_InputWindow(), button, action, x, y, relative); // See Android_BeginVideoQuit()
+ 
+     SDL_UnlockMutex(Android_ActivityMutex);
+ }
+@@ -1661,7 +1716,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativePen)(
+ {
+     SDL_LockMutex(Android_ActivityMutex);
+ 
+-    Android_OnPen(Android_Window, pen_id_in, device_type, button, action, x, y, p);
++    Android_OnPen(Android_InputWindow(), pen_id_in, device_type, button, action, x, y, p); // See Android_BeginVideoQuit()
+ 
+     SDL_UnlockMutex(Android_ActivityMutex);
+ }
+@@ -1772,7 +1827,7 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(nativeFocusChanged)(
+ {
+     SDL_LockMutex(Android_ActivityMutex);
+ 
+-    if (Android_Window) {
++    if (Android_InputWindow()) { // See Android_BeginVideoQuit()
+         __android_log_print(ANDROID_LOG_VERBOSE, "SDL", "nativeFocusChanged()");
+         SDL_SendWindowEvent(Android_Window, (hasFocus ? SDL_EVENT_WINDOW_FOCUS_GAINED : SDL_EVENT_WINDOW_FOCUS_LOST), 0, 0);
+     }
+@@ -1798,7 +1853,9 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE_INPUT_CONNECTION(nativeGenerateScancod
+     jchar chUnicode)
+ {
+     SDL_LockClipboard(); // See onNativeScreenKeyboardShown(): the keyboard focus is a window
+-    SDL_SendKeyboardUnicodeKey(0, chUnicode);
++    if (!Android_VideoQuitting()) { // The keyboards and their keymap, see Android_BeginVideoQuit()
++        SDL_SendKeyboardUnicodeKey(0, chUnicode);
++    }
+     SDL_UnlockClipboard();
+ }
+ 
+diff --git a/src/core/android/SDL_android.h b/src/core/android/SDL_android.h
+index 95aabd8..220328f 100644
+--- a/src/core/android/SDL_android.h
++++ b/src/core/android/SDL_android.h
+@@ -61,6 +61,11 @@ void Android_UnlockSurfaceMutex(void);
+ 
+ void Android_SetAllowRecreateActivity(bool enabled);
+ 
++// Marks the video device quitting, for Java's threads to hand no more input to SDL, see SDL_android.c; called by SDL_VideoQuit().
++void Android_BeginVideoQuit(void);
++// SDL_SendKeyboardKey() for a key one of Java's threads delivers, see Android_BeginVideoQuit().
++void Android_SendJavaKeyboardKey(Uint64 timestamp, SDL_KeyboardID keyboardID, int rawcode, SDL_Scancode scancode, bool down);
++
+ // Interface from the SDL library into the Android Java activity
+ extern void Android_JNI_SetActivityTitle(const char *title);
+ extern void Android_JNI_SetWindowStyle(bool fullscreen);
+diff --git a/src/joystick/android/SDL_sysjoystick.c b/src/joystick/android/SDL_sysjoystick.c
+index 036e347..56b7f8e 100644
+--- a/src/joystick/android/SDL_sysjoystick.c
++++ b/src/joystick/android/SDL_sysjoystick.c
+@@ -271,7 +271,7 @@ static Sint64 Android_OnPad(Uint64 timestamp, int device_id, int keycode, int sc
+         if (item && item->joystick) {
+             SDL_SendJoystickButton(timestamp, item->joystick, button, down);
+         } else {
+-            SDL_SendKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, keycode, button_to_scancode(button), down);
++            Android_SendJavaKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, keycode, button_to_scancode(button), down); // Not while video quits, see SDL_android.c
+         }
+         SDL_UnlockJoysticks();
+         return ANDROID_JOYSTICK_CALL_MADE;
+diff --git a/src/video/SDL_video.c b/src/video/SDL_video.c
+index 7623fda..4585b0f 100644
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -4677,7 +4677,15 @@ void SDL_VideoQuit(void)
+         return;
+     }
+ 
++#ifdef SDL_PLATFORM_ANDROID
++    {
++        // Marked with the locks Java's threads hand their input to SDL with held, before the input state goes below, see SDL_android.c
++        extern void Android_BeginVideoQuit(void);
++        Android_BeginVideoQuit();
++    }
++#else
+     _this->is_quitting = true;
++#endif
+ 
+     // Halt event processing before doing anything else
+ #if 0 // This was moved to the end to fix a memory leak
