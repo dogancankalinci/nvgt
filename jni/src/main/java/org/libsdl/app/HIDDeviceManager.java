@@ -206,10 +206,17 @@ public class HIDDeviceManager {
         filter.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
         filter.addAction(HIDDeviceManager.ACTION_USB_PERMISSION);
         if (mUsbThread == null) {
-            mUsbThread = new android.os.HandlerThread("SDLHidUsb");
-            mUsbThread.start();
+            android.os.HandlerThread thread = new android.os.HandlerThread("SDLHidUsb");
+            try {
+                thread.start();
+                mUsbThread = thread;
+            } catch (OutOfMemoryError | RuntimeException e) {
+                // No thread could be started (the process is at its thread limit), which ended initialize() with the error before
+                // any USB device was listed: the broadcasts are handled on the main thread then, as before (a null Handler).
+                Log.w(TAG, "Unable to start the USB broadcast thread", e);
+            }
         }
-        Handler usbHandler = new Handler(mUsbThread.getLooper());
+        Handler usbHandler = mUsbThread != null ? new Handler(mUsbThread.getLooper()) : null;
         if (Build.VERSION.SDK_INT >= 33) { /* Android 13.0 (TIRAMISU) */
             mContext.registerReceiver(mUsbBroadcast, filter, null, usbHandler, Context.RECEIVER_EXPORTED);
         } else {

@@ -260,7 +260,8 @@ public class SDLControllerManager
         if (mPollPending.getAndSet(true)) {
             return;
         }
-        getPollHandler().post(new Runnable() {
+        // Made here, as before, when no thread can be started (see SDLActivity.newThreadHandler()).
+        SDLActivity.runOn(getPollHandler(), new Runnable() {
             @Override
             public void run() {
                 mPollPending.set(false);
@@ -274,9 +275,7 @@ public class SDLControllerManager
 
     private static synchronized android.os.Handler getPollHandler() {
         if (mPollHandler == null) {
-            android.os.HandlerThread thread = new android.os.HandlerThread("SDLInputDevices");
-            thread.start();
-            mPollHandler = new android.os.Handler(thread.getLooper());
+            mPollHandler = SDLActivity.newThreadHandler("SDLInputDevices");
         }
         return mPollHandler;
     }

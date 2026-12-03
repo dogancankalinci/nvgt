@@ -915,11 +915,32 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     static Handler getImeHandler() {
         if (mImeHandler == null) {
-            android.os.HandlerThread thread = new android.os.HandlerThread("SDLIme");
-            thread.start();
-            mImeHandler = new Handler(thread.getLooper());
+            mImeHandler = newThreadHandler("SDLIme");
         }
         return mImeHandler;
+    }
+
+    /** A Handler of a thread started for it, or null when no thread can be started: Thread.start() throws OutOfMemoryError when the process
+     *  is at its limit of threads or of memory for their stacks, which ended the app wherever one of the threads below was first needed. The
+     *  work is then done where it was asked for, as it was before it had a thread of its own (see runOn()), and a later call tries again. */
+    static Handler newThreadHandler(String name) {
+        android.os.HandlerThread thread = new android.os.HandlerThread(name);
+        try {
+            thread.start();
+        } catch (OutOfMemoryError | RuntimeException e) {
+            Log.w(TAG, "Unable to start the thread " + name, e);
+            return null;
+        }
+        return new Handler(thread.getLooper());
+    }
+
+    /** Runs the work on the handler's thread, or here without a handler (see newThreadHandler()). */
+    static void runOn(Handler handler, Runnable work) {
+        if (handler != null) {
+            handler.post(work);
+        } else {
+            work.run();
+        }
     }
 
     // The native input calls made on the main thread, in the order they came. A long change of the text (a paste, a long deletion)
@@ -1058,17 +1079,16 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     private static Handler getJoystickHandler() {
         if (mJoystickHandler == null) {
-            android.os.HandlerThread thread = new android.os.HandlerThread("SDLJoystickInput");
-            thread.start();
-            mJoystickHandler = new Handler(thread.getLooper());
+            mJoystickHandler = newThreadHandler("SDLJoystickInput");
         }
         return mJoystickHandler;
     }
 
-    // Hands the call at the head of the queue to the joystick thread, which drains the queue again once it is made.
+    // Hands the call at the head of the queue to the joystick thread, which drains the queue again once it is made; made here, waiting, when
+    // no thread can be started (see newThreadHandler()).
     private static void startJoystickCall(final JoystickCall call) {
         call.mStarted = true;
-        getJoystickHandler().post(new Runnable() {
+        runOn(getJoystickHandler(), new Runnable() {
             @Override
             public void run() {
                 try {
@@ -1379,7 +1399,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
                     // The hide itself on the keyboard thread (see getImeHandler()), asked for after the focus moved: moving the focus
                     // takes InputMethodManager's lock on this thread, which the hide holds while it waits for the system.
-                    getImeHandler().post(new Runnable() {
+                    runOn(getImeHandler(), new Runnable() {
                         @Override
                         public void run() {
                             try {
@@ -1629,7 +1649,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         final Activity activity = mSingleton;
         final int requested = req;
         mOrientationSet = req;
-        getOrientationHandler().post(new Runnable() {
+        runOn(getOrientationHandler(), new Runnable() {
             @Override
             public void run() {
                 try {
@@ -1649,9 +1669,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     private static synchronized Handler getOrientationHandler() {
         if (mOrientationHandler == null) {
-            android.os.HandlerThread thread = new android.os.HandlerThread("SDLOrientation");
-            thread.start();
-            mOrientationHandler = new Handler(thread.getLooper());
+            mOrientationHandler = newThreadHandler("SDLOrientation");
         }
         return mOrientationHandler;
     }
@@ -1920,7 +1938,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             }
 
             // The show itself on the keyboard thread, see getImeHandler().
-            getImeHandler().post(new Runnable() {
+            runOn(getImeHandler(), new Runnable() {
                 @Override
                 public void run() {
                     try {
@@ -2654,7 +2672,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             // Not on the UI thread: Toast.show() hands the toast to the notification service with a binder call that waits for its
             // answer. A toast is made and shown on whichever thread has a Looper (Toast takes Looper.myLooper(), on Android 5 to 16, and
             // a toast the app draws itself, before Android 11, is a window of that thread), so it gets a thread of its own.
-            getToastHandler().post(new OneShotTask(message, duration, gravity, xOffset, yOffset));
+            Handler toastHandler = getToastHandler();
+            if (toastHandler != null) {
+                toastHandler.post(new OneShotTask(message, duration, gravity, xOffset, yOffset));
+            } else {
+                // No thread could be started (see newThreadHandler()): on the UI thread, as before.
+                mSingleton.runOnUiThread(new OneShotTask(message, duration, gravity, xOffset, yOffset));
+            }
         } catch(Exception ex) {
             return false;
         }
@@ -2665,9 +2689,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     private static synchronized Handler getToastHandler() {
         if (mToastHandler == null) {
-            android.os.HandlerThread thread = new android.os.HandlerThread("SDLToast");
-            thread.start();
-            mToastHandler = new Handler(thread.getLooper());
+            mToastHandler = SDLActivity.newThreadHandler("SDLToast");
         }
         return mToastHandler;
     }
@@ -2845,7 +2867,7 @@ class SDLClipboardHandler implements
        // service, which can be slow enough to answer to be reported as not responding (see DialogUtils); this ran on the main
        // thread in onCreate. ClipboardManager takes listeners on any thread (Android 5 to 16) and still delivers the changes
        // through that Handler, so the listener is added on a thread of its own, see mListening.
-       Thread thread = new Thread(new Runnable() {
+       Runnable listen = new Runnable() {
            @Override
            public void run() {
                synchronized (SDLClipboardHandler.this) {
@@ -2861,9 +2883,15 @@ class SDLClipboardHandler implements
                    }
                }
            }
-       }, "SDLClipboard");
+       };
+       Thread thread = new Thread(listen, "SDLClipboard");
        thread.setDaemon(true);
-       thread.start();
+       try {
+           thread.start();
+       } catch (OutOfMemoryError | RuntimeException e) {
+           // No thread could be started (the process is at its thread limit): added here, as before.
+           listen.run();
+       }
     }
 
     public boolean clipboardHasText() {
