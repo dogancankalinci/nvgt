@@ -385,6 +385,7 @@ class sound_pool {
 					}
 					if (dimension > 2)
 						last_listener_z = listener_z;
+					items[slot].paused = !start_playing; // As below for a sound in earshot: unset, update() started it once the listener came near.
 					if (slot > highest_slot)
 						highest_slot = slot;
 					return slot;
