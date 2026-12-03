@@ -1370,6 +1370,8 @@ legacy_sound::~legacy_sound() {
 	if (hrtf_effect)
 		iplBinauralEffectRelease(&hrtf_effect);
 	hrtf_effect = NULL;
+	// From the environment too, once nothing plays it: close() detaches a loaded sound, but one from new_sound() never loaded, or whose load failed, stayed attached, its source in the simulator and the environment's reference never given back, which kept the environment and its thread running for good.
+	if (env) env->detach(this);
 }
 void sound_base::AddRef() {
 	asAtomicInc(RefCount);
@@ -2117,6 +2119,8 @@ legacy_mixer::~legacy_mixer() {
 	if (hrtf_effect)
 		iplBinauralEffectRelease(&hrtf_effect);
 	hrtf_effect = NULL;
+	// A mixer from sound_environment::new_mixer() leaves its environment here, its stream and the positioning DSP that read its source freed by Release(): nothing detached it, so its source stayed in the simulator and the environment, holding the reference attach() took, and its thread ran for good.
+	if (env) env->detach(this);
 }
 
 void legacy_mixer::AddRef() {
