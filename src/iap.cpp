@@ -47,6 +47,7 @@ iap_shared_state g_iap;
 #include <Poco/Exception.h>
 #include <string_view>
 #include "android.h" // from_jstring, to_jstring, android_find_app_class
+#include <unistd.h> // gettid(), getpid()
 
 static jclass     g_billing_class         = nullptr;
 static jmethodID  g_mid_is_available      = nullptr;
@@ -422,7 +423,10 @@ static bool iap_android_run_op(const jmethodID& method, const std::string& purch
 	env->DeleteLocalRef(js);
 	bool threw = jni_check_and_store_exception(env, context);
 	std::unique_lock<std::mutex> lk(g_iap.op_mtx);
-	if (!threw) g_iap.op_cv.wait_for(lk, std::chrono::seconds(15), [id] { return g_iap.op_results[id] >= 0; });
+	// Not on Android's UI thread (a permission callback NVGT could start no thread for runs there, see xplatform.cpp), where Play Billing
+	// answers (BillingManager's listeners): the wait there always ran out its 15 seconds and failed, holding up the app's input and drawing
+	// for as long. It fails at once there, unless the answer came already; one that comes later is dropped, as after the wait.
+	if (!threw && gettid() != getpid()) g_iap.op_cv.wait_for(lk, std::chrono::seconds(15), [id] { return g_iap.op_results[id] >= 0; });
 	bool ok = g_iap.op_results[id] == 1;
 	g_iap.op_results.erase(id);
 	return ok;
