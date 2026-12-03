@@ -590,21 +590,28 @@ static ma_result array_refusal(asIScriptContext* ctx) {
 }
 // Each with a reference of the caller's own, taken under the lock, as a list taken anew on another thread lets go of the one before.
 // On an audio thread, as in a processing callback, the lists as last taken, without listing the devices there, which held up the audio for milliseconds.
+// The empty list where none was taken yet, as when listing failed or on an audio thread before a script thread listed; checked under the lock as well, as a listing on another thread swaps the pointer, which was read unlocked.
 CScriptArray *get_sound_input_devices() {
-	if ((on_an_audio_thread() || !refresh_audio_devices()) && !g_sound_script_input_devices) {
-		return acquire_empty_device_list();
+	if (!on_an_audio_thread()) refresh_audio_devices();
+	{
+		std::lock_guard<std::mutex> lock(g_devices_mutex);
+		if (g_sound_script_input_devices) {
+			g_sound_script_input_devices->AddRef();
+			return g_sound_script_input_devices;
+		}
 	}
-	std::lock_guard<std::mutex> lock(g_devices_mutex);
-	g_sound_script_input_devices->AddRef();
-	return g_sound_script_input_devices;
+	return acquire_empty_device_list(); // Outside the lock, which the empty list doesn't need.
 }
 CScriptArray *get_sound_output_devices() {
-	if ((on_an_audio_thread() || !refresh_audio_devices()) && !g_sound_script_output_devices) {
-		return acquire_empty_device_list();
+	if (!on_an_audio_thread()) refresh_audio_devices();
+	{
+		std::lock_guard<std::mutex> lock(g_devices_mutex);
+		if (g_sound_script_output_devices) {
+			g_sound_script_output_devices->AddRef();
+			return g_sound_script_output_devices;
+		}
 	}
-	std::lock_guard<std::mutex> lock(g_devices_mutex);
-	g_sound_script_output_devices->AddRef();
-	return g_sound_script_output_devices;
+	return acquire_empty_device_list();
 }
 
 vector3 ma_vec3_to_vector3(const ma_vec3f &v) { return vector3(v.x, v.y, v.z); }
