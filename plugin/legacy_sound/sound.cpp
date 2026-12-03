@@ -1428,13 +1428,18 @@ void legacy_sound::Release() {
 }
 
 BOOL legacy_sound::load(const string& filename, legacy_pack* containing_pack, BOOL allow_preloads) {
+	// The script's reference to the pack, which this call owns (it is registered taking pack@, as stream() is): let go of on every return, the early ones too, which kept the pack for good.
+	struct pack_release {
+		legacy_pack* p;
+		~pack_release() { if (p) p->Release(); }
+	} given_pack{containing_pack};
 	if (!sound_initialized)
 		init_sound();
 	if (!sound_initialized)
 		return FALSE;
 	if (channel)
 		close();
-	if (strnicmp(filename.c_str(), "http://", 7) == 0 || strnicmp(filename.c_str(), "https:///", 8) == 0 || strnicmp(filename.c_str(), "ftp://", 6) == 0)
+	if (strnicmp(filename.c_str(), "http://", 7) == 0 || strnicmp(filename.c_str(), "https://", 8) == 0 || strnicmp(filename.c_str(), "ftp://", 6) == 0)
 		return load_url(filename);
 	channel = 0;
 	closing.store(false);
@@ -1537,7 +1542,6 @@ BOOL legacy_sound::load(const string& filename, legacy_pack* containing_pack, BO
 			channel = BASS_StreamCreateFileUser(STREAMFILE_NOBUFFER, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT, &prox, s);
 		}
 	}
-	if (containing_pack) containing_pack->Release();
 	return postload(filename);
 }
 
