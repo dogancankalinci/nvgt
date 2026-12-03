@@ -3092,43 +3092,68 @@ class SDLClipboardHandler implements
        }
     }
 
+    // SDL calls these on its callers' threads and checks no exception, which then stayed pending on that thread, into later JNI calls and up
+    // to the thread's end, where the VM takes it as uncaught and ends the app. The clipboard service throws when it fails or refuses a call:
+    // a clip over the binder transaction limit, either way (TransactionTooLargeException, rethrown as a RuntimeException from Android 7 on),
+    // or a system server that died. Each answers what SDL made of the failed call (no text, an empty one, a text taken as set) without it.
     public boolean clipboardHasText() {
-        if (Build.VERSION.SDK_INT >= 28 /* Android 9 (P) */) {
-            return mClipMgr.hasPrimaryClip();
-        } else {
-            return mClipMgr.hasText();
+        try {
+            if (Build.VERSION.SDK_INT >= 28 /* Android 9 (P) */) {
+                return mClipMgr.hasPrimaryClip();
+            } else {
+                return mClipMgr.hasText();
+            }
+        } catch (RuntimeException e) {
+            Log.w("SDL", "Unable to ask the clipboard for text", e);
+            return false;
         }
     }
 
     public String clipboardGetText() {
-        ClipData clip = mClipMgr.getPrimaryClip();
-        if (clip != null) {
-            ClipData.Item item = clip.getItemAt(0);
-            if (item != null) {
-                CharSequence text = item.getText();
-                if (text != null) {
-                    return text.toString();
+        try {
+            ClipData clip = mClipMgr.getPrimaryClip();
+            if (clip != null) {
+                ClipData.Item item = clip.getItemAt(0);
+                if (item != null) {
+                    CharSequence text = item.getText();
+                    if (text != null) {
+                        return text.toString();
+                    }
                 }
             }
+        } catch (RuntimeException e) {
+            Log.w("SDL", "Unable to get the clipboard text", e);
         }
         return null;
     }
 
+    // The change listener, taken off for the change, also goes back when the change fails: it stayed off, and later changes made by other
+    // apps were never reported.
     public synchronized void clipboardSetText(String string) {
-        mClipMgr.removePrimaryClipChangedListener(this);
-        if (string.isEmpty()) {
-            if (Build.VERSION.SDK_INT >= 28 /* Android 9 (P) */) {
-                mClipMgr.clearPrimaryClip();
+        try {
+            mClipMgr.removePrimaryClipChangedListener(this);
+            if (string.isEmpty()) {
+                if (Build.VERSION.SDK_INT >= 28 /* Android 9 (P) */) {
+                    mClipMgr.clearPrimaryClip();
+                } else {
+                    ClipData clip = ClipData.newPlainText(null, "");
+                    mClipMgr.setPrimaryClip(clip);
+                }
             } else {
-                ClipData clip = ClipData.newPlainText(null, "");
+                ClipData clip = ClipData.newPlainText(null, string);
                 mClipMgr.setPrimaryClip(clip);
             }
-        } else {
-            ClipData clip = ClipData.newPlainText(null, string);
-            mClipMgr.setPrimaryClip(clip);
+        } catch (RuntimeException e) {
+            Log.w("SDL", "Unable to set the clipboard text", e);
         }
-        mClipMgr.addPrimaryClipChangedListener(this);
-        mListening = true;
+        try {
+            mClipMgr.addPrimaryClipChangedListener(this);
+            mListening = true;
+        } catch (RuntimeException e) {
+            // The next clipboardSetText() adds it again.
+            Log.w("SDL", "Unable to listen for clipboard changes", e);
+            mListening = false;
+        }
     }
 
     @Override
