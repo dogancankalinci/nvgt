@@ -209,6 +209,7 @@ vcpkg_from_github(
         fix-accessor-operand-variables.patch
         fix-compound-accessor-value-variable.patch
         fix-assignment-rvalue-variable.patch
+        fix-compound-value-accessor-lvalue-variables.patch
 )
 
 vcpkg_cmake_configure(

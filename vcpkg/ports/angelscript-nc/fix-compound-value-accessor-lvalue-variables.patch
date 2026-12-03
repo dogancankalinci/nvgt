@@ -1,0 +1,29 @@
+diff --git a/sdk/angelscript/source/as_compiler.cpp b/sdk/angelscript/source/as_compiler.cpp
+index 4b3e2f9..cb05908 100644
+--- a/sdk/angelscript/source/as_compiler.cpp
++++ b/sdk/angelscript/source/as_compiler.cpp
+@@ -15126,13 +15126,21 @@ int asCCompiler::ProcessPropertyGetSetAccessor(asCExprContext *ctx, asCExprConte
+ 		// function the value calls (a[0].x += f()), and the set accessor wrote to freed memory.
+ 		if( materializeUnsafeRef )
+ 		{
+-			if( ProcessPropertyGetAccessor(rctx, errNode) < 0 )
+-				return -1;
+-			if( rctx->type.dataType.IsPrimitive() && !rctx->type.isConstant )
++			// ALTERED: with the left expression's variables reserved: its code, compiled before, runs after this (the value was
++			// moved ahead of it above), and the value's variable could be one the left expression uses on its own and
++			// overwrites: va[i + 1].p += obj.prop, with p a value type's accessor, computed the index in it and added that
++			// (102 for 108). The get accessor of the value can also keep a temporary until the end of the statement.
++			int l = int(reservedVariables.GetLength());
++			lctx->bc.GetVarsUsed(reservedVariables);
++			int r = ProcessPropertyGetAccessor(rctx, errNode);
++			if( r >= 0 && rctx->type.dataType.IsPrimitive() && !rctx->type.isConstant )
+ 			{
+ 				ConvertToVariable(rctx);
+ 				ctx->bc.AddCode(&rctx->bc);
+ 			}
++			reservedVariables.SetLength(l);
++			if( r < 0 )
++				return -1;
+ 		}
+ 
+ 		// Keep a reference to the object in a local variable
