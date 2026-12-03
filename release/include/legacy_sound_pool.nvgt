@@ -222,9 +222,13 @@ class sound_pool_item {
 		handle.set_volume(start_volume);
 		}
 		*/
-		if (rotation > 0) {
+		if (rotation > 0 and !y_is_elevation) {
 			float tmp_true_x = (cos(rotation) * (true_x - listener_x)) - (sin(rotation) * (true_y - listener_y)) + listener_x;
 			true_y = (sin(rotation) * (true_x - listener_x)) + (cos(rotation) * (true_y - listener_y)) + listener_y;
+			true_x = tmp_true_x;
+		} else if (rotation > 0) { // With y as the elevation, z is ahead, which the sound was given as its y above: turned in x and z, as the sound is. Turned in x and y, the pitch dropped for the wrong sounds once the listener turned.
+			float tmp_true_x = (cos(rotation) * (true_x - listener_x)) - (sin(rotation) * (true_z - listener_z)) + listener_x;
+			true_z = (sin(rotation) * (true_x - listener_x)) + (cos(rotation) * (true_z - listener_z)) + listener_z;
 			true_x = tmp_true_x;
 		}
 		float pitch = start_pitch;
