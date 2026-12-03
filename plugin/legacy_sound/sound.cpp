@@ -1743,9 +1743,15 @@ BOOL legacy_sound::push_string(const std::string& buffer, BOOL stream_end, int p
 
 BOOL legacy_sound::postload(const string& filename) {
 	LOCK_MIXER_GRAPH();
-	if (!channel)
+	if (!channel) {
+		// A load whose stream couldn't be made leaves nothing behind: a memory load left memstream pointing at the script's string, which the next push_memory()'s stream then read, freed by then, rather than what was pushed.
+		memstream = NULL;
+		memstream_size = 0;
+		memstream_pos = 0;
+		memstream_legacy_encrypt = false;
+		script_loading = FALSE;
 		return FALSE;
-	closing.store(false, std::memory_order_release); // every load path ends here, so a reused object is live again
+	}
 	silent_frames = 0;
 	BASS_ChannelGetInfo(channel, &channel_info);
 	loaded_filename = filename;
