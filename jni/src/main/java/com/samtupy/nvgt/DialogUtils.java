@@ -361,7 +361,13 @@ public final class DialogUtils {
 					activity.runOnUiThread(() -> showInfoBox(activity, caption, container, scroller, tv, shown, text, done));
 				}, "NVGT info box text");
 				thread.setDaemon(true);
-				thread.start();
+				try {
+					thread.start();
+				} catch (OutOfMemoryError | RuntimeException e) {
+					// No thread could be started (the process is at its thread limit): measured here, as before, rather than the error
+					// ending the app on this thread.
+					showInfoBox(activity, caption, container, scroller, tv, text, text, done);
+				}
 			} else {
 				showInfoBox(activity, caption, container, scroller, tv, text, text, done);
 			}
