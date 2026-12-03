@@ -122,6 +122,7 @@ public:
 		return stream ? stream->filesize : 0;
 	}
 	unsigned int size() {
+		std::lock_guard<std::mutex> g(streams_mutex); // As the other item readers (see open()).
 		return pack_items.size();
 	}
 	bool is_active() {
