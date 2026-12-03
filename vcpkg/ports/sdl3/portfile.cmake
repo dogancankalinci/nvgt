@@ -17,6 +17,7 @@ vcpkg_from_github(
         android-surface-changed-lock-only-to-recreate.patch
         android-joystick-calls-when-unlocked.patch
         hints-read-without-waiting-for-callbacks.patch
+        hidapi-hint-callbacks-without-waiting-for-joysticks.patch
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" SDL_STATIC)

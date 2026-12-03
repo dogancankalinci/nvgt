@@ -1,0 +1,100 @@
+diff --git a/src/joystick/hidapi/SDL_hidapi_ps4.c b/src/joystick/hidapi/SDL_hidapi_ps4.c
+index 188a40c..3a0250d 100644
+--- a/src/joystick/hidapi/SDL_hidapi_ps4.c
++++ b/src/joystick/hidapi/SDL_hidapi_ps4.c
+@@ -163,6 +163,7 @@ typedef struct
+     bool enhanced_mode;
+     bool enhanced_mode_available;
+     Uint8 report_interval;
++    SDL_AtomicInt sensor_rate_pending; // See SDL_PS4ReportIntervalHintChanged()
+     bool report_sensors;
+     bool report_touchpad;
+     bool report_battery;
+@@ -834,10 +835,16 @@ static void SDLCALL SDL_PS4ReportIntervalHintChanged(void *userdata, const char
+         ctx->report_interval = (Uint8)new_report_interval;
+ 
+         HIDAPI_DriverPS4_UpdateEffects(ctx, 0, false);
+-        SDL_LockJoysticks();
+-        SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_GYRO, (float)(1000 / ctx->report_interval));
+-        SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_ACCEL, (float)(1000 / ctx->report_interval));
+-        SDL_UnlockJoysticks();
++        /* Without waiting for the joystick lock, as this is a hint callback, see HIDAPI_UpdateDeviceProperties(): while another thread
++         * holds it the joystick gets the new rate at the next device update (HIDAPI_DriverPS4_UpdateDevice(), with that lock held). */
++        if (SDL_TryLockJoysticks()) {
++            SDL_SetAtomicInt(&ctx->sensor_rate_pending, 0);
++            SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_GYRO, (float)(1000 / ctx->report_interval));
++            SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_ACCEL, (float)(1000 / ctx->report_interval));
++            SDL_UnlockJoysticks();
++        } else {
++            SDL_SetAtomicInt(&ctx->sensor_rate_pending, 1);
++        }
+     }
+ }
+ 
+@@ -1317,6 +1324,15 @@ static bool HIDAPI_DriverPS4_UpdateDevice(SDL_HIDAPI_Device *device)
+         joystick = SDL_GetJoystickFromID(device->joysticks[0]);
+     }
+ 
++    if (SDL_GetAtomicInt(&ctx->sensor_rate_pending)) {
++        // Left by the report interval hint's callback while another thread held the joystick lock, see SDL_PS4ReportIntervalHintChanged()
++        SDL_SetAtomicInt(&ctx->sensor_rate_pending, 0);
++        if (ctx->joystick) {
++            SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_GYRO, (float)(1000 / ctx->report_interval));
++            SDL_PrivateJoystickSensorRate(ctx->joystick, SDL_SENSOR_ACCEL, (float)(1000 / ctx->report_interval));
++        }
++    }
++
+     while ((size = SDL_hid_read_timeout(device->dev, data, sizeof(data), 0)) > 0) {
+ #ifdef DEBUG_PS4_PROTOCOL
+         HIDAPI_DumpPacket("PS4 packet: size = %d", data, size);
+diff --git a/src/joystick/hidapi/SDL_hidapijoystick.c b/src/joystick/hidapi/SDL_hidapijoystick.c
+index 0389503..cd5e30c 100644
+--- a/src/joystick/hidapi/SDL_hidapijoystick.c
++++ b/src/joystick/hidapi/SDL_hidapijoystick.c
+@@ -878,11 +878,21 @@ static void HIDAPI_UpdateJoystickProperties(SDL_HIDAPI_Device *device, SDL_Joyst
+     }
+ }
+ 
+-void HIDAPI_UpdateDeviceProperties(SDL_HIDAPI_Device *device)
++void HIDAPI_UpdateDeviceProperties(SDL_HIDAPI_Device *device) SDL_NO_THREAD_SAFETY_ANALYSIS
+ {
+     int i;
+ 
+-    SDL_LockJoysticks();
++    /* Without waiting for the joystick lock: hint callbacks call this (the player LED hints, the enhanced reports hint), and they run with
++     * SDL_hints.c's callbacks lock held, which a thread holding the joystick lock waits for to add or remove a hint callback, as HIDAPI's
++     * drivers do as they open and close a joystick. A callback that waited here for the joystick lock then waited for good, and so did the
++     * threads that waited for either lock after it: any thread setting a hint, the joystick updates, and Android's UI thread with its
++     * gamepad events. While another thread holds the joystick lock the properties are brought up to date by the next device update, which
++     * holds it (HIDAPI_UpdateDevices()); a thread that holds it already, or finds it free, updates them now, as before. */
++    if (!SDL_TryLockJoysticks()) {
++        SDL_SetAtomicInt(&device->properties_pending, 1);
++        return;
++    }
++    SDL_SetAtomicInt(&device->properties_pending, 0);
+ 
+     for (i = 0; i < device->num_joysticks; ++i) {
+         SDL_Joystick *joystick = SDL_GetJoystickFromID(device->joysticks[i]);
+@@ -1454,6 +1464,10 @@ void HIDAPI_UpdateDevices(void)
+     // Prepare the existing device list
+     if (HIDAPI_StartUpdatingDevices()) {
+         for (device = SDL_HIDAPI_devices; device; device = device->next) {
++            if (SDL_GetAtomicInt(&device->properties_pending)) {
++                // Left by a hint callback while another thread held the joystick lock, see HIDAPI_UpdateDeviceProperties()
++                HIDAPI_UpdateDeviceProperties(device);
++            }
+             if (device->parent) {
+                 continue;
+             }
+diff --git a/src/joystick/hidapi/SDL_hidapijoystick_c.h b/src/joystick/hidapi/SDL_hidapijoystick_c.h
+index 6129441..3f32c55 100644
+--- a/src/joystick/hidapi/SDL_hidapijoystick_c.h
++++ b/src/joystick/hidapi/SDL_hidapijoystick_c.h
+@@ -102,6 +102,7 @@ typedef struct SDL_HIDAPI_Device
+     SDL_Mutex *dev_lock;
+     SDL_hid_device *dev;
+     SDL_AtomicInt rumble_pending;
++    SDL_AtomicInt properties_pending; // See HIDAPI_UpdateDeviceProperties()
+     int num_joysticks;
+     SDL_JoystickID *joysticks;
+ 
