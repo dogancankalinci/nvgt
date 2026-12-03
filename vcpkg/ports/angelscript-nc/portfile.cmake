@@ -208,6 +208,7 @@ vcpkg_from_github(
         fix-global-handle-uninit-under-lock.patch
         fix-accessor-operand-variables.patch
         fix-compound-accessor-value-variable.patch
+        fix-assignment-rvalue-variable.patch
 )
 
 vcpkg_cmake_configure(

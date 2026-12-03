@@ -1,0 +1,32 @@
+diff --git a/sdk/angelscript/source/as_compiler.cpp b/sdk/angelscript/source/as_compiler.cpp
+index 8a339a0..4b3e2f9 100644
+--- a/sdk/angelscript/source/as_compiler.cpp
++++ b/sdk/angelscript/source/as_compiler.cpp
+@@ -10683,7 +10683,15 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+ 			asCDataType dt = lctx->type.dataType;
+ 			dt.MakeReference(false);
+ 
++			// ALTERED: with the variables of the lvalue reserved. The right side's code runs first and its handle stays in the
++			// variable PrepareArgument puts it in (a copy of a global or member handle, a property's result) while the lvalue's
++			// code runs, which was compiled first: that variable could be one the lvalue's code uses on its own (a handle a
++			// function in the index returned), so @arr[index_of(same(h))] = g stored what the lvalue's code left there (null)
++			// instead of g, and g's reference copied into it leaked. PrepareForAssignment reserves them the same way.
++			int l = int(reservedVariables.GetLength());
++			lctx->bc.GetVarsUsed(reservedVariables);
+ 			int r = PrepareArgument(&dt, rctx, rexpr, false, asTM_INREF, true);
++			reservedVariables.SetLength(l);
+ 			if (r < 0) return r;
+ 			if( !dt.IsEqualExceptRefAndConst(rctx->type.dataType) )
+ 			{
+@@ -10792,7 +10800,11 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+ 			// A funcdef can be accessed by ref, but only as read-only
+ 			if( dt.IsFuncdef() && !dt.IsObjectHandle() )
+ 				dt.MakeReadOnly(true);
++			// ALTERED: with the variables of the lvalue reserved, see the handle assignment above
++			int l = int(reservedVariables.GetLength());
++			lctx->bc.GetVarsUsed(reservedVariables);
+ 			int r = PrepareArgument(&dt, rctx, rexpr, true, 1, !needConversion);
++			reservedVariables.SetLength(l);
+ 			if( r < 0 )
+ 				return -1;
+ 			if( !dt.IsEqualExceptRefAndConst(rctx->type.dataType) )
