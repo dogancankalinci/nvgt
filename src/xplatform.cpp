@@ -257,6 +257,7 @@ struct android_permission_request_callback_data {
 	std::string permission; // The answer kept for the main thread, see android_permission_request_callback.
 	const std::thread::id requester; // The thread that asked.
 	bool own_thread = false; // Run on a thread started for it, whose AngelScript data execute() frees.
+	bool abandoned = false; // Without a callback, not waited for (see request_android_permission()): the answer only frees the data. UI thread only.
 	android_permission_request_callback_data(asIScriptFunction* func, const std::string& callback_data) : func(func), with_callback(func != nullptr), callback_data(callback_data), was_granted(false), requester(std::this_thread::get_id()) {}
 	void execute(std::string permission, bool granted) {
 		was_granted = granted;
@@ -382,8 +383,12 @@ static void android_permission_request_run_on_own_thread(android_permission_requ
 }
 void android_permission_request_callback(void* raw_data, const char* permission, bool granted) {
 	android_permission_request_callback_data* data = reinterpret_cast<android_permission_request_callback_data*>(raw_data);
-	// Without a callback, request_android_permission waits for the answer and frees the data.
+	// Without a callback, request_android_permission waits for the answer and frees the data, unless it couldn't wait for it.
 	if (!data->with_callback) {
+		if (data->abandoned) {
+			delete data;
+			return;
+		}
 		data->execute(permission, granted);
 		return;
 	}
@@ -437,7 +442,15 @@ bool request_android_permission(const std::string& permission, asIScriptFunction
 		return false;
 	}
 	if (!callback) {
-		data->completed.wait();
+		if (gettid() != getpid()) data->completed.wait();
+		else if (!data->completed.tryWait(0)) {
+			// On Android's UI thread (a permission callback NVGT could start no thread for runs there, see above), where the answer comes
+			// (SDLActivity.onRequestPermissionsResult()) only after this returns, unless SDL gave it at once (a permission granted already):
+			// the wait never ended, and the app stopped responding for good. The request goes on, and the call answers false (not granted
+			// now), as for a request SDL couldn't submit; its answer, on this same thread later, only frees the request's data.
+			data->abandoned = true;
+			return false;
+		}
 		result = data->was_granted;
 		delete data;
 	}

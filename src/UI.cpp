@@ -334,6 +334,15 @@ void nvgt_file_dialog_callback(void* user, const char* const * files, int filter
 }
 enum simple_file_dialog_type {DIALOG_TYPE_OPEN, DIALOG_TYPE_SAVE, DIALOG_TYPE_FOLDER};
 std::string simple_file_dialog(const std::string& filters, const std::string& default_location, simple_file_dialog_type type) {
+	#ifdef __ANDROID__
+	if (gettid() == getpid()) {
+		// On Android's UI thread (a permission callback NVGT could start no thread for runs there, see xplatform.cpp), where the picker's
+		// answer comes (SDLActivity.onActivityResult()): the wait below never ended, and the app stopped responding for good. It fails as a
+		// picker that can't start does.
+		alert("Open file error", "A file dialog can't be shown and waited for on Android's UI thread.");
+		return "";
+	}
+	#endif
 	// We need to parse the filters provided by the user. Format is name:extension_wildcard1;extension_wildcard2|name:ext1;ext2|etc files:etc
 	Poco::StringTokenizer filterstrings(filters, "|");
 	std::vector<SDL_DialogFileFilter> filter_objects;
