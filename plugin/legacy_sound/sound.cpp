@@ -2027,6 +2027,7 @@ float legacy_sound::get_volume_alt() {
 BOOL legacy_sound::set_pan(float pan) {
 	if (!channel)
 		return FALSE;
+	if (!std::isfinite(pan)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
 	if (pan < -1.0 || pan > 1.0)
 		return FALSE;
 	return BASS_ChannelSetAttribute(channel, BASS_ATTRIB_PAN, pan);
@@ -2038,6 +2039,7 @@ BOOL legacy_sound::set_pan_alt(float pan) {
 BOOL legacy_sound::slide_pan(float pan, unsigned int time) {
 	if (!channel)
 		return FALSE;
+	if (!std::isfinite(pan)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
 	if (pan < -1.0 || pan > 1.0)
 		return FALSE;
 	return BASS_ChannelSlideAttribute(channel, BASS_ATTRIB_PAN, pan, time);
@@ -2049,6 +2051,7 @@ BOOL legacy_sound::slide_pan_alt(float pan, unsigned int time) {
 BOOL legacy_sound::set_pitch(float pitch) {
 	if (!channel)
 		return FALSE;
+	if (!std::isfinite(pitch)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
 	if (pitch < 0.05 || pitch > 5.0) return false;
 	BASS_ChannelLock(channel, TRUE);
 	BOOL r = BASS_ChannelSetAttribute(channel, BASS_ATTRIB_FREQ, channel_info.freq * pitch);
@@ -2062,6 +2065,7 @@ BOOL legacy_sound::set_pitch_alt(float pitch) {
 BOOL legacy_sound::slide_pitch(float pitch, unsigned int time) {
 	if (!channel)
 		return FALSE;
+	if (!std::isfinite(pitch)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
 	if (pitch < 0.05 || pitch > 5.0) return false;
 	return BASS_ChannelSlideAttribute(channel, BASS_ATTRIB_FREQ, channel_info.freq * pitch, time);
 }
@@ -2072,6 +2076,7 @@ BOOL legacy_sound::slide_pitch_alt(float pitch, unsigned int time) {
 BOOL legacy_sound::set_volume(float volume) {
 	if (!channel)
 		return FALSE;
+	if (!std::isfinite(volume)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
 	if (volume < 0) volume = 0.0;
 	if (volume > 1) volume = 1.0;
 	if (output_mixer)
@@ -2086,6 +2091,7 @@ BOOL legacy_sound::set_volume_alt(float volume) {
 BOOL legacy_sound::slide_volume(float volume, unsigned int time) {
 	if (!channel)
 		return FALSE;
+	if (!std::isfinite(volume)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
 	if (volume < 0.0 || volume > 1.0)
 		return FALSE;
 	if (output_mixer)
@@ -2504,6 +2510,7 @@ float legacy_mixer::get_volume_alt() {
 BOOL legacy_mixer::set_pan(float pan) {
 	if (!channel)
 		return FALSE;
+	if (!std::isfinite(pan)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
 	if (pan < -1.0 || pan > 1.0)
 		return FALSE;
 	return BASS_ChannelSetAttribute(channel, BASS_ATTRIB_PAN, pan);
@@ -2515,6 +2522,7 @@ BOOL legacy_mixer::set_pan_alt(float pan) {
 BOOL legacy_mixer::slide_pan(float pan, unsigned int time) {
 	if (!channel)
 		return FALSE;
+	if (!std::isfinite(pan)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
 	if (pan < -1.0 || pan > 1.0)
 		return FALSE;
 	return BASS_ChannelSlideAttribute(channel, BASS_ATTRIB_PAN, pan, time);
@@ -2526,6 +2534,7 @@ BOOL legacy_mixer::slide_pan_alt(float pan, unsigned int time) {
 BOOL legacy_mixer::set_pitch(float pitch) {
 	if (!channel)
 		return FALSE;
+	if (!std::isfinite(pitch)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
 	if (pitch < 0.05 || pitch > 5.0)
 		return FALSE;
 	return BASS_ChannelSetAttribute(channel, BASS_ATTRIB_FREQ, 44100 * pitch);
@@ -2537,6 +2546,7 @@ BOOL legacy_mixer::set_pitch_alt(float pitch) {
 BOOL legacy_mixer::slide_pitch(float pitch, unsigned int time) {
 	if (!channel)
 		return FALSE;
+	if (!std::isfinite(pitch)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
 	if (pitch < 0.05 || pitch > 5.0)
 		return FALSE;
 	return BASS_ChannelSlideAttribute(channel, BASS_ATTRIB_FREQ, 44100 * pitch, time);
@@ -2548,6 +2558,7 @@ BOOL legacy_mixer::slide_pitch_alt(float pitch, unsigned int time) {
 BOOL legacy_mixer::set_volume(float volume) {
 	if (!channel)
 		return FALSE;
+	if (!std::isfinite(volume)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
 	if (volume < 0) volume = 0.0;
 	if (volume > 1) volume = 1.0;
 	return BASS_ChannelSetAttribute(channel, BASS_ATTRIB_VOL, volume);
@@ -2559,6 +2570,7 @@ BOOL legacy_mixer::set_volume_alt(float volume) {
 BOOL legacy_mixer::slide_volume(float volume, unsigned int time) {
 	if (!channel)
 		return FALSE;
+	if (!std::isfinite(volume)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
 	if (volume < 0.0 || volume > 1.0)
 		return FALSE;
 	return BASS_ChannelSlideAttribute(channel, BASS_ATTRIB_VOL, volume, time);
