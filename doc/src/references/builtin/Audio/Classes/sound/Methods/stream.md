@@ -5,7 +5,7 @@ Open a sound from a file, decoding it a little at a time as it plays rather than
 
 ## Arguments:
 * const string&in filename: the file to open.
-* const pack_interface@ pack = sound_default_pack: the pack to load the file from, or null to load it from disk. By default `sound_default_pack` is used, which is null unless you have set it.
+* const pack_interface@ pack = sound_default_pack: the pack to load the file from; null, or a pack that isn't open, loads it from disk. By default `sound_default_pack` is used, which is null unless you have set it.
 
 ## Returns:
 bool: true if the file could be opened, false otherwise.

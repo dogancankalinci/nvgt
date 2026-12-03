@@ -2,7 +2,7 @@
 	The master volume of the default audio engine, in decibels.
 	float sound_master_volume;
 	## Remarks:
-		This volume applies on top of the volume of every sound and mixer played through the default audio engine. 0 is full volume and -100 is 100 decibels below it, as good as silent. Values above 0 or below -100 are ignored and leave the volume unchanged. Reading it gives more than 0 when the default engine's volume was raised past 1 through `audio_engine.set_volume()`, which this property can't set back, and NaN when there is no default engine to read, as when the sound system can't start.
+		This volume applies on top of the volume of every sound and mixer played through the default audio engine. 0 is full volume and -100 is 100 decibels below it, as good as silent. Values above 0 or below -100 are ignored and leave the volume unchanged. Reading it gives more than 0 when the default engine's volume was raised past 1 through `audio_engine.set_volume()`, which this property can't set back, and NaN when there is no default engine to read at that moment, as on an audio thread while another thread starts the sound system. Where the default engine can't be built at all, as on a machine without an output device, reading or setting it throws an exception, as `sound_default_engine` does.
 		Accessing this property starts the sound system if it isn't running yet, so it can be set at any time, including at the very start of your game.
 */
 

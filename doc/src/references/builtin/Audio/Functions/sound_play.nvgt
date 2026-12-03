@@ -11,10 +11,11 @@
 		* const pack_interface@ pack_file = sound_default_pack: the pack to load the sound from.
 		* bool autoplay = true: whether to start playing straight away.
 	## Returns:
-		sound@: the sound, or null if it could not be loaded, or if a position was given and the audio graph is too deep to position the sound there (see `mixer::set_position_3d()`), SOUNDSYSTEM_LAST_ERROR then being AUDIO_ERROR_STATE_TOO_BIG, rather than playing it unpositioned at full volume.
+		sound@: the sound, or null if it could not be loaded, if mix belongs to another engine (SOUNDSYSTEM_LAST_ERROR then being AUDIO_ERROR_STATE_INVALID_ARGS), or if a position was given and the audio graph is too deep to position the sound there (see `mixer::set_position_3d()`), SOUNDSYSTEM_LAST_ERROR then being AUDIO_ERROR_STATE_TOO_BIG, rather than playing it unpositioned at full volume.
 	## Remarks:
 		This is the same as `audio_engine::play()` on the default engine. The sound has `autoclose` turned on, so it plays to its end and then frees itself even if you don't keep the handle, which makes this the easiest way to play one off sound effects. Keep the handle if you need to stop or move the sound.
 		Passing the mixer of the object making the sound positions it with the object, see the remarks of the mixer class.
+		Like `sound_default_engine`, this throws an exception where the default engine can't be built, as on a machine without an output device.
 */
 
 // Example:

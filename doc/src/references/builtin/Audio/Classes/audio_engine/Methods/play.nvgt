@@ -11,7 +11,7 @@
 		* const pack_interface@ pack_file = sound_default_pack: the pack to load the sound from.
 		* bool autoplay = true: whether to start playing the sound immediately.
 	## Returns:
-		sound@: the sound, or null if it could not be loaded, or if a position was given and the audio graph is too deep to position the sound there (see `mixer::set_position_3d()`), SOUNDSYSTEM_LAST_ERROR then being AUDIO_ERROR_STATE_TOO_BIG, rather than playing it unpositioned at full volume.
+		sound@: the sound, or null if it could not be loaded, if mix belongs to another engine (SOUNDSYSTEM_LAST_ERROR then being AUDIO_ERROR_STATE_INVALID_ARGS), or if a position was given and the audio graph is too deep to position the sound there (see `mixer::set_position_3d()`), SOUNDSYSTEM_LAST_ERROR then being AUDIO_ERROR_STATE_TOO_BIG, rather than playing it unpositioned at full volume.
 	## Remarks:
 		The sound is closed automatically once it has finished playing, so this is the easiest way to play a sound effect that you don't need to control again. If you do need to stop, move or otherwise control the sound, keep the handle returned.
 */
