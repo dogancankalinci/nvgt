@@ -443,6 +443,12 @@ public:
 			}
 		} unwind{this, engine, defCtx, std::uncaught_exceptions(), true};
 		ref_values.assign(func->GetParamCount(), 0);
+		// Room for every entry the lists can get, made before anything is taken or made: a parameter adds at most one entry to value_args or
+		// ref_handles. Each entry was added after its reference was taken or its object made (AddRefScriptObject, CreateScriptObject,
+		// CreateScriptObjectCopy), and a list that couldn't grow (std::bad_alloc) left that reference or object out of what this object lets
+		// go of (see release_value_args): it was never let go of.
+		value_args.reserve(value_args.size() + func->GetParamCount());
+		ref_handles.reserve(ref_handles.size() + func->GetParamCount());
 		asIScriptFunction* decl_func = get_default_args_function(func); // A delegate's default arguments are its method's, see there.
 		for (unsigned int i = 0; i < func->GetParamCount(); i++) {
 			// In this context, param will be the argument as being received by the calling function and arg will be the argument as being passed to this async::call function.
