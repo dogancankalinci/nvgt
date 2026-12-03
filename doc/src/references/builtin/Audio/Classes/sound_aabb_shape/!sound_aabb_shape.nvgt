@@ -10,7 +10,7 @@
 		* float upper_range: how far it extends upwards, along positive z.
 	## Remarks:
 		Give the shape to a mixer or sound with `set_shape()`. The position given to `set_position_3d()` is then the point that the ranges are measured from, and the mixer is heard from the point of the box closest to the listener, which is updated whenever either of them moves. While the listener is inside the box the mixer is heard all around them, as though it was at their position.
-		A range that isn't a number is refused: the constructor throws, and setting a range property keeps the range it had, with SOUNDSYSTEM_LAST_ERROR set to AUDIO_ERROR_STATE_INVALID_ARGS. An infinite range is a box with no end in that direction.
+		A range that isn't a number counts as 0, so the box ends at the position in that direction, and reads back as it was set. An infinite range is a box with no end in that direction.
 		Shapes suit sounds that come from a whole area rather than a point, such as a river, a busy road, a crowd or the hum of machinery filling a room. Give each mixer a shape of its own rather than sharing one between several. For areas that aren't boxes, any physics_shape can be used instead, such as a sphere or a plane.
 */
 
