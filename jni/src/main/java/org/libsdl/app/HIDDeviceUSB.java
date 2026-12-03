@@ -149,7 +149,16 @@ class HIDDeviceUSB implements HIDDevice {
         // Start listening for input
         mRunning = true;
         mInputThread = new InputThread();
-        mInputThread.start();
+        try {
+            mInputThread.start();
+        } catch (OutOfMemoryError | RuntimeException e) {
+            // No thread could be started (the process is at its limit of threads, or of memory for their stacks): the error ended the
+            // app on the thread that handles the USB permission answers (see HIDDeviceManager.initializeUSB()), and failed openDevice()
+            // with the device left claimed. The device is let go of and the open fails, as it does for a device that can't be claimed.
+            Log.w(TAG, "Unable to start the input thread of USB device " + getDeviceName(), e);
+            close();
+            return false;
+        }
 
         return true;
     }
