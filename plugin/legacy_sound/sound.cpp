@@ -2271,11 +2271,13 @@ int legacy_mixer::set_fx(const std::string& fx, int idx) {
 			return -1;
 	}
 	vector<string> args;
-	string fxt=fx;
-	char* arg=strtok(&fxt.front(), ":");
-	while(arg) {
-		args.push_back(arg);
-		arg=strtok(NULL, ":");
+	// Split on ':' as strtok() split it, up to a NUL, empty pieces dropped, without its hidden state, which another script thread's set_fx() shared and moved on under this one.
+	const string fxt=fx.substr(0, fx.find('\0'));
+	for(size_t start=0; start<=fxt.size();) {
+		size_t end=fxt.find(':', start);
+		if(end==string::npos) end=fxt.size();
+		if(end>start) args.push_back(fxt.substr(start, end-start));
+		start=end+1;
 	}
 	if(args.size()<1)
 		return -1;
@@ -2299,8 +2301,10 @@ int legacy_mixer::set_fx(const std::string& fx, int idx) {
 	mixer_effect e;
 	e.type=0;
 	e.id[0]=0;
-	if(effect_id!="")
-		strncpy(e.id, effect_id.c_str(), 32);
+	if(effect_id!="") { // Terminated within the array: an id of 32 characters or more was left without its terminator, which the id comparisons then read past.
+		strncpy(e.id, effect_id.c_str(), sizeof(e.id)-1);
+		e.id[sizeof(e.id)-1]=0;
+	}
 	BYTE effect_settings[512];
 	// effects
 	if(args[0]=="i3DL2reverb"&&args.size()>12) {
