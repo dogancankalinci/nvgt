@@ -9,7 +9,7 @@ Get the contents of a file contained in a pack.
 * uint size: the number of bytes to read (see `pack::get_file_size` to read the entire file).
 
 ## Returns:
-string: the contents of the file.
+string: the contents of the file, or an empty string unless the pack is open in PACK_OPEN_MODE_READ.
 
 ## Remarks:
 This function allows you to read chunks of data from a file, as well as an entire file in one call. To facilitate this, the offset and size parameters are provided. offset is relative to the file being read E. 0 for the beginning of it. So to read a file in one chunk, you could execute:

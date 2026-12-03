@@ -13,7 +13,7 @@ Play a sound in 2 dimensions and return a slot.
 * float sound_x, sound_y: the coordinates of the sound in X, Y form.
 * double rotation: the listener's rotation (optional).
 * bool looping: should the sound play continuously?
-* bool persistent = false: should the sound be cleaned up once the sound is finished playing?
+* bool persistent = false: should the sound be kept, rather than cleaned up, once it has finished playing?
 
 ## Returns:
 int: the index of the sound which can be modified later, or -1 if error. This method may return -2 if the sound is out of earshot.

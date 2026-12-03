@@ -11,7 +11,7 @@ Play a sound in 3 dimensions and return a slot.
 * float sound_x, sound_y, sound_z: the coordinates of the sound in X, Y, Z form.
 * double rotation: the listener's rotation.
 * bool looping: should the sound play continuously?
-* bool persistent = false: should the sound be cleaned up once the sound is finished playing?
+* bool persistent = false: should the sound be kept, rather than cleaned up, once it has finished playing?
 
 ## Arguments (2):
 * string filename: the file to play.
@@ -20,7 +20,7 @@ Play a sound in 3 dimensions and return a slot.
 * vector sound_coordinate: the coordinates of the sound in vector form.
 * double rotation: the listener's rotation.
 * bool looping: should the sound play continuously?
-* bool persistent = false: should the sound be cleaned up once the sound is finished playing?
+* bool persistent = false: should the sound be kept, rather than cleaned up, once it has finished playing?
 
 ## Returns:
 int: the index of the sound which can be modified later, or -1 if error. This method may return -2 if the sound is out of earshot.

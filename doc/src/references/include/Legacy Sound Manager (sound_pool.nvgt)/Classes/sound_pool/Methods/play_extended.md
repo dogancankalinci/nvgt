@@ -16,7 +16,7 @@ Play a sound and return a slot. This method has many parameters that can be cust
 * float start_pan: the pan of the sound. -100 is left, 0 is middle, and 100 is right.
 * float start_volume: the volume of the sound. 0 is maximum and -100 is silent.
 * float start_pitch: the pitch of the sound.
-* bool persistent = false: should the sound be cleaned up once the sound is finished playing?
+* bool persistent = false: should the sound be kept, rather than cleaned up, once it has finished playing?
 * mixer@ mix = null: the mixer to attach to this sound.
 * string[]@ fx = null: effects to set. This pool ignores them, as the sound engine has no effect strings; they apply in legacy_sound_pool.nvgt.
 * bool start_playing = true: should the sound play the moment this function is executed?

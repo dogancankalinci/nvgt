@@ -7,13 +7,13 @@ Play a stationary sound and return a slot.
 ## Arguments (1):
 * string filename: the file to play.
 * bool looping: should the sound play continuously?
-* bool persistent = false: should the sound be cleaned up once the sound is finished playing?
+* bool persistent = false: should the sound be kept, rather than cleaned up, once it has finished playing?
 
 ## Arguments (2):
 * string filename: the file to play.
 * pack_interface@ packfile: the pack to use.
 * bool looping: should the sound play continuously?
-* bool persistent = false: should the sound be cleaned up once the sound is finished playing?
+* bool persistent = false: should the sound be kept, rather than cleaned up, once it has finished playing?
 
 ## Returns:
 int: the index of the sound which can be modified later, or -1 if error. A stationary sound has no position, so it is never out of earshot and this never returns -2.
