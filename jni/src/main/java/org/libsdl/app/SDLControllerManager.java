@@ -1233,7 +1233,7 @@ class SDLGenericMotionListener_API24 extends SDLGenericMotionListener_API14 {
 
 class SDLGenericMotionListener_API26 extends SDLGenericMotionListener_API24 {
     // Generic Motion (mouse hover, joystick...) events go here
-    private boolean mRelativeModeEnabled;
+    private volatile boolean mRelativeModeEnabled; // Set on SDL's thread, read on the main thread and the pointer capture one
 
     @Override
     boolean supportsRelativeMouse() {
@@ -1274,9 +1274,46 @@ class SDLGenericMotionListener_API26 extends SDLGenericMotionListener_API24 {
             return;
         }
 
+        if (Build.VERSION.SDK_INT <= 30 /* Android 11 (R) */) {
+            // Called on the main thread as the window gains the focus. Up to Android 11 the request is a binder call into the input manager
+            // service that waits for its answer (IInputManager.requestPointerCapture() became a oneway call in Android 12), which a slow
+            // system could hold long enough for the main thread to be reported as not responding. There ViewRootImpl takes it on any thread
+            // (Android 8 to 11: the window token of its AttachInfo, a final field, and the capture state it checks first), as SDL's thread
+            // makes it in setRelativeMouseEnabled(), so it is made on a thread of its own, which asks whether relative mode is still on as it
+            // runs. From Android 12 the call returns at once, and is made here as before. Without relative mode there is nothing to ask for.
+            if (!mRelativeModeEnabled) {
+                return;
+            }
+            SDLActivity.runOn(getPointerCaptureHandler(), new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        reclaimRelativeMouseModeNow();
+                    } catch (RuntimeException e) {
+                        // The view went from its window meanwhile (its AttachInfo set to null on the main thread): nothing to capture.
+                        Log.w("SDL", "Unable to reclaim the pointer capture", e);
+                    }
+                }
+            });
+            return;
+        }
+
+        reclaimRelativeMouseModeNow();
+    }
+
+    private void reclaimRelativeMouseModeNow() {
         if (mRelativeModeEnabled && !SDLActivity.isDeXMode()) {
             SDLActivity.getContentView().requestPointerCapture();
         }
+    }
+
+    private static android.os.Handler mPointerCaptureHandler;
+
+    private static synchronized android.os.Handler getPointerCaptureHandler() {
+        if (mPointerCaptureHandler == null) {
+            mPointerCaptureHandler = SDLActivity.newThreadHandler("SDLPointerCapture"); // Null when no thread starts: then made here, as before.
+        }
+        return mPointerCaptureHandler;
     }
 
     @Override
