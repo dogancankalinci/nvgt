@@ -16,6 +16,7 @@
 */
 
 #include "tonesynth.h"
+#include <atomic>
 #include <memory>
 #include <angelscript.h>
 #include <scriptarray.h>
@@ -217,11 +218,18 @@ sound* tone_synth::generate_sound() {
 	}
 	return s;
 }
+// The array type write_samples() makes, kept once looked up, which a script thread making a tone_synth does: get_array_type() takes the script build lock when a type isn't in its cache yet, and a first write_samples() in a processing callback held that engine's audio up for as long as another thread built a script.
+static std::atomic<asITypeInfo*> g_int16_array_type{nullptr};
+static asITypeInfo* int16_array_type() {
+	asITypeInfo* type = g_int16_array_type.load(std::memory_order_acquire);
+	if (!type && (type = get_array_type("int16[]"))) g_int16_array_type.store(type, std::memory_order_release);
+	return type;
+}
 CScriptArray* tone_synth::write_samples() {
 	std::lock_guard<std::recursive_mutex> lock(mtx);
 	int size = el_tonar_output_sample_count(gen);
 	if (size <= 0) return NULL;
-	CScriptArray* arr = CScriptArray::Create(get_array_type("int16[]"), size);
+	CScriptArray* arr = CScriptArray::Create(int16_array_type(), size);
 	asIScriptContext* ctx = asGetActiveContext();
 	if (!arr || (ctx && ctx->GetState() == asEXECUTION_EXCEPTION)) { // Made without its buffer, as on running out of memory, which the array's own calls then read through a null pointer; the script gets the array's exception.
 		if (arr) arr->Release();
@@ -258,6 +266,7 @@ int tone_synth::bgt_to_tonar_waveform(int type) {
 	return -1;
 }
 tone_synth *script_tone_synth_factory() {
+	int16_array_type(); // Looked up here, on the script's thread, for write_samples() in a processing callback.
 	return new tone_synth();
 }
 void RegisterScriptTonesynth(asIScriptEngine* engine) {
