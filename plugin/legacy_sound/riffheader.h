@@ -53,7 +53,8 @@ extern "C" {
 			h.wav_size = filesize - 8;
 		else
 			h.wav_size = 0;
-		std::memcpy(h.wave_header, wavefmt, 8);
+		std::memcpy(h.wave_header, wavefmt, 4); // Each into its own field: one 8-byte copy into the 4-byte wave_header ran into fmt_header past its end.
+		std::memcpy(h.fmt_header, wavefmt + 4, 4);
 		h.fmt_chunk_size = 16;
 		h.audio_format = format;
 		h.num_channels = channels;
