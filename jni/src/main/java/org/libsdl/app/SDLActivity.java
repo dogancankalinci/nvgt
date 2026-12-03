@@ -2844,6 +2844,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         } catch (FileNotFoundException e) {
             e.printStackTrace();
             return -1;
+        } catch (RuntimeException e) {
+            // A URI the app may no longer open (SecurityException, as a document's grant is gone after the app restarted), one no provider
+            // takes or a mode it refuses (IllegalArgumentException): the exception went on into SDL's C code, still pending on the calling
+            // thread, and the call answered 0 there, which SDL_IOFromFile() took for a file descriptor, standard input's. It fails instead,
+            // as for a file that isn't found.
+            e.printStackTrace();
+            return -1;
         }
     }
 
