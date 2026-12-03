@@ -784,9 +784,9 @@ class sound_pool {
 
 	// Internal properties.
 
-	int last_listener_x;
-	int last_listener_y;
-	int last_listener_z;
+	float last_listener_x; // As given to update_listener_*(): ints, as they were, dropped a listener's fraction, and every sound placed or moved after it was placed against the truncated position.
+	float last_listener_y;
+	float last_listener_z;
 	double last_listener_rotation;
 	sound_pool_item[] items;
 	uint highest_slot;
