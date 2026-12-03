@@ -1780,6 +1780,8 @@ BOOL legacy_sound::close() {
 
 int legacy_sound::set_fx(const std::string& fx, int idx) {
 	LOCK_MIXER_GRAPH();
+	if (!parent_mixer) // As postload() picks it: an effect set before the load made the sound's mixer on output, bypassing sound_default_mixer's volume and effects.
+		parent_mixer = g_default_mixer? g_default_mixer : output;
 	if (!output_mixer)
 		output_mixer = new legacy_mixer(parent_mixer, TRUE);
 	if (!output_mixer)
@@ -2271,6 +2273,7 @@ BOOL legacy_mixer::remove_sound(legacy_sound& s, BOOL internal) {
 }
 
 int legacy_mixer::set_fx(const std::string& fx, int idx) {
+	LOCK_MIXER_GRAPH(); // As a sound's set_fx() takes it: effects changed by two script threads at once reallocated the vector under each other.
 	if(fx.size()<1) {
 		if(idx>=0&&idx<effects.size()) {
 			for(DWORD i=idx+1; i<effects.size(); i++)
@@ -2300,7 +2303,7 @@ int legacy_mixer::set_fx(const std::string& fx, int idx) {
 		return -1;
 	else if(args.size()==1&&args[0].size()>0&&args[0][0]=='$') {
 		for(DWORD idx=0; idx<effects.size(); idx++) {
-			if(strncmp(effects[idx].id, args[0].c_str(), args[0].size())==0) {
+			if(args[0].compare(0, sizeof(effects[idx].id)-1, effects[idx].id)==0) { // The whole id, as it was stored (up to 31 characters): a prefix match removed "$ab" with "$a", and every effect with an id with "$".
 				for(DWORD i=idx+1; i<effects.size(); i++)
 					BASS_FXSetPriority(effects[i].hfx, i);
 				BASS_ChannelRemoveFX(channel, effects[idx].hfx);
@@ -2400,7 +2403,7 @@ int legacy_mixer::set_fx(const std::string& fx, int idx) {
 	if(id_idx==-1&&idx>=0&&idx<effects.size()) {
 		for(DWORD i=idx; i<effects.size(); i++) {
 			if(effects[i].hfx)
-				BASS_FXSetPriority(effects[i].hfx, i+1);
+				BASS_FXSetPriority(effects[i].hfx, i+2); // Index i moves to i+1 below, its priority one more than its index: i+1 left it tied with the new effect, at idx+1.
 		}
 	}
 	if(id_idx<0) {
@@ -2705,6 +2708,9 @@ static BOOL set_global_hrtf(BOOL enable) {
 	return TRUE;
 }
 
+// set_fx() returns the effect's index, 1 for a removal and -1 when refused: registered as the bool it is to scripts, the first effect added, at index 0, read false and a refused one true.
+static bool legacy_sound_set_fx_script(legacy_sound* s, const std::string& fx, int idx) { return s->set_fx(fx, idx) >= 0; }
+static bool legacy_mixer_set_fx_script(legacy_mixer* m, const std::string& fx, int idx) { return m->set_fx(fx, idx) >= 0; }
 legacy_mixer* ScriptMixer_Factory() {
 	return new legacy_mixer();
 }
@@ -2741,7 +2747,7 @@ void RegisterScriptSound(asIScriptEngine* engine) {
 	engine->RegisterObjectMethod("sound", "bool set_mixer(mixer@+ mixer = null)", asMETHOD(legacy_sound, set_mixer), asCALL_THISCALL);
 	engine->RegisterObjectMethod("sound", "void set_hrtf(bool enable = true)", asMETHOD(legacy_sound, set_hrtf), asCALL_THISCALL);
 	engine->RegisterObjectMethod("sound", "void set_length(float length = 0.0)", asMETHOD(legacy_sound, set_length), asCALL_THISCALL);
-	engine->RegisterObjectMethod("sound", "bool set_fx(const string &in fx, int index = -1)", asMETHOD(legacy_sound, set_fx), asCALL_THISCALL);
+	engine->RegisterObjectMethod("sound", "bool set_fx(const string &in fx, int index = -1)", asFUNCTION(legacy_sound_set_fx_script), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectMethod("sound", "bool play(bool reset_loop_state = true)", asMETHOD(legacy_sound, play), asCALL_THISCALL);
 	engine->RegisterObjectMethod("sound", "bool play_wait()", asMETHOD(legacy_sound, play_wait), asCALL_THISCALL);
 	engine->RegisterObjectMethod("sound", "bool play_looped()", asMETHOD(legacy_sound, play_looped), asCALL_THISCALL);
@@ -2767,7 +2773,7 @@ void RegisterScriptSound(asIScriptEngine* engine) {
 	engine->RegisterObjectMethod("sound", "void set_volume(float) property", asMETHOD(legacy_sound, set_volume_alt), asCALL_THISCALL);
 	engine->RegisterObjectMethod("sound", "bool slide_volume(float, uint)", asMETHOD(legacy_sound, slide_volume_alt), asCALL_THISCALL);
 	engine->RegisterObjectMethod("sound", "double get_pitch_lower_limit() const property", asMETHOD(legacy_sound, pitch_lower_limit), asCALL_THISCALL);
-	engine->RegisterObjectMethod("mixer", "bool set_fx(const string &in, int = -1)", asMETHOD(legacy_mixer, set_fx), asCALL_THISCALL);
+	engine->RegisterObjectMethod("mixer", "bool set_fx(const string &in, int = -1)", asFUNCTION(legacy_mixer_set_fx_script), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectMethod("mixer", "bool set_position(float, float, float, float, float, float, float, float, float)", asMETHOD(legacy_mixer, set_position), asCALL_THISCALL);
 	engine->RegisterObjectMethod("mixer", "bool set_mixer(mixer@+ = null)", asMETHOD(legacy_mixer, set_mixer), asCALL_THISCALL);
 	engine->RegisterObjectMethod("mixer", "void set_hrtf(bool = true)", asMETHOD(legacy_mixer, set_hrtf), asCALL_THISCALL);
