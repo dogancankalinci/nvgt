@@ -26,6 +26,7 @@
 	#include <timeapi.h>
 #endif
 #include <math.h>
+#include <cmath>
 #include <unordered_map>
 #include <mutex>
 #ifndef NVGT_PLUGIN_STATIC
@@ -2565,7 +2566,11 @@ float get_master_volume_r() {
 BOOL set_master_volume(float volume) {
 	if (!sound_initialized)
 		init_sound();
-	return BASS_SetConfig(BASS_CONFIG_GVOL_STREAM, volume * 10000);
+	if (!std::isfinite(volume)) return FALSE;
+	// Held to 0..1, as set_volume() holds a sound's: BASS takes it as a DWORD of 0 to 10000, and a negative float converted to one is undefined, on x64 a huge value BASS took for full volume, so a master volume stepped below -100 played everything at full volume.
+	if (volume < 0) volume = 0;
+	else if (volume > 1) volume = 1;
+	return BASS_SetConfig(BASS_CONFIG_GVOL_STREAM, (DWORD)(volume * 10000 + 0.5f));
 }
 BOOL set_master_volume_r(float volume) {
 	volume /= 100.0;
