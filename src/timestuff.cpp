@@ -12,6 +12,7 @@
 
 #include "timestuff.h"
 
+#include <memory>
 #include <Poco/Clock.h>
 #include <Poco/DateTime.h>
 #include <Poco/DateTimeFormat.h>
@@ -132,6 +133,13 @@ void timer_queue::release() {
 void timer_queue::gc_ref(asIScriptFunction* callback, int n) {
 	if (!callback) return;
 	std::lock_guard<std::mutex> l(gc_refs_mtx);
+	// A count taken away (a timer letting go of its callback, which reset() and release() do) finds the entry rather than making one, so it
+	// needs no memory and can't throw (see reset()); an entry is always there for it, made when the callback was counted.
+	if (n < 0) {
+		auto it = gc_refs.find(callback);
+		if (it != gc_refs.end() && (it->second += n) <= 0) gc_refs.erase(it);
+		return;
+	}
 	if ((gc_refs[callback] += n) <= 0) gc_refs.erase(callback);
 }
 void timer_queue::enum_references(asIScriptEngine* engine) {
@@ -150,9 +158,15 @@ static timer_queue* timer_queue_factory() {
 }
 void timer_queue::reset() {
 	std::lock_guard<std::recursive_mutex> l(mtx);
+	// The list of timers to delete has room for all of them (see deleting_timers), so this needs no memory. Each timer was cancelled and
+	// listed in turn, and with no memory for the next entry (std::bad_alloc) the timers listed so far stayed in timer_objects too, where the
+	// next purge deleted them and the next set(), exists() or loop() used them after they were freed. And release() (the last reference,
+	// often let go of by the garbage collector) and the collector's release_all_references() run this: the exception left the queue never
+	// freed, and the collection that let go of it stopped midway with its lock held and itself marked as running, after which no collection
+	// ran again on any thread (each found it running and gave up), so every object the collector frees stayed in memory from then on.
 	for (auto it = timer_objects.begin(); it != timer_objects.end(); it++) {
 		if (it->second->is_scheduled) it->second->cancel();
-		deleting_timers.insert(it->second);
+		deleting_timers.push_back(it->second);
 	}
 	timer_objects.clear();
 	flush();
@@ -192,6 +206,15 @@ CScriptArray* timer_queue::list_timers() {
 	return array;
 }
 void timer_queue::set(const std::string &id, asIScriptFunction *callback, const std::string &callback_data, uint64_t timeout, bool repeating) {
+	// The callback handle is this function's to let go of, or to give to the timer. With no memory for the timer, its place in the set,
+	// the collector's count of the callback or the copy of the data (std::bad_alloc) it was kept for good, and the timer being updated was
+	// left with the new callback and its old one never let go of. What can throw comes first now, and nothing is changed when it does.
+	struct callback_on_throw {
+		asIScriptFunction* f;
+		~callback_on_throw() {
+			if (f) f->Release();
+		}
+	} owned{callback}; // Declared before the lock, so that it lets go after it, as that can run script code (see below).
 	std::lock_guard<std::recursive_mutex> l(mtx);
 	if (timeout < 1) timeout = 1;
 	auto it = timer_objects.find(id);
@@ -200,22 +223,34 @@ void timer_queue::set(const std::string &id, asIScriptFunction *callback, const 
 		// (see purge_deleting_timers()), and let go of first, a destructor that deleted or reset this timer left the update to a freed
 		// timer (and a reset let go of the old callback a second time).
 		timer_queue_item* t = it->second;
+		std::string data = callback_data;
+		gc_ref(callback, 1);
+		owned.f = nullptr;
 		asIScriptFunction* old_callback = t->callback;
 		t->callback = callback;
-		t->callback_data = callback_data;
+		t->callback_data.swap(data);
 		t->timeout = timeout;
 		t->repeating = repeating;
 		t->is_scheduled = true;
 		t->cancel();
 		schedule(t, timeout);
-		gc_ref(callback, 1);
 		gc_ref(old_callback, -1);
 		if (old_callback) old_callback->Release();
 		return;
 	}
-	timer_objects[id] = new timer_queue_item(this, id, callback, callback_data, timeout, repeating);
+	std::unique_ptr<timer_queue_item> item(new timer_queue_item(this, id, callback, callback_data, timeout, repeating));
+	// See deleting_timers; grown by doubling, as a room of exactly what is needed made each new timer copy the whole list.
+	size_t room = deleting_timers.size() + timer_objects.size() + 1;
+	if (deleting_timers.capacity() < room) deleting_timers.reserve(std::max(room, deleting_timers.capacity() * 2));
 	gc_ref(callback, 1);
-	schedule(timer_objects[id], timeout);
+	try {
+		timer_objects[id] = item.get();
+	} catch (...) {
+		gc_ref(callback, -1);
+		throw;
+	}
+	owned.f = nullptr;
+	schedule(item.release(), timeout);
 }
 uint64_t timer_queue::elapsed(const std::string &id) {
 	std::lock_guard<std::recursive_mutex> l(mtx);
@@ -271,7 +306,7 @@ bool timer_queue::erase(const std::string &id) {
 	auto it = timer_objects.find(id);
 	if (it == timer_objects.end()) return false;
 	it->second->cancel();
-	deleting_timers.insert(it->second);
+	deleting_timers.push_back(it->second); // Within its room, see deleting_timers.
 	timer_objects.erase(it);
 	return true;
 }
