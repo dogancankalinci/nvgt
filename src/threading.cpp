@@ -840,9 +840,13 @@ Thread* script_thread_current() {
 		link->name = thread->getName();
 		link->priority = thread->getPriority();
 		Thread* stand_in = angelscript_refcounted_factory<Thread>();
-		{
+		// Let go of when it can't be listed (std::bad_alloc from the list's new entry): it was left behind with its reference, never let go of.
+		try {
 			std::lock_guard<std::mutex> lock(pool_links_mutex());
 			pool_links()[stand_in] = link;
+		} catch (...) {
+			thread_release(stand_in);
+			throw;
 		}
 		t_pool_thread.link = link;
 		t_pool_thread.stand_in = stand_in;
