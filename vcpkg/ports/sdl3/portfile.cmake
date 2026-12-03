@@ -18,6 +18,7 @@ vcpkg_from_github(
         android-joystick-calls-when-unlocked.patch
         hints-read-without-waiting-for-callbacks.patch
         hidapi-hint-callbacks-without-waiting-for-joysticks.patch
+        hidapi-ignored-devices-under-a-lock.patch
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" SDL_STATIC)

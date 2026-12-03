@@ -1,0 +1,89 @@
+diff --git a/src/hidapi/SDL_hidapi.c b/src/hidapi/SDL_hidapi.c
+index 5df9ae5..e6a0b48 100644
+--- a/src/hidapi/SDL_hidapi.c
++++ b/src/hidapi/SDL_hidapi.c
+@@ -1125,6 +1125,10 @@ static void CopyHIDDeviceInfo(struct hid_device_info *pSrc, struct SDL_hid_devic
+ static int SDL_hidapi_refcount = 0;
+ static bool SDL_hidapi_only_controllers;
+ static char *SDL_hidapi_ignored_devices = NULL;
++/* Held while SDL_hidapi_ignored_devices is read or replaced: the hint's callback freed the list on the thread setting the hint, any thread,
++ * while SDL_HIDAPI_ShouldIgnoreDevice() could be reading it on a thread enumerating the devices, which then read freed memory. Nothing else
++ * is taken while it is held. */
++static SDL_SpinLock SDL_hidapi_ignored_devices_lock;
+ 
+ static void SDLCALL OnlyControllersChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+ {
+@@ -1133,12 +1137,20 @@ static void SDLCALL OnlyControllersChanged(void *userdata, const char *name, con
+ 
+ static void SDLCALL IgnoredDevicesChanged(void *userdata, const char *name, const char *oldValue, const char *hint)
+ {
+-    SDL_free(SDL_hidapi_ignored_devices);
++    char *ignored_devices = NULL;
++    char *old_ignored_devices;
++
+     if (hint && *hint) {
+-        SDL_hidapi_ignored_devices = SDL_strdup(hint);
+-    } else {
+-        SDL_hidapi_ignored_devices = NULL;
++        ignored_devices = SDL_strdup(hint);
+     }
++
++    // The new list replaces the old one under the lock, and the old one is freed once no reader can have it, see SDL_hidapi_ignored_devices_lock
++    SDL_LockSpinlock(&SDL_hidapi_ignored_devices_lock);
++    old_ignored_devices = SDL_hidapi_ignored_devices;
++    SDL_hidapi_ignored_devices = ignored_devices;
++    SDL_UnlockSpinlock(&SDL_hidapi_ignored_devices_lock);
++
++    SDL_free(old_ignored_devices);
+ }
+ 
+ bool SDL_HIDAPI_ShouldIgnoreDevice(int bus, Uint16 vendor_id, Uint16 product_id, Uint16 usage_page, Uint16 usage, bool libusb, bool libusb_xbox)
+@@ -1190,12 +1202,23 @@ bool SDL_HIDAPI_ShouldIgnoreDevice(int bus, Uint16 vendor_id, Uint16 product_id,
+             return true;
+         }
+     }
+-    if (SDL_hidapi_ignored_devices) {
+-        char vendor_match[16], product_match[16];
+-        SDL_snprintf(vendor_match, sizeof(vendor_match), "0x%.4x/0x0000", vendor_id);
+-        SDL_snprintf(product_match, sizeof(product_match), "0x%.4x/0x%.4x", vendor_id, product_id);
+-        if (SDL_strcasestr(SDL_hidapi_ignored_devices, vendor_match) ||
+-            SDL_strcasestr(SDL_hidapi_ignored_devices, product_match)) {
++    {
++        bool ignored = false;
++
++        // Read under the lock, as the hint's callback can replace the list meanwhile, see SDL_hidapi_ignored_devices_lock
++        SDL_LockSpinlock(&SDL_hidapi_ignored_devices_lock);
++        if (SDL_hidapi_ignored_devices) {
++            char vendor_match[16], product_match[16];
++            SDL_snprintf(vendor_match, sizeof(vendor_match), "0x%.4x/0x0000", vendor_id);
++            SDL_snprintf(product_match, sizeof(product_match), "0x%.4x/0x%.4x", vendor_id, product_id);
++            if (SDL_strcasestr(SDL_hidapi_ignored_devices, vendor_match) ||
++                SDL_strcasestr(SDL_hidapi_ignored_devices, product_match)) {
++                ignored = true;
++            }
++        }
++        SDL_UnlockSpinlock(&SDL_hidapi_ignored_devices_lock);
++
++        if (ignored) {
+             return true;
+         }
+     }
+@@ -1309,9 +1332,16 @@ int SDL_hid_exit(void)
+     SDL_RemoveHintCallback(SDL_HINT_HIDAPI_ENUMERATE_ONLY_CONTROLLERS, OnlyControllersChanged, NULL);
+     SDL_RemoveHintCallback(SDL_HINT_HIDAPI_IGNORE_DEVICES, IgnoredDevicesChanged, NULL);
+ 
+-    if (SDL_hidapi_ignored_devices) {
+-        SDL_free(SDL_hidapi_ignored_devices);
++    {
++        // Under the lock, as a thread enumerating the devices can still be reading it, see SDL_hidapi_ignored_devices_lock
++        char *old_ignored_devices;
++
++        SDL_LockSpinlock(&SDL_hidapi_ignored_devices_lock);
++        old_ignored_devices = SDL_hidapi_ignored_devices;
+         SDL_hidapi_ignored_devices = NULL;
++        SDL_UnlockSpinlock(&SDL_hidapi_ignored_devices_lock);
++
++        SDL_free(old_ignored_devices);
+     }
+ 
+     return result;
