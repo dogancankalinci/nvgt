@@ -2417,7 +2417,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         });
 
         if (!measureOffUiThread) {
-            dialog.show();
+            showMessageBoxDialog(dialog, call);
             return;
         }
         final android.text.PrecomputedText.Params params = message.getTextMetricsParams();
@@ -2457,7 +2457,19 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         } catch (OutOfMemoryError | RuntimeException e) {
             // No thread could be started: measured here, as before.
             message.setText(messageText);
+            showMessageBoxDialog(dialog, call);
+        }
+    }
+
+    /** Shows a message box's dialog, or answers its caller with no button (-1) when it can't show: once the activity's window has gone (the
+     *  activity was destroyed while a script thread still asked for a message box), Dialog.show() throws, which ended the app on this thread.
+     *  The dialog of a long text answers the same way, see messageboxCreateAndShow(). */
+    private void showMessageBoxDialog(AlertDialog dialog, int call) {
+        try {
             dialog.show();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to show the message box", e);
+            messageboxAnswered(call, -1);
         }
     }
 
