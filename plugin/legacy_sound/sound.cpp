@@ -1912,12 +1912,17 @@ BOOL legacy_sound::set_mixer(legacy_mixer* m) {
 	if (!m)
 		m = output;
 	if (output_mixer) {
+		legacy_mixer* old = parent_mixer;
 		if (parent_mixer)
 			parent_mixer->remove_mixer(output_mixer, TRUE);
 		if (m && m->add_mixer(output_mixer))
 			parent_mixer = m;
-		else
-			parent_mixer = output; // the attach failed: fall back to the root mixer rather than keeping a link to one that no longer holds us and may be destroyed first
+		else if (old && old != m && old->add_mixer(output_mixer))
+			parent_mixer = old; // the attach failed: back where it was, as a mixer's set_mixer() falls back
+		else {
+			parent_mixer = output; // or on the root mixer, attached there: only the link was set, the sound left in no mixer, silent while it read as playing
+			if (output != m) output->add_mixer(output_mixer);
+		}
 		return parent_mixer == m;
 	}
 	parent_mixer = m;
