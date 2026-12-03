@@ -17,3 +17,4 @@ bool: true if the encoder was opened.
 
 ## Remarks:
 The first form encodes into memory, and the encoded data is collected with `read()`. Anything open before is closed first.
+A sample rate below 1000 or above 384000, a channel count of 0 or above what the encoder takes (`max_output_channels()`: 254, or 2 for Opus), or flags the encoder doesn't know, are refused with AUDIO_ERROR_STATE_INVALID_ARGS.

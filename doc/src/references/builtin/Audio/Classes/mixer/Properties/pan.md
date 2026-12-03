@@ -5,3 +5,4 @@ The position of the mixer between the left and right speakers, for audio that is
 
 ## Remarks:
 In the default engine this goes from -100 for fully left to 100 for fully right, and in an engine you create from -1 to 1. 0 is centered. Pan is not meant to be combined with `set_position_3d()`, which pans the mixer itself. See also `pan_mode`.
+A pan that isn't a finite number is refused with AUDIO_ERROR_STATE_INVALID_ARGS, the mixer keeping its pan.

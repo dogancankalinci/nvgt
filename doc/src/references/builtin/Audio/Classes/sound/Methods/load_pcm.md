@@ -20,3 +20,4 @@ bool: true if the samples could be loaded, false otherwise.
 
 ## Remarks:
 The samples are copied, so the array can be changed or freed afterwards. This is useful for sounds that your game generates itself, such as synthesized tones, and for audio produced by other parts of NVGT such as text to speech. To play samples that keep arriving, such as from a network, use `stream_pcm()` instead.
+A sample rate below 1000 or above 384000, or a channel count of 0 or above 254, is refused with AUDIO_ERROR_STATE_INVALID_ARGS.
