@@ -225,6 +225,10 @@ std::string get_directory_temp() {
 	return Path::temp();
 }
 #else
+#include <android/looper.h>
+#include <sys/timerfd.h>
+#include <cerrno>
+#include <unistd.h>
 // The answer to a request comes on the Java UI thread (SDL calls the callback from nativePermissionResult, out of a list SDL_Quit
 // doesn't clear), or at once on the requesting thread when the permission is already granted. It could come after the script had
 // ended and the engine was shut down (the user answering late, or Android cancelling the request when the activity finishes), and
@@ -299,14 +303,68 @@ static void android_permission_request_run(void* raw_data) {
 	data->execute(data->permission, data->was_granted);
 	delete data;
 }
-// Runs the callback on a thread of its own, or where it is when no thread can be started.
+static void android_permission_request_run_on_own_thread(android_permission_request_callback_data* data);
+// Callbacks whose thread couldn't start (the process at its limit of threads, or of memory for their stacks) get their thread a second
+// later, from the looper of the thread the answer came on, Java's UI thread, and again each second until one starts. They ran on the UI
+// thread instead: script code that held its input and drawing up for as long as it ran, long enough to be reported as not responding (what
+// running them on a thread of their own avoids), and for good with an alert() in it, whose dialog only that thread can answer. The timer is
+// made on the first such failure and stays on that looper, so that its file descriptor number never goes back to the process while the
+// looper may still watch it. Under the mutex.
+struct android_permission_request_retries {
+	std::mutex mutex;
+	std::vector<android_permission_request_callback_data*> waiting;
+	int timer = -1;
+};
+static android_permission_request_retries& android_permission_retries() {
+	static auto* retries = new android_permission_request_retries; // Never destroyed, as the requests' state isn't.
+	return *retries;
+}
+static int android_permission_retry_due(int fd, int events, void* unused) {
+	uint64_t expirations;
+	while (read(fd, &expirations, sizeof(expirations)) < 0 && errno == EINTR) {}
+	android_permission_request_retries& retries = android_permission_retries();
+	std::vector<android_permission_request_callback_data*> due;
+	{
+		std::lock_guard<std::mutex> lock(retries.mutex);
+		due.swap(retries.waiting);
+	}
+	for (android_permission_request_callback_data* data : due) android_permission_request_run_on_own_thread(data);
+	return 1; // Stays watched, for the next failure.
+}
+// Leaves the callback to the timer, or returns false when no timer can be had (no looper on this thread, no file descriptor).
+static bool android_permission_retry_later(android_permission_request_callback_data* data) {
+	android_permission_request_retries& retries = android_permission_retries();
+	std::lock_guard<std::mutex> lock(retries.mutex);
+	if (retries.timer < 0) {
+		ALooper* looper = ALooper_forThread();
+		if (!looper) return false;
+		int timer = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+		if (timer < 0) return false;
+		if (ALooper_addFd(looper, timer, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, android_permission_retry_due, nullptr) != 1) {
+			close(timer);
+			return false;
+		}
+		retries.timer = timer;
+	}
+	try {
+		retries.waiting.push_back(data);
+	} catch (...) {
+		return false;
+	}
+	itimerspec due = {};
+	due.it_value.tv_sec = 1;
+	timerfd_settime(retries.timer, 0, &due, nullptr);
+	return true;
+}
+// Runs the callback on a thread of its own, a moment later when no thread can be started now (see android_permission_retry_later()), or
+// where it is when neither can be done.
 static void android_permission_request_run_on_own_thread(android_permission_request_callback_data* data) {
 	data->own_thread = true;
 	try {
 		std::thread([data] { android_permission_request_run(data); }).detach();
 	} catch (...) {
 		data->own_thread = false;
-		android_permission_request_run(data);
+		if (!android_permission_retry_later(data)) android_permission_request_run(data);
 	}
 }
 void android_permission_request_callback(void* raw_data, const char* permission, bool granted) {
