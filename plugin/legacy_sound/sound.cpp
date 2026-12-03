@@ -14,6 +14,7 @@
 
 //#define SOUND_DEBUG
 #include <chrono>
+#include <time.h>
 #include <string>
 #include <thread>
 #include <algorithm>
@@ -37,6 +38,7 @@
 #include <bass_fx.h>
 #include <bassmix.h>
 #include <obfuscate.h>
+#include <Poco/Path.h>
 #include <Poco/Thread.h>
 #include <Poco/UnicodeConverter.h>
 #include <phonon.h>
@@ -731,9 +733,33 @@ static bool sound_preload_make_room(size_t need) {
 	}
 	return true;
 }
+// The current time in the units of sound_file_stamp()'s mtime, and how many of them make a second.
+#ifdef _WIN32
+static const unsigned long long sound_file_time_per_second = 10000000ull;
+static unsigned long long sound_file_time_now() {
+	FILETIME ft;
+	GetSystemTimeAsFileTime(&ft);
+	return ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+}
+#else
+static const unsigned long long sound_file_time_per_second = 1000000000ull;
+static unsigned long long sound_file_time_now() {
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	return (unsigned long long)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+}
+#endif
 // The cache's keys: a pack member under the opening of the pack it was read from (see legacy_pack::open_serial), a file on disk under its path, and a memory or script stream under the preload name its load gave. Keyed by the name alone, a member of one pack played the bytes cached for another's of the same name, or for a file on disk of that name, and the other way round.
 static std::string preload_pack_key(legacy_pack* p, const std::string& filename) { return "p" + std::to_string(p->get_open_serial()) + "|" + filename; }
-static std::string preload_disk_key(const std::string& filename) { return "d|" + filename; }
+static std::string preload_disk_key(const std::string& filename) { // Under its absolute path: a relative name, after a change of directory, played the other directory's file of that name.
+	try {
+		Poco::Path path(filename);
+		path.makeAbsolute();
+		return "d|" + path.toString();
+	} catch (const Poco::Exception&) {
+		return "d|" + filename;
+	}
+}
 static std::string preload_stream_key(const std::string& preload_filename) { return "m|" + preload_filename; }
 // Looks up a cache entry and takes a reference on it while still holding the lock, so the
 // cleanup/eviction paths can never free an entry between lookup and use.
@@ -784,6 +810,10 @@ static sound_preload* sound_preload_insert(const std::string& filename, unsigned
 	pre->from_file = from_file;
 	pre->mtime = mtime;
 	pre->fsize = fsize;
+	if (from_file) { // See stamp_fresh: written within 2 s of this, or in the future by the clock.
+		const unsigned long long now = sound_file_time_now();
+		pre->stamp_fresh = now < mtime || now - mtime < 2 * sound_file_time_per_second;
+	}
 	pre->ref = 1;
 	pre->t = ticks(false);
 	sound_preloads[filename] = pre;
@@ -810,19 +840,28 @@ static void sound_preload_invalidate(sound_preload* p) {
 // Reads a disk file's identity. A cached copy is only reused while both of these still match, so
 // a game that rewrites a file under the same name (temporary speech files, downloaded clips)
 // never hears the previous contents.
+// The file's size and modification time, to its finest resolution: in whole seconds, as it was, a file rewritten within the second at the same size, as a speech or downloaded file written again, replayed its old cached bytes.
 static bool sound_file_stamp(const std::string& path, unsigned long long& mtime, unsigned int& size) {
 	#ifdef _WIN32
 	std::wstring wpath;
 	Poco::UnicodeConverter::convert(path, wpath); // the rest of this file takes the same care with UTF-8 paths
-	struct _stat64 st;
-	if (_wstat64(wpath.c_str(), &st) != 0) return false;
+	WIN32_FILE_ATTRIBUTE_DATA fa;
+	if (!GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fa) || (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+	const unsigned long long file_size = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+	if (!file_size || file_size > 0xffffffffull) return false;
+	size = (unsigned int)file_size;
+	mtime = ((unsigned long long)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime; // 100 ns units
 	#else
 	struct stat st;
 	if (stat(path.c_str(), &st) != 0) return false;
-	#endif
 	if (st.st_size <= 0 || (unsigned long long)st.st_size > 0xffffffffull) return false;
 	size = (unsigned int)st.st_size;
-	mtime = (unsigned long long)st.st_mtime; // seconds; paired with the size, which is what a rewrite almost always changes
+	#ifdef __APPLE__
+	mtime = (unsigned long long)st.st_mtimespec.tv_sec * 1000000000ull + st.st_mtimespec.tv_nsec;
+	#else
+	mtime = (unsigned long long)st.st_mtim.tv_sec * 1000000000ull + st.st_mtim.tv_nsec;
+	#endif
+	#endif
 	return true;
 }
 // Reads a plain file into memory on the calling thread, the same way pack members are read, so
@@ -1467,7 +1506,7 @@ BOOL legacy_sound::load(const string& filename, legacy_pack* containing_pack, BO
 		// Cached from a plain file: only reuse it while that file is still the one we read.
 		unsigned long long mtime = 0;
 		unsigned int fsize = 0;
-		if (!sound_file_stamp(filename, mtime, fsize) || mtime != pre->mtime || fsize != pre->fsize) {
+		if (pre->stamp_fresh || !sound_file_stamp(filename, mtime, fsize) || mtime != pre->mtime || fsize != pre->fsize) {
 			sound_preload_invalidate(pre);
 			pre = NULL;
 		}
