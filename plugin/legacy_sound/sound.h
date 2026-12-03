@@ -131,7 +131,8 @@ public:
 	float volume_step;
 	unsigned int channel;
 	hstream_entry* store_channel;
-	sound_base() : env(NULL), source(NULL), direct_effect(NULL), reflection_effect(NULL), reflection_decode_effect(NULL), use_hrtf(false), silent_frames(0), channel(0), store_channel(NULL) {}
+	// Every field set, as a mixer from sound_environment::new_mixer() is attached and positioned straight away, its source's inputs and positioning DSP reading the position before any set_position(): left unset, they read whatever the memory held. A position at the origin with the listener, and pan_step and volume_step of 1, as set_position() defaults them.
+	sound_base() : hrtf_effect(NULL), source(NULL), direct_effect(NULL), reflection_effect(NULL), reflection_decode_effect(NULL), pos_effect(0), output_mixer(NULL), parent_mixer(NULL), env(NULL), use_hrtf(false), silent_frames(0), x(0), y(0), z(0), listener_x(0), listener_y(0), listener_z(0), last_x(0), last_y(0), last_z(0), last_rotation(0), rotation(0), pan_step(1), volume_step(1), channel(0), store_channel(NULL) {}
 	virtual void AddRef();
 	virtual void Release();
 	void set_hrtf(BOOL enable);
