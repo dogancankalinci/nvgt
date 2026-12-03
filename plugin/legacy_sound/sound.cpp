@@ -86,7 +86,8 @@ static inline float ff(const std::string& s) noexcept {
 }
 
 static asIScriptEngine* g_ScriptEngine;
-static BOOL sound_initialized = FALSE;
+static std::atomic<BOOL> sound_initialized{FALSE}; // Set last by init_sound(), once the root mixer exists; read without a lock by every entry point.
+static bool g_sound_initializing = false; // init_sound() is making the root mixer, whose constructor calls it again: under the graph lock.
 static legacy_mixer* output;
 static legacy_mixer* g_default_mixer = NULL;
 // The mixer graph (every mixer's child sets, plus the parent pointers that index into them) is reachable from any script thread: a game can create, attach or close sounds on a worker thread while the main thread does the same through the shared mixer everything hangs off. std::unordered_set is not thread safe, so one thread's insert rehashing the bucket array under another thread's erase corrupts the heap. Every graph mutation therefore runs under this lock, and it is recursive because these operations legitimately re-enter each other (set_mixer -> remove_mixer, destructor -> set_mixer -> add_mixer).
@@ -102,7 +103,7 @@ static IPLAudioSettings phonon_audio_settings{44100, hrtf_framesize};
 static IPLHRTFSettings phonon_hrtfSettings{};
 static IPLHRTF phonon_hrtf = NULL;
 static IPLHRTF phonon_hrtf_reflections = NULL;
-static thread_mutex_t preload_mutex;
+static std::recursive_mutex preload_mutex; // Ready from the start: initialised by init_sound() after BASS_Init, as it was, a second thread could lock it before then, and a cache clean before any sound locked it uninitialised.
 static legacy_pack* g_sound_default_pack = nullptr;
 
 hstream_entry* last_channel = NULL;
@@ -147,6 +148,10 @@ static std::atomic<bool> g_fill_stopped{false};
 BOOL init_sound(unsigned int dev) {
 	if (sound_initialized)
 		return TRUE;
+	// Under the graph lock, which the root mixer made below takes too (taken here first, so the order is the mixer constructor's): a second thread's first sound call waits here until sound is ready, rather than finding it initialised before output existed, and two threads at once made two root mixers and loaded the plugins twice.
+	LOCK_MIXER_GRAPH();
+	if (sound_initialized || g_sound_initializing) // g_sound_initializing: the root mixer's constructor, which calls this when sound isn't initialised yet
+		return TRUE;
 	// A previous shutdown_sound() parked the reaper and the cache filler; sound is coming back,
 	// so let them work again instead of falling back to the game thread for every free.
 	g_reaper_stopped.store(false);
@@ -181,9 +186,8 @@ BOOL init_sound(unsigned int dev) {
 	// Left to its defaults BASS would reconfigure that shared session on its own terms whenever a device is initialised.
 	BASS_SetConfig(BASS_CONFIG_IOS_SESSION, BASS_IOS_SESSION_DISABLE);
 	#endif
-	if (BASS_Init(dev, 44100, 0, NULL, NULL))
-		sound_initialized = TRUE;
-	if (sound_initialized) {
+	if (BASS_Init(dev, 44100, 0, NULL, NULL)) {
+		g_sound_initializing = true;
 		if (!BASS_PluginLoad("lib\\bassflac", 0))
 			BASS_PluginLoad("bassflac", 0);
 		if (!BASS_PluginLoad("lib\\bassopus", 0))
@@ -191,6 +195,8 @@ BOOL init_sound(unsigned int dev) {
 		BASS_GetVersion();
 		BASS_FX_GetVersion();
 		output = new legacy_mixer(NULL);
+		g_sound_initializing = false;
+		sound_initialized = TRUE;
 		/* HFX reverb=BASS_ChannelSetFX(output->channel, BASS_FX_BFX_FREEVERB, 0);
 		BASS_BFX_FREEVERB freeverb;
 		freeverb.fDryMix=1.0;
@@ -201,7 +207,6 @@ BOOL init_sound(unsigned int dev) {
 		freeverb.lChannel=BASS_BFX_CHANALL;
 		BASS_FXSetParameters(reverb, &freeverb);
 		*/
-		thread_mutex_init(&preload_mutex);
 	}
 	return sound_initialized;
 }
@@ -764,7 +769,7 @@ static std::string preload_stream_key(const std::string& preload_filename) { ret
 // Looks up a cache entry and takes a reference on it while still holding the lock, so the
 // cleanup/eviction paths can never free an entry between lookup and use.
 sound_preload* get_sound_preload(const std::string& filename) {
-	lock_mutex scopelock(&preload_mutex);
+	std::lock_guard<std::recursive_mutex> scopelock(preload_mutex);
 	auto it = sound_preloads.find(filename);
 	if (it == sound_preloads.end()) return NULL;
 	it->second->ref += 1;
@@ -791,7 +796,7 @@ static unsigned char* sound_read_pack_member(legacy_pack* p, const std::string& 
 // on it. Ownership of data passes to the cache on success; on failure it is freed and NULL is
 // returned so the caller can fall back to plain streaming.
 static sound_preload* sound_preload_insert(const std::string& filename, unsigned char* data, unsigned int size, bool from_file = false, unsigned long long mtime = 0, unsigned int fsize = 0) {
-	lock_mutex scopelock(&preload_mutex);
+	std::lock_guard<std::recursive_mutex> scopelock(preload_mutex);
 	auto it = sound_preloads.find(filename);
 	if (it != sound_preloads.end()) {
 		// Another thread cached it in the meantime: use theirs, drop ours.
@@ -821,7 +826,7 @@ static sound_preload* sound_preload_insert(const std::string& filename, unsigned
 	return pre;
 }
 void sound_preload_release(sound_preload* p) {
-	lock_mutex scopelock(&preload_mutex);
+	std::lock_guard<std::recursive_mutex> scopelock(preload_mutex);
 	if (p->ref > 0)
 		p->ref -= 1;
 	// Entries are kept after release so the next play of the same sound is free; the LRU
@@ -830,7 +835,7 @@ void sound_preload_release(sound_preload* p) {
 // Drops the caller's reference and, if nothing else holds the entry, takes it out of the cache.
 // Used when the disk file an entry was read from has been replaced since.
 static void sound_preload_invalidate(sound_preload* p) {
-	lock_mutex scopelock(&preload_mutex);
+	std::lock_guard<std::recursive_mutex> scopelock(preload_mutex);
 	if (p->ref > 0)
 		p->ref -= 1;
 	if (p->ref > 0) return; // still playing somewhere: leave that copy be, it will retire on its own
@@ -1062,7 +1067,7 @@ void sound_preloads_clean() {
 		return;
 	}
 	sound_preloads_clean_counter = 0;
-	lock_mutex scopelock(&preload_mutex);
+	std::lock_guard<std::recursive_mutex> scopelock(preload_mutex);
 	std::unordered_map<std::string, sound_preload*>::iterator i = sound_preloads.begin();
 	while (i != sound_preloads.end()) {
 		// Idle for 10 minutes: hand the memory back even if the budget is not under pressure.
