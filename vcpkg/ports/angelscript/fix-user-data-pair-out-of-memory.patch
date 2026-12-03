@@ -1,0 +1,114 @@
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+index 002860d..7785911 100644
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -383,8 +383,14 @@ void *asCContext::SetUserData(void *data, asPWORD type)
+ 		}
+ 	}
+ 
++	// ALTERED: the type and the data are added together or not at all. The list grows as the type is added, and with memory for only one of
++	// the two (the type's growth failed and the data's succeeded, or the other way round) it was left with an odd length: GetUserData and
++	// the clean up read the entry after its last as that one's data, past the end of the list, and the data was taken for a type.
++	const asUINT userDataLength = m_userData.GetLength();
+ 	m_userData.PushLast(type);
+ 	m_userData.PushLast(reinterpret_cast<asPWORD>(data));
++	if( m_userData.GetLength() != userDataLength + 2 )
++		m_userData.SetLength(userDataLength);
+ 
+ 	RELEASEEXCLUSIVE(m_engine->engineRWLock);
+ 
+diff --git a/sdk/angelscript/source/as_module.cpp b/sdk/angelscript/source/as_module.cpp
+index 9c88ab0..6f5aaf2 100644
+--- a/sdk/angelscript/source/as_module.cpp
++++ b/sdk/angelscript/source/as_module.cpp
+@@ -163,8 +163,14 @@ void *asCModule::SetUserData(void *data, asPWORD type)
+ 		}
+ 	}
+ 
++	// ALTERED: the type and the data are added together or not at all. The list grows as the type is added, and with memory for only one of
++	// the two (the type's growth failed and the data's succeeded, or the other way round) it was left with an odd length: GetUserData and
++	// the clean up read the entry after its last as that one's data, past the end of the list, and the data was taken for a type.
++	const asUINT userDataLength = m_userData.GetLength();
+ 	m_userData.PushLast(type);
+ 	m_userData.PushLast(reinterpret_cast<asPWORD>(data));
++	if( m_userData.GetLength() != userDataLength + 2 )
++		m_userData.SetLength(userDataLength);
+ 
+ 	RELEASEEXCLUSIVE(m_engine->engineRWLock);
+ 
+diff --git a/sdk/angelscript/source/as_scriptengine.cpp b/sdk/angelscript/source/as_scriptengine.cpp
+index d23d0c6..9c09f8a 100644
+--- a/sdk/angelscript/source/as_scriptengine.cpp
++++ b/sdk/angelscript/source/as_scriptengine.cpp
+@@ -1434,8 +1434,14 @@ void *asCScriptEngine::SetUserData(void *data, asPWORD type)
+ 		}
+ 	}
+ 
++	// ALTERED: the type and the data are added together or not at all. The list grows as the type is added, and with memory for only one of
++	// the two (the type's growth failed and the data's succeeded, or the other way round) it was left with an odd length: GetUserData and
++	// the clean up read the entry after its last as that one's data, past the end of the list, and the data was taken for a type.
++	const asUINT userDataLength = userData.GetLength();
+ 	userData.PushLast(type);
+ 	userData.PushLast(reinterpret_cast<asPWORD>(data));
++	if( userData.GetLength() != userDataLength + 2 )
++		userData.SetLength(userDataLength);
+ 
+ 	RELEASEEXCLUSIVE(engineRWLock);
+ 
+diff --git a/sdk/angelscript/source/as_scriptfunction.cpp b/sdk/angelscript/source/as_scriptfunction.cpp
+index 80f17d7..089dd97 100644
+--- a/sdk/angelscript/source/as_scriptfunction.cpp
++++ b/sdk/angelscript/source/as_scriptfunction.cpp
+@@ -1787,8 +1787,14 @@ void *asCScriptFunction::SetUserData(void *data, asPWORD type)
+ 		}
+ 	}
+ 
++	// ALTERED: the type and the data are added together or not at all. The list grows as the type is added, and with memory for only one of
++	// the two (the type's growth failed and the data's succeeded, or the other way round) it was left with an odd length: GetUserData and
++	// the clean up read the entry after its last as that one's data, past the end of the list, and the data was taken for a type.
++	const asUINT userDataLength = userData.GetLength();
+ 	userData.PushLast(type);
+ 	userData.PushLast(reinterpret_cast<asPWORD>(data));
++	if( userData.GetLength() != userDataLength + 2 )
++		userData.SetLength(userDataLength);
+ 
+ 	RELEASEEXCLUSIVE(engine->engineRWLock);
+ 
+diff --git a/sdk/angelscript/source/as_scriptobject.cpp b/sdk/angelscript/source/as_scriptobject.cpp
+index 21fd0af..7a06eab 100644
+--- a/sdk/angelscript/source/as_scriptobject.cpp
++++ b/sdk/angelscript/source/as_scriptobject.cpp
+@@ -611,8 +611,14 @@ void *asCScriptObject::SetUserData(void *data, asPWORD type)
+ 		}
+ 	}
+ 
++	// ALTERED: the type and the data are added together or not at all. The list grows as the type is added, and with memory for only one of
++	// the two (the type's growth failed and the data's succeeded, or the other way round) it was left with an odd length: GetUserData and
++	// the clean up read the entry after its last as that one's data, past the end of the list, and the data was taken for a type.
++	const asUINT userDataLength = extra->userData.GetLength();
+ 	extra->userData.PushLast(type);
+ 	extra->userData.PushLast(reinterpret_cast<asPWORD>(data));
++	if( extra->userData.GetLength() != userDataLength + 2 )
++		extra->userData.SetLength(userDataLength);
+ 
+ 	asReleaseExclusiveLock();
+ 
+diff --git a/sdk/angelscript/source/as_typeinfo.cpp b/sdk/angelscript/source/as_typeinfo.cpp
+index 784906b..644acb0 100644
+--- a/sdk/angelscript/source/as_typeinfo.cpp
++++ b/sdk/angelscript/source/as_typeinfo.cpp
+@@ -160,8 +160,14 @@ void *asCTypeInfo::SetUserData(void *data, asPWORD type)
+ 		}
+ 	}
+ 
++	// ALTERED: the type and the data are added together or not at all. The list grows as the type is added, and with memory for only one of
++	// the two (the type's growth failed and the data's succeeded, or the other way round) it was left with an odd length: GetUserData and
++	// the clean up read the entry after its last as that one's data, past the end of the list, and the data was taken for a type.
++	const asUINT userDataLength = userData.GetLength();
+ 	userData.PushLast(type);
+ 	userData.PushLast(reinterpret_cast<asPWORD>(data));
++	if( userData.GetLength() != userDataLength + 2 )
++		userData.SetLength(userDataLength);
+ 
+ 	RELEASEEXCLUSIVE(engine->engineRWLock);
+ 
