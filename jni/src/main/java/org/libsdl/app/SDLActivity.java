@@ -1851,6 +1851,12 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         if (inputQueued() && (event.getAction() == KeyEvent.ACTION_DOWN || event.getAction() == KeyEvent.ACTION_UP)) {
             // Input that came before this key still waits (see queueInput()), so this key's native calls wait behind it, the same
             // calls the code below makes, decided on what it reads now. Every path below handles a key down and up (true).
+            // The text the key gives an input connection is given to it now, as the code below gives it: given later, it went into
+            // the connection's text after the changes the input method and the delete key made meanwhile, and that text then no
+            // longer matched what SDL had (a key typed before a delete lost its character there instead of the one before it). The
+            // change reaches SDL behind the key's own calls all the same (queueInputSeries()). That the key gets that far is known
+            // now too: only a joystick device's key that SDL takes as a gamepad button goes no further, which SDL decides from the
+            // key code and scan code alone (SDLControllerManager.isPadButton()).
             final int device_id = deviceId;
             final boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
             final boolean joystick = SDLControllerManager.isDeviceSDLJoystick(deviceId);
@@ -1858,36 +1864,42 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                     ((keyCode == KeyEvent.KEYCODE_BACK) || (keyCode == KeyEvent.KEYCODE_FORWARD));
             final String text = (down && isTextInputEvent(event)) ? String.valueOf((char) event.getUnicodeChar()) : null;
             final int scanCode = event.getScanCode();
-            final boolean dispatching = mDispatchingKeyEvent; // which SDLInputConnection reads as the text arrives
+            final boolean textGivenNow = text != null && ic != null && !mouseBackOrForward &&
+                    !(joystick && SDLControllerManager.isPadButton(keyCode, scanCode));
+            final boolean dispatching = mDispatchingKeyEvent; // which the input connection reads as the text arrives
             queueInput(new Runnable() {
                 @Override
                 public void run() {
-                    boolean wasDispatching = mDispatchingKeyEvent;
-                    mDispatchingKeyEvent = dispatching;
-                    try {
-                        if (joystick && (down ? SDLControllerManager.onNativePadDown(device_id, keyCode, scanCode) : SDLControllerManager.onNativePadUp(device_id, keyCode, scanCode))) {
-                            return;
-                        }
-                        if (mouseBackOrForward) {
-                            return;
-                        }
-                        if (down) {
-                            onNativeKeyDown(keyCode);
-                            if (text != null) {
-                                if (ic != null) {
+                    if (joystick && (down ? SDLControllerManager.onNativePadDown(device_id, keyCode, scanCode) : SDLControllerManager.onNativePadUp(device_id, keyCode, scanCode))) {
+                        return;
+                    }
+                    if (mouseBackOrForward) {
+                        return;
+                    }
+                    if (down) {
+                        onNativeKeyDown(keyCode);
+                        if (text != null && !textGivenNow) {
+                            if (ic != null) {
+                                // Only reached should SDL's gamepad check answer otherwise than isPadButton() foresaw.
+                                boolean wasDispatching = mDispatchingKeyEvent;
+                                mDispatchingKeyEvent = dispatching;
+                                try {
                                     ic.commitText(text, 1);
-                                } else {
-                                    SDLInputConnection.nativeCommitText(text, 1);
+                                } finally {
+                                    mDispatchingKeyEvent = wasDispatching;
                                 }
+                            } else {
+                                SDLInputConnection.nativeCommitText(text, 1);
                             }
-                        } else {
-                            onNativeKeyUp(keyCode);
                         }
-                    } finally {
-                        mDispatchingKeyEvent = wasDispatching;
+                    } else {
+                        onNativeKeyUp(keyCode);
                     }
                 }
             });
+            if (textGivenNow) {
+                ic.commitText(text, 1);
+            }
             return true;
         }
 

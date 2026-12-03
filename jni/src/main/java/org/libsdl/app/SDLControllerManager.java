@@ -156,6 +156,59 @@ public class SDLControllerManager
         mHapticHandler.stop(device_id);
     }
 
+    /**
+     * Whether SDL takes a key of a joystick device as a gamepad button: onNativePadDown() and onNativePadUp() answer true exactly then,
+     * from these two codes alone (keycode_to_SDL() and scancode_to_SDL() in SDL 3.4.20's joystick/android/SDL_sysjoystick.c, which this
+     * follows; keep the two in step). SDLActivity.handleKeyEvent() needs the answer before it can make that call.
+     */
+    static boolean isPadButton(int keyCode, int scanCode) {
+        switch (keyCode) {
+        case KeyEvent.KEYCODE_BUTTON_A:
+        case KeyEvent.KEYCODE_BUTTON_B:
+        case KeyEvent.KEYCODE_BUTTON_X:
+        case KeyEvent.KEYCODE_BUTTON_Y:
+        case KeyEvent.KEYCODE_BUTTON_L1:
+        case KeyEvent.KEYCODE_BUTTON_R1:
+        case KeyEvent.KEYCODE_BUTTON_THUMBL:
+        case KeyEvent.KEYCODE_BUTTON_THUMBR:
+        case KeyEvent.KEYCODE_MENU:
+        case KeyEvent.KEYCODE_BUTTON_START:
+        case KeyEvent.KEYCODE_BACK:
+        case KeyEvent.KEYCODE_BUTTON_SELECT:
+        case KeyEvent.KEYCODE_BUTTON_MODE:
+        case KeyEvent.KEYCODE_BUTTON_L2:
+        case KeyEvent.KEYCODE_MEDIA_RECORD:
+        case KeyEvent.KEYCODE_BUTTON_R2:
+        case KeyEvent.KEYCODE_BUTTON_C:
+        case KeyEvent.KEYCODE_BUTTON_Z:
+        case KeyEvent.KEYCODE_DPAD_UP:
+        case KeyEvent.KEYCODE_DPAD_DOWN:
+        case KeyEvent.KEYCODE_DPAD_LEFT:
+        case KeyEvent.KEYCODE_DPAD_RIGHT:
+        case KeyEvent.KEYCODE_DPAD_CENTER:
+        case KeyEvent.KEYCODE_BUTTON_1:
+        case KeyEvent.KEYCODE_BUTTON_2:
+        case KeyEvent.KEYCODE_BUTTON_3:
+        case KeyEvent.KEYCODE_BUTTON_4:
+        case KeyEvent.KEYCODE_BUTTON_5:
+        case KeyEvent.KEYCODE_BUTTON_6:
+        case KeyEvent.KEYCODE_BUTTON_7:
+        case KeyEvent.KEYCODE_BUTTON_8:
+        case KeyEvent.KEYCODE_BUTTON_9:
+        case KeyEvent.KEYCODE_BUTTON_10:
+        case KeyEvent.KEYCODE_BUTTON_11:
+        case KeyEvent.KEYCODE_BUTTON_12:
+        case KeyEvent.KEYCODE_BUTTON_13:
+        case KeyEvent.KEYCODE_BUTTON_14:
+        case KeyEvent.KEYCODE_BUTTON_15:
+        case KeyEvent.KEYCODE_BUTTON_16:
+            return true;
+        default:
+            // BTN_DPAD_UP, BTN_DPAD_DOWN, BTN_DPAD_LEFT and BTN_DPAD_RIGHT (linux/input-event-codes.h): the left Joy-Con's D-pad.
+            return scanCode >= 0x220 && scanCode <= 0x223;
+        }
+    }
+
     // Check if a given device is considered a possible SDL joystick
     static public boolean isDeviceSDLJoystick(int deviceId) {
         InputDevice device = InputDevice.getDevice(deviceId);
