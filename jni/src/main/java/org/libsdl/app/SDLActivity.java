@@ -797,6 +797,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         answerMessageboxesAsActivityGoes();
         com.samtupy.nvgt.DialogUtils.activityDestroyed(this); // NVGT's input and info boxes
         answerFileDialogAsActivityGoes();
+        answerPermissionRequestsAsActivityGoes();
     }
 
     @Override
@@ -2773,15 +2774,73 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         Activity activity = getContext();
         if (activity.checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
+            // Noted for this activity before it asks, as the answer can come before requestPermissions() returns (a request Activity cancels
+            // at once); one asked for once the activity is destroyed is refused at once, see answerPermissionRequestsAsActivityGoes().
+            if (activity instanceof SDLActivity) {
+                SDLActivity sdlActivity = (SDLActivity) activity;
+                boolean refused;
+                synchronized (mPermissionRequestLock) {
+                    refused = sdlActivity.mPermissionRequestsRefused;
+                    if (!refused) {
+                        sdlActivity.mPermissionRequests.add(requestCode);
+                    }
+                }
+                if (refused) {
+                    nativePermissionResult(requestCode, false);
+                    return;
+                }
+            }
             activity.requestPermissions(new String[]{permission}, requestCode);
         } else {
             nativePermissionResult(requestCode, true);
         }
     }
 
+    // The permission requests this activity made whose answer hasn't come, by request code, and whether it refuses further ones as it was
+    // destroyed; see answerPermissionRequestsAsActivityGoes(). Under mPermissionRequestLock: requestPermission() runs on the thread SDL asks
+    // on, the answers come on the main thread (or on the asking one, see onRequestPermissionsResult()).
+    private static final Object mPermissionRequestLock = new Object();
+    private final java.util.HashSet<Integer> mPermissionRequests = new java.util.HashSet<Integer>();
+    private boolean mPermissionRequestsRefused = false;
+
+    /** A permission request this activity made whose answer hasn't come as the activity is destroyed answers as refused (false), as a request
+     *  Activity cancels does: the system delivers the answer to the activity that asked (a result of the permission controller's activity,
+     *  which isn't delivered to a destroyed activity), so it never came, and a script that asked without a callback waited for good, SDL's
+     *  thread among them, which then didn't quit either. One asked for after this is refused at once (see requestPermission()). The answer
+     *  goes to SDL through its input queue, which onDestroy() then makes, before SDL is told to quit. */
+    private void answerPermissionRequestsAsActivityGoes() {
+        Integer[] requestCodes;
+        synchronized (mPermissionRequestLock) {
+            mPermissionRequestsRefused = true;
+            requestCodes = mPermissionRequests.toArray(new Integer[0]);
+            mPermissionRequests.clear();
+        }
+        if (mBrokenLibraries) {
+            return; // No SDL: no permission could have been asked for.
+        }
+        for (final Integer requestCode : requestCodes) {
+            Runnable answer = new Runnable() {
+                @Override
+                public void run() {
+                    nativePermissionResult(requestCode, false);
+                }
+            };
+            if (mSDLThread != null) {
+                queueInput(answer); // See queueInput(); made by onDestroy()'s flushInput() if not now.
+            } else {
+                answer.run();
+            }
+        }
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         final boolean result = (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED);
+        synchronized (mPermissionRequestLock) {
+            if (!mPermissionRequests.remove(requestCode) && mPermissionRequestsRefused) {
+                return; // Answered already, as refused, as the activity went: see answerPermissionRequestsAsActivityGoes().
+            }
+        }
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
             // Called by requestPermissions() itself, on the thread SDL asked on (requestPermission(), a script's thread), when another request
             // is still open: Activity cancels this one at once (Android 7 to 16). The input queue belongs to the main thread, which can be
