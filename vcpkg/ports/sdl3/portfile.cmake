@@ -19,6 +19,7 @@ vcpkg_from_github(
         hints-read-without-waiting-for-callbacks.patch
         hidapi-hint-callbacks-without-waiting-for-joysticks.patch
         hidapi-ignored-devices-under-a-lock.patch
+        android-hidapi-java-handler-deleted-after-its-calls.patch
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" SDL_STATIC)

@@ -1,0 +1,285 @@
+diff --git a/src/hidapi/android/hid.cpp b/src/hidapi/android/hid.cpp
+index f1cb937..61c73de 100644
+--- a/src/hidapi/android/hid.cpp
++++ b/src/hidapi/android/hid.cpp
+@@ -388,7 +388,7 @@ static void FreeHIDDeviceInfo( hid_device_info *pInfo )
+ }
+ 
+ static jclass  g_HIDDeviceManagerCallbackClass;
+-static jobject g_HIDDeviceManagerCallbackHandler;
++static jobject g_HIDDeviceManagerCallbackHandler; // Written under g_CallbackHandlerLock, see AcquireCallbackHandler()
+ static jmethodID g_midHIDDeviceManagerInitialize;
+ static jmethodID g_midHIDDeviceManagerOpen;
+ static jmethodID g_midHIDDeviceManagerWriteReport;
+@@ -396,6 +396,95 @@ static jmethodID g_midHIDDeviceManagerReadReport;
+ static jmethodID g_midHIDDeviceManagerClose;
+ static bool g_initialized = false;
+ 
++/* The Java HIDDeviceManager the calls into Java go to is replaced and let go of on Java's UI thread (HIDDeviceRegisterCallback() as the
++ * activity is created, HIDDeviceReleaseCallback() as it is destroyed), which deleted its global reference there while SDL's threads (the
++ * joystick thread, HIDAPI's rumble thread) could be between reading it and calling Java with it: a JNI call with a deleted global reference,
++ * which ends the process. Each call now holds the reference it read (AcquireCallbackHandler(), ReleaseCallbackHandler()), and one let go of
++ * while any call holds a reference is deleted by the last of them to let go; the UI thread doesn't wait for a call. The calls use the
++ * reference as before, and a call made after it was let go of finds none, as before. All under g_CallbackHandlerLock. */
++static SDL_SpinLock g_CallbackHandlerLock;
++static int g_nCallbackHandlerHolders = 0;
++struct ReleasedCallbackHandler
++{
++	jobject m_handler;
++	ReleasedCallbackHandler *m_pNext;
++};
++static ReleasedCallbackHandler *g_pReleasedCallbackHandlers = nullptr;
++
++static jobject AcquireCallbackHandler()
++{
++	SDL_LockSpinlock( &g_CallbackHandlerLock );
++	jobject handler = g_HIDDeviceManagerCallbackHandler;
++	if ( handler )
++	{
++		++g_nCallbackHandlerHolders;
++	}
++	SDL_UnlockSpinlock( &g_CallbackHandlerLock );
++	return handler;
++}
++
++static void DeleteReleasedCallbackHandlers( JNIEnv *env, ReleasedCallbackHandler *pReleased )
++{
++	while ( pReleased )
++	{
++		ReleasedCallbackHandler *pNext = pReleased->m_pNext;
++		env->DeleteGlobalRef( pReleased->m_handler );
++		SDL_free( pReleased );
++		pReleased = pNext;
++	}
++}
++
++static void ReleaseCallbackHandler( JNIEnv *env, jobject handler )
++{
++	if ( !handler )
++	{
++		return;
++	}
++
++	ReleasedCallbackHandler *pReleased = nullptr;
++	SDL_LockSpinlock( &g_CallbackHandlerLock );
++	if ( --g_nCallbackHandlerHolders == 0 )
++	{
++		pReleased = g_pReleasedCallbackHandlers;
++		g_pReleasedCallbackHandlers = nullptr;
++	}
++	SDL_UnlockSpinlock( &g_CallbackHandlerLock );
++	DeleteReleasedCallbackHandlers( env, pReleased );
++}
++
++// Replaces the reference (UI thread): the one it replaces is deleted now when no call holds a reference, otherwise by the last to let go.
++static void ReplaceCallbackHandler( JNIEnv *env, jobject handler )
++{
++	ReleasedCallbackHandler *pEntry = (ReleasedCallbackHandler *)SDL_malloc( sizeof( *pEntry ) );
++	jobject deleteNow = NULL;
++
++	SDL_LockSpinlock( &g_CallbackHandlerLock );
++	jobject old = g_HIDDeviceManagerCallbackHandler;
++	g_HIDDeviceManagerCallbackHandler = handler;
++	if ( old )
++	{
++		if ( g_nCallbackHandlerHolders == 0 )
++		{
++			deleteNow = old;
++		}
++		else if ( pEntry )
++		{
++			pEntry->m_handler = old;
++			pEntry->m_pNext = g_pReleasedCallbackHandlers;
++			g_pReleasedCallbackHandlers = pEntry;
++			pEntry = nullptr;
++		}
++		// else, with no memory to keep it, it isn't deleted: a call still holds it.
++	}
++	SDL_UnlockSpinlock( &g_CallbackHandlerLock );
++
++	if ( deleteNow )
++	{
++		env->DeleteGlobalRef( deleteNow );
++	}
++	SDL_free( pEntry );
++}
++
+ static uint64_t get_timespec_ms( const struct timespec &ts )
+ {
+ 	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+@@ -497,7 +586,8 @@ public:
+ 	{
+ 		JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+ 
+-		if ( !g_HIDDeviceManagerCallbackHandler )
++		jobject handler = AcquireCallbackHandler();
++		if ( !handler )
+ 		{
+ 			LOGV( "Device open without callback handler" );
+ 			return false;
+@@ -505,14 +595,17 @@ public:
+ 
+ 		if ( m_bIsWaitingForOpen )
+ 		{
++			ReleaseCallbackHandler( env, handler );
+ 			SDL_SetError( "Waiting for permission" );
+ 			return false;
+ 		}
+ 
+ 		if ( !m_bOpenResult )
+ 		{
+-			m_bOpenResult = env->CallBooleanMethod( g_HIDDeviceManagerCallbackHandler, g_midHIDDeviceManagerOpen, m_nId );
++			m_bOpenResult = env->CallBooleanMethod( handler, g_midHIDDeviceManagerOpen, m_nId );
+ 			ExceptionCheck( env, "BOpen" );
++			ReleaseCallbackHandler( env, handler );
++			handler = NULL;
+ 
+ 			if ( m_bIsWaitingForOpen )
+ 			{
+@@ -529,6 +622,7 @@ public:
+ 				return false;
+ 			}
+ 		}
++		ReleaseCallbackHandler( env, handler ); // When not let go of above
+ 
+ 		m_pDevice = new hid_device;
+ 		m_pDevice->m_nId = m_nId;
+@@ -629,15 +723,17 @@ public:
+ 	{
+ 		JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+ 
+-		if ( !g_HIDDeviceManagerCallbackHandler )
++		jobject handler = AcquireCallbackHandler();
++		if ( !handler )
+ 		{
+ 			LOGV( "WriteReport without callback handler" );
+ 			return -1;
+ 		}
+ 
+ 		jbyteArray pBuf = NewByteArray( env, pData, nDataLen );
+-		int nRet = env->CallIntMethod( g_HIDDeviceManagerCallbackHandler, g_midHIDDeviceManagerWriteReport, m_nId, pBuf, bFeature );
++		int nRet = env->CallIntMethod( handler, g_midHIDDeviceManagerWriteReport, m_nId, pBuf, bFeature );
+ 		ExceptionCheck( env, "WriteReport" );
++		ReleaseCallbackHandler( env, handler );
+ 		env->DeleteLocalRef( pBuf );
+ 		return nRet;
+ 	}
+@@ -659,7 +755,8 @@ public:
+ 	{
+ 		JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+ 
+-		if ( !g_HIDDeviceManagerCallbackHandler )
++		jobject handler = AcquireCallbackHandler();
++		if ( !handler )
+ 		{
+ 			LOGV( "ReadReport without callback handler" );
+ 			return -1;
+@@ -670,14 +767,16 @@ public:
+ 			if ( m_bIsWaitingForReportResponse )
+ 			{
+ 				LOGV( "Get feature report already ongoing... bail" );
++				ReleaseCallbackHandler( env, handler );
+ 				return -1; // Read already ongoing, we currently do not serialize, TODO
+ 			}
+ 			m_bIsWaitingForReportResponse = true;
+ 		}
+ 
+ 		jbyteArray pBuf = NewByteArray( env, pData, nDataLen );
+-		int nRet = env->CallBooleanMethod( g_HIDDeviceManagerCallbackHandler, g_midHIDDeviceManagerReadReport, m_nId, pBuf, bFeature ) ? 0 : -1;
++		int nRet = env->CallBooleanMethod( handler, g_midHIDDeviceManagerReadReport, m_nId, pBuf, bFeature ) ? 0 : -1;
+ 		ExceptionCheck( env, "ReadReport" );
++		ReleaseCallbackHandler( env, handler );
+ 		env->DeleteLocalRef( pBuf );
+ 		if ( nRet < 0 )
+ 		{
+@@ -750,13 +849,15 @@ public:
+ 	{
+ 		JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+ 
+-		if ( g_HIDDeviceManagerCallbackHandler )
++		jobject handler = AcquireCallbackHandler();
++		if ( handler )
+ 		{
+ 			if ( !m_bIsWaitingForOpen && m_bOpenResult )
+ 			{
+-				env->CallVoidMethod( g_HIDDeviceManagerCallbackHandler, g_midHIDDeviceManagerClose, m_nId );
++				env->CallVoidMethod( handler, g_midHIDDeviceManagerClose, m_nId );
+ 				ExceptionCheck( env, "Close" );
+ 			}
++			ReleaseCallbackHandler( env, handler );
+ 		}
+ 
+ 		hid_mutex_guard dataLock( &m_dataLock );
+@@ -859,11 +960,10 @@ JNIEXPORT void JNICALL HID_DEVICE_MANAGER_JAVA_INTERFACE(HIDDeviceRegisterCallba
+ 	{
+ 		env->DeleteGlobalRef( g_HIDDeviceManagerCallbackClass );
+ 		g_HIDDeviceManagerCallbackClass = NULL;
+-		env->DeleteGlobalRef( g_HIDDeviceManagerCallbackHandler );
+-		g_HIDDeviceManagerCallbackHandler = NULL;
++		ReplaceCallbackHandler( env, NULL ); // Deleted once no call holds it, see AcquireCallbackHandler()
+ 	}
+ 
+-	g_HIDDeviceManagerCallbackHandler = env->NewGlobalRef( thiz );
++	ReplaceCallbackHandler( env, env->NewGlobalRef( thiz ) );
+ 	jclass objClass = env->GetObjectClass( thiz );
+ 	if ( objClass )
+ 	{
+@@ -905,8 +1005,7 @@ JNIEXPORT void JNICALL HID_DEVICE_MANAGER_JAVA_INTERFACE(HIDDeviceReleaseCallbac
+ 	{
+ 		env->DeleteGlobalRef( g_HIDDeviceManagerCallbackClass );
+ 		g_HIDDeviceManagerCallbackClass = NULL;
+-		env->DeleteGlobalRef( g_HIDDeviceManagerCallbackHandler );
+-		g_HIDDeviceManagerCallbackHandler = NULL;
++		ReplaceCallbackHandler( env, NULL ); // Deleted once no call holds it, see AcquireCallbackHandler()
+ 		g_initialized = false;
+ 	}
+ }
+@@ -1052,24 +1151,27 @@ static void SDLCALL RequestBluetoothPermissionCallback( void *userdata, const ch
+ {
+ 	SDL_Log( "Bluetooth permission %s", granted ? "granted" : "denied" );
+ 
+-	if ( granted && g_HIDDeviceManagerCallbackHandler )
++	jobject handler = granted ? AcquireCallbackHandler() : NULL;
++	if ( handler )
+ 	{
+ 		JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+ 
+-		env->CallBooleanMethod( g_HIDDeviceManagerCallbackHandler, g_midHIDDeviceManagerInitialize, false, true );
++		env->CallBooleanMethod( handler, g_midHIDDeviceManagerInitialize, false, true );
++		ReleaseCallbackHandler( env, handler );
+ 	}
+ }
+ 
+ int hid_init(void)
+ {
+-	if ( !g_initialized && g_HIDDeviceManagerCallbackHandler )
++	jobject handler = g_initialized ? NULL : AcquireCallbackHandler();
++	if ( handler )
+ 	{
+ 		// HIDAPI doesn't work well with Android < 4.3
+ 		if ( SDL_GetAndroidSDKVersion() >= 18 )
+ 		{
+ 			JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+ 
+-			env->CallBooleanMethod( g_HIDDeviceManagerCallbackHandler, g_midHIDDeviceManagerInitialize, true, false );
++			env->CallBooleanMethod( handler, g_midHIDDeviceManagerInitialize, true, false );
+ 
+ 			// Bluetooth is currently only used for Steam Controllers, so check that hint
+ 			// before initializing Bluetooth, which will prompt the user for permission.
+@@ -1077,7 +1179,7 @@ int hid_init(void)
+ 			{
+ 				if ( SDL_GetAndroidSDKVersion() < 31 )
+ 				{
+-					env->CallBooleanMethod( g_HIDDeviceManagerCallbackHandler, g_midHIDDeviceManagerInitialize, false, true );
++					env->CallBooleanMethod( handler, g_midHIDDeviceManagerInitialize, false, true );
+ 				}
+ 				else
+ 				{
+@@ -1088,6 +1190,7 @@ int hid_init(void)
+ 			ExceptionCheck( env, NULL, "hid_init" );
+ 		}
+ 		g_initialized = true;	// Regardless of result, so it's only called once
++		ReleaseCallbackHandler( (JNIEnv *)SDL_GetAndroidJNIEnv(), handler );
+ 	}
+ 	return 0;
+ }
