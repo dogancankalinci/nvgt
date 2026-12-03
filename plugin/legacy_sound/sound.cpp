@@ -484,9 +484,15 @@ DWORD CALLBACK bass_readproc_push(void* buffer, DWORD length, void* user) {
 					for (int i = 0; i < data.size(); i ++) data[i] = sound_data_char_decrypt(data[i], s->memstream_pos + pos + i, s->memstream_size);
 				}
 				BYTE* ptr = ((BYTE*)buffer) + pos;
+				if (data.size() < (size_t)size) { // The script's string shrank since the length above was read (see load_memstream()): what it still holds, the read ending there, rather than size bytes copied from a shorter string.
+					memcpy(ptr, data.data(), data.size());
+					l = pos + (DWORD)data.size();
+					break;
+				}
 				memcpy(ptr, &data[0], size);
 			} catch (...) {
 				thread_mutex_unlock(&s->close_mutex);
+				s->Release(); // Taken above: kept, the sound was never freed.
 				return -1;
 			}
 		}
