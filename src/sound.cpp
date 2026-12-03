@@ -5357,6 +5357,16 @@ static void place_shaped_mixers(audio_engine* engine) {
 		if (m->get_engine() == engine) m->place_in_shape();
 	}
 }
+// The lock a script's stream_pcm() call holds on its sound, which the call lets go of while it waits for the queue to have room (see sound_impl::wait_for_room() and sound_stream_pcm_script()).
+struct pcm_write_letting_go {
+	static thread_local pcm_write_letting_go* current;
+	const sound_impl* writer;
+	std::unique_lock<std::recursive_mutex>& lock;
+	pcm_write_letting_go* previous;
+	pcm_write_letting_go(const sound_impl* w, std::unique_lock<std::recursive_mutex>& l) : writer(w), lock(l), previous(current) { current = this; }
+	~pcm_write_letting_go() { current = previous; }
+};
+thread_local pcm_write_letting_go* pcm_write_letting_go::current = nullptr;
 class sound_impl final : public mixer_impl, public virtual sound {
 	// Tracks an asynchronous load, which MiniAudio reports done through a notification, the last thing its job thread does with it. A fence won't do: miniaudio still touches one after its counter reaches zero, which is all a waiter sees, so a sound destroyed just as its load finished had its memory written after it was freed. The state therefore lives on the heap, and whichever of the sound and the job thread lets go of it last frees it. Only asynchronous loads get one; the others complete before they return and are given no notification.
 	struct async_load_state;
@@ -5524,6 +5534,9 @@ class sound_impl final : public mixer_impl, public virtual sound {
 	std::string loaded_filename; // Contains the loaded filename as passed in the load/stream method, used just for convenience.
 	mutable std::atomic_flag load_completed;
 	unique_ptr<pcm_queue> pcm_stream;
+public:
+	std::mutex pcm_writer_mutex; // Held by a script's stream_pcm() for the whole call, before the sound's lock, so that another thread's call queues its chunk after this one's rather than into it while this one lets go of that lock to wait for room (see sound_stream_pcm_script()).
+private:
 	unique_ptr<float_view> view; // What the sound reads its source through when that isn't in float, freed after the sound.
 	unique_ptr<decode_front_view> front; // What the sound reads a source it loaded through, under view, freed after the sound and view.
 	unique_ptr<chain_view> chain; // What a sound playing a chain of sources reads it through, freed after the sound and view.
@@ -6023,6 +6036,7 @@ public:
 		}
 		const char* input = (const char*)data;
 		unsigned int frames_written = 0;
+		pcm_queue* const queue = pcm_stream.get(); // The queue written to, which another thread's close() or load can take while the wait below lets go of the sound's lock.
 		unsigned int frame_size = ma_get_bytes_per_frame(ma_pcm_rb_get_format(&pcm_stream->rb), ma_pcm_rb_get_channels(&pcm_stream->rb));
 		// A full buffer is waited on while the sound plays it out; when nothing has made room for a second, as when the sound was stopped meanwhile or its engine is never read, the rest is given up rather than waited on forever.
 		std::chrono::steady_clock::time_point waiting_since;
@@ -6044,7 +6058,7 @@ public:
 					g_soundsystem_last_error = MA_TIMEOUT;
 					return false;
 				}
-				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				if (!wait_for_room(queue)) return false;
 				continue;
 			}
 			waiting = false;
@@ -6055,6 +6069,18 @@ public:
 			size_in_frames -= frames_requested;
 		}
 		return (g_soundsystem_last_error = MA_SUCCESS) == MA_SUCCESS; // An empty chunk too, which wrote nothing to say so.
+	}
+	// A millisecond for the sound to play room free in queue, the script's lock on this sound let go of meanwhile when a script's call holds it (see sound_stream_pcm_script()): held, another thread's stop(), pause(), close() and getters, and a processing callback's reads, which were refused on every block, waited for the whole chunk to be queued. False, with MA_INVALID_OPERATION, once the queue is gone, as another thread's close() or load takes it with what was queued.
+	bool wait_for_room(pcm_queue* queue) {
+		pcm_write_letting_go* letting_go = pcm_write_letting_go::current;
+		if (letting_go && letting_go->writer == this && letting_go->lock.owns_lock()) {
+			letting_go->lock.unlock();
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			letting_go->lock.lock();
+		} else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		if (pcm_stream.get() == queue) return true; // No other queue can be made at its address meanwhile: only stream_pcm() makes one, which pcm_writer_mutex keeps to one at a time.
+		g_soundsystem_last_error = MA_INVALID_OPERATION;
+		return false;
 	}
 	bool stream_pcm_script_array(CScriptArray *buffer, unsigned int sample_rate, unsigned int channels, unsigned int buffer_size) override {
 		if (!buffer)
@@ -7297,6 +7323,22 @@ static vector3* sound_vec3(T* obj, Args... args) {
 		return new_vec3((obj->*MemberFn)(std::forward<Args>(args)...));
 	} else return new_vec3((obj->*MemberFn)(std::forward<Args>(args)...));
 }
+// stream_pcm() for the script, which lets go of the sound's lock while it waits for room (see sound_impl::wait_for_room()), as play_wait() does while it waits. Another thread's stream_pcm() on the sound waits for this one's whole chunk, as it did for the lock, through pcm_writer_mutex, taken first; a processing callback's, which can't wait, is refused with MA_BUSY as one refused the lock was.
+template <auto Function, class Buffer>
+static bool sound_stream_pcm_script(sound* s, Buffer* buffer, unsigned int sample_rate, unsigned int channels, unsigned int buffer_size) {
+	sound_impl* impl = dynamic_cast<sound_impl*>(s);
+	std::unique_lock<std::mutex> writing;
+	if (impl) {
+		writing = std::unique_lock<std::mutex>(impl->pcm_writer_mutex, std::defer_lock);
+		if (audio_engine_impl::on_audio_thread()) {
+			if (!writing.try_lock()) return (g_soundsystem_last_error = MA_BUSY) == MA_SUCCESS;
+		} else writing.lock();
+	}
+	mixer_api_lock lock = lock_node_api(s);
+	if (!lock.held) return false;
+	pcm_write_letting_go letting_go(impl, lock.lock);
+	return (s->*Function)(buffer, sample_rate, channels, buffer_size);
+}
 // play_wait() for the script, which lets go of the sound's lock while it waits: held, another thread's stop() or pause(), which end the wait, waited for it instead.
 static bool sound_play_wait_script(sound* s) {
 	sound_impl* impl = dynamic_cast<sound_impl*>(s);
@@ -7945,14 +7987,14 @@ void RegisterSoundsystem(asIScriptEngine *engine) {
 	engine->RegisterObjectMethod("sound", "bool load_pcm(const memory_buffer<int>&in data, int samplerate, int channels)", asFUNCTION((api_call < sound, &sound::load_pcm_script_memory_buffer, bool, script_memory_buffer*, int, int>)), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectMethod("sound", "bool load_pcm(const memory_buffer<int16>&in data, int samplerate, int channels)", asFUNCTION((api_call < sound, &sound::load_pcm_script_memory_buffer, bool, script_memory_buffer*, int, int>)), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectMethod("sound", "bool load_pcm(const memory_buffer<uint8>&in data, int samplerate, int channels)", asFUNCTION((api_call < sound, &sound::load_pcm_script_memory_buffer, bool, script_memory_buffer*, int, int>)), asCALL_CDECL_OBJFIRST);
-	engine->RegisterObjectMethod("sound", "bool stream_pcm(const float[]@+ data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((api_call < sound, &sound::stream_pcm_script_array, bool, CScriptArray*, unsigned int, unsigned int, unsigned int>)), asCALL_CDECL_OBJFIRST);
-	engine->RegisterObjectMethod("sound", "bool stream_pcm(const int[]@+ data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((api_call < sound, &sound::stream_pcm_script_array, bool, CScriptArray*, unsigned int, unsigned int, unsigned int>)), asCALL_CDECL_OBJFIRST);
-	engine->RegisterObjectMethod("sound", "bool stream_pcm(const int16[]@+ data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((api_call < sound, &sound::stream_pcm_script_array, bool, CScriptArray*, unsigned int, unsigned int, unsigned int>)), asCALL_CDECL_OBJFIRST);
-	engine->RegisterObjectMethod("sound", "bool stream_pcm(const uint8[]@+ data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((api_call < sound, &sound::stream_pcm_script_array, bool, CScriptArray*, unsigned int, unsigned int, unsigned int>)), asCALL_CDECL_OBJFIRST);
-	engine->RegisterObjectMethod("sound", "bool stream_pcm(const memory_buffer<float>&in data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((api_call < sound, &sound::stream_pcm_script_memory_buffer, bool, script_memory_buffer*, unsigned int, unsigned int, unsigned int>)), asCALL_CDECL_OBJFIRST);
-	engine->RegisterObjectMethod("sound", "bool stream_pcm(const memory_buffer<int>&in data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((api_call < sound, &sound::stream_pcm_script_memory_buffer, bool, script_memory_buffer*, unsigned int, unsigned int, unsigned int>)), asCALL_CDECL_OBJFIRST);
-	engine->RegisterObjectMethod("sound", "bool stream_pcm(const memory_buffer<int16>&in data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((api_call < sound, &sound::stream_pcm_script_memory_buffer, bool, script_memory_buffer*, unsigned int, unsigned int, unsigned int>)), asCALL_CDECL_OBJFIRST);
-	engine->RegisterObjectMethod("sound", "bool stream_pcm(const memory_buffer<uint8>&in data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((api_call < sound, &sound::stream_pcm_script_memory_buffer, bool, script_memory_buffer*, unsigned int, unsigned int, unsigned int>)), asCALL_CDECL_OBJFIRST);
+	engine->RegisterObjectMethod("sound", "bool stream_pcm(const float[]@+ data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((sound_stream_pcm_script<&sound::stream_pcm_script_array, CScriptArray>)), asCALL_CDECL_OBJFIRST);
+	engine->RegisterObjectMethod("sound", "bool stream_pcm(const int[]@+ data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((sound_stream_pcm_script<&sound::stream_pcm_script_array, CScriptArray>)), asCALL_CDECL_OBJFIRST);
+	engine->RegisterObjectMethod("sound", "bool stream_pcm(const int16[]@+ data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((sound_stream_pcm_script<&sound::stream_pcm_script_array, CScriptArray>)), asCALL_CDECL_OBJFIRST);
+	engine->RegisterObjectMethod("sound", "bool stream_pcm(const uint8[]@+ data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((sound_stream_pcm_script<&sound::stream_pcm_script_array, CScriptArray>)), asCALL_CDECL_OBJFIRST);
+	engine->RegisterObjectMethod("sound", "bool stream_pcm(const memory_buffer<float>&in data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((sound_stream_pcm_script<&sound::stream_pcm_script_memory_buffer, script_memory_buffer>)), asCALL_CDECL_OBJFIRST);
+	engine->RegisterObjectMethod("sound", "bool stream_pcm(const memory_buffer<int>&in data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((sound_stream_pcm_script<&sound::stream_pcm_script_memory_buffer, script_memory_buffer>)), asCALL_CDECL_OBJFIRST);
+	engine->RegisterObjectMethod("sound", "bool stream_pcm(const memory_buffer<int16>&in data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((sound_stream_pcm_script<&sound::stream_pcm_script_memory_buffer, script_memory_buffer>)), asCALL_CDECL_OBJFIRST);
+	engine->RegisterObjectMethod("sound", "bool stream_pcm(const memory_buffer<uint8>&in data, uint sample_rate = 0, uint channels = 0, uint buffer_size = 0)", asFUNCTION((sound_stream_pcm_script<&sound::stream_pcm_script_memory_buffer, script_memory_buffer>)), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectMethod("sound", "bool open(audio_data_source@ datasource)", asFUNCTION((api_call_given<sound, &sound::open, bool, audio_data_source*>)), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectMethod("sound", "bool close()", asFUNCTION((api_call < sound, &sound::close, bool >)), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectMethod("sound", "void set_autoclose(bool enabled = true) property", asFUNCTION((api_call < sound, &sound::set_autoclose, void, bool >)), asCALL_CDECL_OBJFIRST);
