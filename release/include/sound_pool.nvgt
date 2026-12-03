@@ -19,6 +19,7 @@ class sound_pool_item {
 	float z;
 	float theta;
 	vector pivit;
+	float amp; // The fade set_sounds_amp() gave it, FLOAT_MAX for none: put back when a looping sound that went out of earshot is loaded again as a new sound.
 	bool looping;
 	float pan_step;
 	float volume_step;
@@ -75,6 +76,7 @@ class sound_pool_item {
 		y = 0;
 		z = 0;
 		theta = 0;
+		amp = FLOAT_MAX;
 		looping = false;
 		pan_step = 0.0;
 		volume_step = 0.0;
@@ -179,6 +181,7 @@ class sound_pool_item {
 					update_listener_position(listener_x, listener_y, listener_z, rotation);
 					handle.set_pan(start_pan);
 					apply_volume(start_volume);
+					if (amp != FLOAT_MAX) handle.set_fade(-1, amp, 0);
 					if (paused == false)
 						handle.play_looped();
 				}
@@ -701,6 +704,7 @@ class sound_pool {
 		for (uint slot = 0; slot <= highest_slot; slot++) {
 			if (items[slot].owner.substr(0, owner.length()) != owner or items[slot].priority != priority or @items[slot].handle == null) // An empty slot, whose owner "" every owner starts with, had no sound.
 				continue;
+			items[slot].amp = amp; // In the units of the sounds' volume, decibels on the default engine.
 			items[slot].handle.set_fade(-1, amp, 0);
 		}
 		return true;

@@ -23,6 +23,8 @@ class sound_pool_item {
 	float z;
 	float theta;
 	vector pivit;
+	string[] fx; // The effects play_extended() gave it and the "$amp" one set_sounds_amp() set, put back when a looping sound that went out of earshot is loaded again, as closing it took them off.
+	string amp_fx;
 	bool looping;
 	float pan_step;
 	float volume_step;
@@ -71,6 +73,8 @@ class sound_pool_item {
 		y = 0;
 		z = 0;
 		theta = 0;
+		fx.resize(0);
+		amp_fx = "";
 		looping = false;
 		pan_step = 0.0;
 		volume_step = 0.0;
@@ -131,6 +135,8 @@ class sound_pool_item {
 				return;
 			}
 			if (total_distance <= max_distance and handle.active == false) {
+				for (uint i = 0; i < fx.length(); i++) handle.set_fx(fx[i]);
+				if (amp_fx != "") handle.set_fx(amp_fx);
 				handle.load(filename, @packfile != null ? @packfile : @sound_default_pack);
 				invalidate_applied();
 				if (handle.active == true) {
@@ -350,10 +356,11 @@ class sound_pool {
 			@items[slot].packfile = @packfile;
 		else
 			@items[slot].packfile = @pack_file;
-		if (@fx != null) {
-			fx.reverse();
-			for (uint i = 0; i < fx.length(); i++)
+		if (@fx != null) { // Last to first, as the array reversed gave them, but without reversing the caller's array, which a script reusing it had in the other order on every other call.
+			for (int i = int(fx.length()) - 1; i >= 0; i--) {
+				items[slot].fx.insert_last(fx[i]);
 				items[slot].handle.set_fx(fx[i]);
+			}
 		}
 		if (filename != "") {
 			if (dimension > 1 and max_distance > 0 and items[slot].get_total_distance(listener_x, listener_y, (dimension == 2 ? 0 : listener_z)) > max_distance) {
@@ -685,7 +692,8 @@ class sound_pool {
 		for (uint slot = 0; slot <= highest_slot; slot++) {
 			if (items[slot].owner.substr(0, owner.length()) != owner or items[slot].priority != priority or @items[slot].handle == null) // An empty slot, whose owner "" every owner starts with, had no sound.
 				continue;
-			items[slot].handle.set_fx("$amp:volume:" + amp);
+			items[slot].amp_fx = "$amp:volume:" + amp; // From 0 for silence to 1 for full volume, as the legacy effect takes it.
+			items[slot].handle.set_fx(items[slot].amp_fx);
 		}
 		return true;
 	}
