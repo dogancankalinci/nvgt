@@ -370,8 +370,18 @@ public class TTS {
 			} catch (RuntimeException e) {}
 		}, "NVGT TTS shutdown");
 		thread.setDaemon(true);
-		thread.start();
+		try {
+			thread.start();
+		} catch (OutOfMemoryError | RuntimeException e) {
+			// No thread could be started (the process is at its limit of threads, or of memory for their stacks): the error ended the
+			// app on the main thread, where onInit() releases a connection that came up late, and elsewhere failed the call that gave
+			// the engine up, which then never let go of the connection. The shutdown is tried again from the main thread's looper a
+			// moment later, until a thread starts, rather than made here, where it can wait for as long as the engine holds
+			// TextToSpeech's lock.
+			new android.os.Handler(Looper.getMainLooper()).postDelayed(() -> shutDown(unusable), SHUTDOWN_RETRY_MS);
+		}
 	}
+	private static final long SHUTDOWN_RETRY_MS = 1000;
 	// Before Android 12, TextToSpeech binds to the default or highest ranked engine instead of one it can't find, which
 	// would then pose as the engine asked for, so an engine whose service can't be found is treated as unusable.
 	private boolean engineFound(Context context) {
