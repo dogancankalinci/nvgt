@@ -15,6 +15,7 @@ vcpkg_from_github(
         android-fullscreen-checks-unlocked.patch
         android-file-dialog-callback-cleared-first.patch
         android-surface-changed-lock-only-to-recreate.patch
+        android-joystick-calls-when-unlocked.patch
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" SDL_STATIC)

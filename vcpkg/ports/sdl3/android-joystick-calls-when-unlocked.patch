@@ -1,0 +1,404 @@
+diff --git a/src/core/android/SDL_android.c b/src/core/android/SDL_android.c
+index f129af1..c850cd9 100644
+--- a/src/core/android/SDL_android.c
++++ b/src/core/android/SDL_android.c
+@@ -347,6 +347,42 @@ static JNINativeMethod SDLControllerManager_tab[] = {
+     { "nativeRemoveHaptic", "(I)V", SDL_JAVA_CONTROLLER_INTERFACE(nativeRemoveHaptic) }
+ };
+ 
++JNIEXPORT jlong JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativePadIfUnlocked)(
++    JNIEnv *env, jclass jcls,
++    jlong timestamp, jint device_id, jint keycode, jint scancode, jboolean down);
++
++JNIEXPORT jboolean JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativePadAt)(
++    JNIEnv *env, jclass jcls,
++    jlong timestamp, jint device_id, jint keycode, jint scancode, jboolean down);
++
++JNIEXPORT jlong JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativeJoyIfUnlocked)(
++    JNIEnv *env, jclass jcls,
++    jlong timestamp, jint device_id, jint axis, jfloat value);
++
++JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativeJoyAt)(
++    JNIEnv *env, jclass jcls,
++    jlong timestamp, jint device_id, jint axis, jfloat value);
++
++JNIEXPORT jlong JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativeHatIfUnlocked)(
++    JNIEnv *env, jclass jcls,
++    jlong timestamp, jint device_id, jint hat_id, jint x, jint y);
++
++JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativeHatAt)(
++    JNIEnv *env, jclass jcls,
++    jlong timestamp, jint device_id, jint hat_id, jint x, jint y);
++
++/* The UI thread's gamepad calls that don't wait for the joystick lock, and the waiting ones made in their place later, see
++ * SDL_sysjoystick.c. Registered apart from SDLControllerManager_tab: an SDLControllerManager.java without them fails only this
++ * registration, and makes the calls above as before. */
++static JNINativeMethod SDLControllerManager_unlocked_tab[] = {
++    { "onNativePadIfUnlocked", "(JIIIZ)J", SDL_JAVA_CONTROLLER_INTERFACE(onNativePadIfUnlocked) },
++    { "onNativePadAt", "(JIIIZ)Z", SDL_JAVA_CONTROLLER_INTERFACE(onNativePadAt) },
++    { "onNativeJoyIfUnlocked", "(JIIF)J", SDL_JAVA_CONTROLLER_INTERFACE(onNativeJoyIfUnlocked) },
++    { "onNativeJoyAt", "(JIIF)V", SDL_JAVA_CONTROLLER_INTERFACE(onNativeJoyAt) },
++    { "onNativeHatIfUnlocked", "(JIIII)J", SDL_JAVA_CONTROLLER_INTERFACE(onNativeHatIfUnlocked) },
++    { "onNativeHatAt", "(JIIII)V", SDL_JAVA_CONTROLLER_INTERFACE(onNativeHatAt) }
++};
++
+ // Uncomment this to log messages entering and exiting methods in this file
+ // #define DEBUG_JNI
+ 
+@@ -581,6 +617,19 @@ static void register_methods(JNIEnv *env, const char *classname, JNINativeMethod
+     }
+ }
+ 
++// Methods a Java class may not have: their registration failing leaves the class as it was, with no exception pending.
++static void register_optional_methods(JNIEnv *env, const char *classname, JNINativeMethod *methods, int nb)
++{
++    jclass clazz = (*env)->FindClass(env, classname);
++    if (!clazz || (*env)->RegisterNatives(env, clazz, methods, nb) < 0) {
++        (*env)->ExceptionClear(env);
++        __android_log_print(ANDROID_LOG_VERBOSE, "SDL", "Optional methods of %s not registered", classname);
++    }
++    if (clazz) {
++        (*env)->DeleteLocalRef(env, clazz);
++    }
++}
++
+ // Library init
+ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
+ {
+@@ -597,6 +646,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
+     register_methods(env, "org/libsdl/app/SDLInputConnection", SDLInputConnection_tab, SDL_arraysize(SDLInputConnection_tab));
+     register_methods(env, "org/libsdl/app/SDLAudioManager", SDLAudioManager_tab, SDL_arraysize(SDLAudioManager_tab));
+     register_methods(env, "org/libsdl/app/SDLControllerManager", SDLControllerManager_tab, SDL_arraysize(SDLControllerManager_tab));
++    register_optional_methods(env, "org/libsdl/app/SDLControllerManager", SDLControllerManager_unlocked_tab, SDL_arraysize(SDLControllerManager_unlocked_tab));
+     register_methods(env, "org/libsdl/app/HIDDeviceManager", HIDDeviceManager_tab, SDL_arraysize(HIDDeviceManager_tab));
+ 
+     return JNI_VERSION_1_4;
+@@ -1257,6 +1307,71 @@ JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativeJoySensor)(
+ #endif // SDL_JOYSTICK_ANDROID
+ }
+ 
++/* Answers 0 when made, -1 when SDL takes no part in the event (as onNativePadDown() and onNativePadUp() answer false then), and otherwise,
++ * having done nothing while another thread holds the joystick lock, the event's timestamp for onNativePadAt(); see SDL_sysjoystick.c.
++ * A timestamp of 0 is the time now. */
++JNIEXPORT jlong JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativePadIfUnlocked)(
++    JNIEnv *env, jclass jcls,
++    jlong timestamp, jint device_id, jint keycode, jint scancode, jboolean down)
++{
++#ifdef SDL_JOYSTICK_ANDROID
++    return (jlong)Android_OnPadIfUnlocked((Uint64)timestamp, device_id, keycode, scancode, down ? true : false);
++#else
++    return -1;
++#endif // SDL_JOYSTICK_ANDROID
++}
++
++JNIEXPORT jboolean JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativePadAt)(
++    JNIEnv *env, jclass jcls,
++    jlong timestamp, jint device_id, jint keycode, jint scancode, jboolean down)
++{
++#ifdef SDL_JOYSTICK_ANDROID
++    return Android_OnPadAt((Uint64)timestamp, device_id, keycode, scancode, down ? true : false);
++#else
++    return false;
++#endif // SDL_JOYSTICK_ANDROID
++}
++
++JNIEXPORT jlong JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativeJoyIfUnlocked)(
++    JNIEnv *env, jclass jcls,
++    jlong timestamp, jint device_id, jint axis, jfloat value)
++{
++#ifdef SDL_JOYSTICK_ANDROID
++    return (jlong)Android_OnJoyIfUnlocked((Uint64)timestamp, device_id, axis, value);
++#else
++    return 0;
++#endif // SDL_JOYSTICK_ANDROID
++}
++
++JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativeJoyAt)(
++    JNIEnv *env, jclass jcls,
++    jlong timestamp, jint device_id, jint axis, jfloat value)
++{
++#ifdef SDL_JOYSTICK_ANDROID
++    Android_OnJoyAt((Uint64)timestamp, device_id, axis, value);
++#endif // SDL_JOYSTICK_ANDROID
++}
++
++JNIEXPORT jlong JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativeHatIfUnlocked)(
++    JNIEnv *env, jclass jcls,
++    jlong timestamp, jint device_id, jint hat_id, jint x, jint y)
++{
++#ifdef SDL_JOYSTICK_ANDROID
++    return (jlong)Android_OnHatIfUnlocked((Uint64)timestamp, device_id, hat_id, x, y);
++#else
++    return 0;
++#endif // SDL_JOYSTICK_ANDROID
++}
++
++JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(onNativeHatAt)(
++    JNIEnv *env, jclass jcls,
++    jlong timestamp, jint device_id, jint hat_id, jint x, jint y)
++{
++#ifdef SDL_JOYSTICK_ANDROID
++    Android_OnHatAt((Uint64)timestamp, device_id, hat_id, x, y);
++#endif // SDL_JOYSTICK_ANDROID
++}
++
+ JNIEXPORT void JNICALL SDL_JAVA_CONTROLLER_INTERFACE(nativeAddJoystick)(
+     JNIEnv *env, jclass jcls,
+     jint device_id, jstring device_name, jstring device_desc,
+diff --git a/src/joystick/SDL_joystick.c b/src/joystick/SDL_joystick.c
+index 3ee5c21..9ba33c8 100644
+--- a/src/joystick/SDL_joystick.c
++++ b/src/joystick/SDL_joystick.c
+@@ -663,6 +663,20 @@ void SDL_LockJoysticks(void)
+     ++SDL_joysticks_locked;
+ }
+ 
++bool SDL_TryLockJoysticks(void)
++{
++    bool locked;
++
++    (void)SDL_AtomicIncRef(&SDL_joystick_lock_pending);
++    locked = SDL_TryLockMutex(SDL_joystick_lock);
++    (void)SDL_AtomicDecRef(&SDL_joystick_lock_pending);
++
++    if (locked) {
++        ++SDL_joysticks_locked;
++    }
++    return locked;
++}
++
+ void SDL_UnlockJoysticks(void)
+ {
+     bool last_unlock = false;
+diff --git a/src/joystick/SDL_joystick_c.h b/src/joystick/SDL_joystick_c.h
+index 55665db..5429ea3 100644
+--- a/src/joystick/SDL_joystick_c.h
++++ b/src/joystick/SDL_joystick_c.h
+@@ -47,6 +47,9 @@ extern bool SDL_JoysticksQuitting(void);
+ // Return whether the joysticks are currently locked
+ extern bool SDL_JoysticksLocked(void);
+ 
++// Lock the joysticks as SDL_LockJoysticks() does if no other thread holds them, returning whether they are now locked
++extern bool SDL_TryLockJoysticks(void) SDL_TRY_ACQUIRE(true, SDL_joystick_lock);
++
+ // Make sure we currently have the joysticks locked
+ extern void SDL_AssertJoysticksLocked(void) SDL_ASSERT_CAPABILITY(SDL_joystick_lock);
+ 
+diff --git a/src/joystick/android/SDL_sysjoystick.c b/src/joystick/android/SDL_sysjoystick.c
+index f300c97..036e347 100644
+--- a/src/joystick/android/SDL_sysjoystick.c
++++ b/src/joystick/android/SDL_sysjoystick.c
+@@ -222,80 +222,136 @@ static SDL_Scancode button_to_scancode(int button)
+     return SDL_SCANCODE_UNKNOWN;
+ }
+ 
+-bool Android_OnPadDown(int device_id, int keycode, int scancode)
+-{
+-    Uint64 timestamp = SDL_GetTicksNS();
+-    SDL_joylist_item *item;
+-    int button = keycode_to_SDL(keycode);
+-    if (button < 0) {
+-        button = scancode_to_SDL(scancode);
+-    }
+-    if (button >= 0) {
++/* The UI thread's gamepad keys, axes and hats come here, and SDL's joystick lock is held for a long time by whichever thread uses the
++ * joysticks: HIDAPI sets a USB gamepad up with it held, waiting for the device's answers (up to a second for each one a device leaves
++ * unanswered), and the UI thread then waited for it with every such event (a hardware keyboard's arrow keys among them, the keyboard
++ * being a D-pad to Android), long enough to be reported as not responding. So the UI thread makes these calls only while the lock is free
++ * (the ...IfUnlocked() calls, see SDLControllerManager.java), and has one made on a thread of its own when it isn't, where it waits for
++ * the lock as it did on the UI thread (the ...At() calls) while the UI thread's later input waits behind it: SDL gets the same calls in
++ * the same order, with the time the event came as before (taken before the lock is waited for), only later.
++ * The ...IfUnlocked() calls answer ANDROID_JOYSTICK_CALL_MADE when made, ANDROID_JOYSTICK_CALL_NOT_SDLS when SDL takes no part in the
++ * event (a key that isn't a gamepad button, a hat value out of range: nothing done, as the waiting calls do nothing with it either), and
++ * otherwise, having done nothing while another thread holds the lock, the event's timestamp (> 0) for the waiting call.
++ * Android_OnPadDown(), Android_OnPadUp(), Android_OnJoy() and Android_OnHat() are the waiting calls with the time now, as before. */
++#define ANDROID_JOYSTICK_CALL_MADE      0
++#define ANDROID_JOYSTICK_CALL_NOT_SDLS  (-1)
++
++// Takes the joystick lock, waiting for it when wait is true; otherwise only if no other thread holds it, returning false then.
++static bool Android_LockJoysticksIf(bool wait) SDL_NO_THREAD_SAFETY_ANALYSIS
++{
++    if (wait) {
+         SDL_LockJoysticks();
+-        item = JoystickByDeviceId(device_id);
+-        if (item && item->joystick) {
+-            SDL_SendJoystickButton(timestamp, item->joystick, button, true);
+-        } else {
+-            SDL_SendKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, keycode, button_to_scancode(button), true);
+-        }
+-        SDL_UnlockJoysticks();
+         return true;
+     }
++    return SDL_TryLockJoysticks();
++}
+ 
+-    return false;
++static Sint64 Android_JoystickLockBusy(Uint64 timestamp)
++{
++    // SDL's time is past 0 once it runs, so the answer can't be taken for one of the two above.
++    return (Sint64)SDL_max(timestamp, 1);
+ }
+ 
+-bool Android_OnPadUp(int device_id, int keycode, int scancode)
++static Sint64 Android_OnPad(Uint64 timestamp, int device_id, int keycode, int scancode, bool down, bool wait) SDL_NO_THREAD_SAFETY_ANALYSIS
+ {
+-    Uint64 timestamp = SDL_GetTicksNS();
+     SDL_joylist_item *item;
+-    int button = keycode_to_SDL(keycode);
++    int button;
++    if (!timestamp) {
++        timestamp = SDL_GetTicksNS();
++    }
++    button = keycode_to_SDL(keycode);
+     if (button < 0) {
+         button = scancode_to_SDL(scancode);
+     }
+     if (button >= 0) {
+-        SDL_LockJoysticks();
++        if (!Android_LockJoysticksIf(wait)) {
++            return Android_JoystickLockBusy(timestamp);
++        }
+         item = JoystickByDeviceId(device_id);
+         if (item && item->joystick) {
+-            SDL_SendJoystickButton(timestamp, item->joystick, button, false);
++            SDL_SendJoystickButton(timestamp, item->joystick, button, down);
+         } else {
+-            SDL_SendKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, keycode, button_to_scancode(button), false);
++            SDL_SendKeyboardKey(timestamp, SDL_GLOBAL_KEYBOARD_ID, keycode, button_to_scancode(button), down);
+         }
+         SDL_UnlockJoysticks();
+-        return true;
++        return ANDROID_JOYSTICK_CALL_MADE;
+     }
+ 
+-    return false;
++    return ANDROID_JOYSTICK_CALL_NOT_SDLS;
+ }
+ 
+-bool Android_OnJoy(int device_id, int axis, float value)
++bool Android_OnPadDown(int device_id, int keycode, int scancode)
++{
++    return Android_OnPad(0, device_id, keycode, scancode, true, true) == ANDROID_JOYSTICK_CALL_MADE;
++}
++
++bool Android_OnPadUp(int device_id, int keycode, int scancode)
++{
++    return Android_OnPad(0, device_id, keycode, scancode, false, true) == ANDROID_JOYSTICK_CALL_MADE;
++}
++
++Sint64 Android_OnPadIfUnlocked(Uint64 timestamp, int device_id, int keycode, int scancode, bool down)
++{
++    return Android_OnPad(timestamp, device_id, keycode, scancode, down, false);
++}
++
++bool Android_OnPadAt(Uint64 timestamp, int device_id, int keycode, int scancode, bool down)
++{
++    return Android_OnPad(timestamp, device_id, keycode, scancode, down, true) == ANDROID_JOYSTICK_CALL_MADE;
++}
++
++static Sint64 Android_OnJoyIf(Uint64 timestamp, int device_id, int axis, float value, bool wait) SDL_NO_THREAD_SAFETY_ANALYSIS
+ {
+-    Uint64 timestamp = SDL_GetTicksNS();
+     // Android gives joy info normalized as [-1.0, 1.0] or [0.0, 1.0]
+     SDL_joylist_item *item;
++    if (!timestamp) {
++        timestamp = SDL_GetTicksNS();
++    }
+ 
+-    SDL_LockJoysticks();
++    if (!Android_LockJoysticksIf(wait)) {
++        return Android_JoystickLockBusy(timestamp);
++    }
+     item = JoystickByDeviceId(device_id);
+     if (item && item->joystick) {
+         SDL_SendJoystickAxis(timestamp, item->joystick, axis, (Sint16)(32767. * value));
+     }
+     SDL_UnlockJoysticks();
+ 
++    return ANDROID_JOYSTICK_CALL_MADE;
++}
++
++bool Android_OnJoy(int device_id, int axis, float value)
++{
++    Android_OnJoyIf(0, device_id, axis, value, true);
+     return true;
+ }
+ 
+-bool Android_OnHat(int device_id, int hat_id, int x, int y)
++Sint64 Android_OnJoyIfUnlocked(Uint64 timestamp, int device_id, int axis, float value)
++{
++    return Android_OnJoyIf(timestamp, device_id, axis, value, false);
++}
++
++void Android_OnJoyAt(Uint64 timestamp, int device_id, int axis, float value)
++{
++    Android_OnJoyIf(timestamp, device_id, axis, value, true);
++}
++
++static Sint64 Android_OnHatIf(Uint64 timestamp, int device_id, int hat_id, int x, int y, bool wait) SDL_NO_THREAD_SAFETY_ANALYSIS
+ {
+-    Uint64 timestamp = SDL_GetTicksNS();
+     const int DPAD_UP_MASK = (1 << SDL_GAMEPAD_BUTTON_DPAD_UP);
+     const int DPAD_DOWN_MASK = (1 << SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+     const int DPAD_LEFT_MASK = (1 << SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+     const int DPAD_RIGHT_MASK = (1 << SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
++    if (!timestamp) {
++        timestamp = SDL_GetTicksNS();
++    }
+ 
+     if (x >= -1 && x <= 1 && y >= -1 && y <= 1) {
+         SDL_joylist_item *item;
+ 
+-        SDL_LockJoysticks();
++        if (!Android_LockJoysticksIf(wait)) {
++            return Android_JoystickLockBusy(timestamp);
++        }
+         item = JoystickByDeviceId(device_id);
+         if (item && item->joystick) {
+             int dpad_state = 0;
+@@ -333,10 +389,25 @@ bool Android_OnHat(int device_id, int hat_id, int x, int y)
+             }
+         }
+         SDL_UnlockJoysticks();
+-        return true;
++        return ANDROID_JOYSTICK_CALL_MADE;
+     }
+ 
+-    return false;
++    return ANDROID_JOYSTICK_CALL_NOT_SDLS;
++}
++
++bool Android_OnHat(int device_id, int hat_id, int x, int y)
++{
++    return Android_OnHatIf(0, device_id, hat_id, x, y, true) == ANDROID_JOYSTICK_CALL_MADE;
++}
++
++Sint64 Android_OnHatIfUnlocked(Uint64 timestamp, int device_id, int hat_id, int x, int y)
++{
++    return Android_OnHatIf(timestamp, device_id, hat_id, x, y, false);
++}
++
++void Android_OnHatAt(Uint64 timestamp, int device_id, int hat_id, int x, int y)
++{
++    Android_OnHatIf(timestamp, device_id, hat_id, x, y, true);
+ }
+ 
+ void Android_OnJoySensor(int device_id, int sensor_type, Uint64 sensor_timestamp, float x, float y, float z)
+diff --git a/src/joystick/android/SDL_sysjoystick_c.h b/src/joystick/android/SDL_sysjoystick_c.h
+index f99abb5..9cc8d28 100644
+--- a/src/joystick/android/SDL_sysjoystick_c.h
++++ b/src/joystick/android/SDL_sysjoystick_c.h
+@@ -32,6 +32,13 @@ extern bool Android_OnPadDown(int device_id, int keycode, int scancode);
+ extern bool Android_OnPadUp(int device_id, int keycode, int scancode);
+ extern bool Android_OnJoy(int device_id, int axisnum, float value);
+ extern bool Android_OnHat(int device_id, int hat_id, int x, int y);
++// The same, only while no other thread holds the joystick lock, and with a given timestamp (0: now); see SDL_sysjoystick.c.
++extern Sint64 Android_OnPadIfUnlocked(Uint64 timestamp, int device_id, int keycode, int scancode, bool down);
++extern bool Android_OnPadAt(Uint64 timestamp, int device_id, int keycode, int scancode, bool down);
++extern Sint64 Android_OnJoyIfUnlocked(Uint64 timestamp, int device_id, int axisnum, float value);
++extern void Android_OnJoyAt(Uint64 timestamp, int device_id, int axisnum, float value);
++extern Sint64 Android_OnHatIfUnlocked(Uint64 timestamp, int device_id, int hat_id, int x, int y);
++extern void Android_OnHatAt(Uint64 timestamp, int device_id, int hat_id, int x, int y);
+ extern void Android_OnJoySensor(int device_id, int sensor_type, Uint64 sensor_timestamp, float x, float y, float z);
+ extern void Android_AddJoystick(int device_id, const char *name, const char *desc, int vendor_id, int product_id, int button_mask, int naxes, int axis_mask, int nhats,
+    bool can_rumble, bool has_rgb_led, bool has_accelerometer, bool has_gyroscope);
