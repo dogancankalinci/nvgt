@@ -6,7 +6,7 @@
 		* uint order: how steeply frequencies above the cutoff are cut, from 1 to 8, see `order`.
 		* audio_engine@ engine = sound_default_engine: the engine to create the node in.
 	## Remarks:
-		A cutoff frequency that isn't above 0, or one the filter can't be stable at, is refused and the constructor throws, with SOUNDSYSTEM_LAST_ERROR set; one above half the sample rate is taken as just below it.
+		A cutoff frequency that isn't above 0, or an order the filter can't be stable with at any frequency, is refused and the constructor throws, with SOUNDSYSTEM_LAST_ERROR set. One the filter can't be stable at, such as one at or above half the sample rate or very close to 0, is moved to a nearby frequency it is stable at, which cutoff_frequency then reads; setting cutoff_frequency or order later does the same.
 		This is an audio_node with one input and one output bus, and has all of the methods and properties of audio_node as well as the ones listed here. Its settings can be changed while audio is playing.
 		A cutoff of around 1000 hertz makes a convincing sound through a wall, and around 500 one under water.
 */
