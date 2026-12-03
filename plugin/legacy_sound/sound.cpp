@@ -1060,12 +1060,10 @@ static void sound_fill_drain() {
 	for (size_t i = 0; i < batch.size(); i++)
 		if (batch[i].p) batch[i].p->Release();
 }
-static int sound_preloads_clean_counter = 0;
+static std::atomic<int> sound_preloads_clean_counter{0}; // Counted by loads on any thread.
 void sound_preloads_clean() {
-	if (sound_preloads_clean_counter < 250) {
-		sound_preloads_clean_counter += 1;
+	if (sound_preloads_clean_counter.fetch_add(1) < 250)
 		return;
-	}
 	sound_preloads_clean_counter = 0;
 	std::lock_guard<std::recursive_mutex> scopelock(preload_mutex);
 	std::unordered_map<std::string, sound_preload*>::iterator i = sound_preloads.begin();
