@@ -378,7 +378,7 @@ void CALLBACK positioning_dsp(HDSP handle, DWORD channel, void* buffer, DWORD le
 	}
 	float rotational_x = x;
 	float rotational_y = y;
-	if (s->rotation > 0.0) {
+	if (s->rotation != 0.0) { // Either way round, as with HRTF: a negative rotation, which > 0 skipped, panned as if it were none.
 		rotational_x = (cosf(s->rotation) * (x)) - (sinf(s->rotation) * (y));
 		rotational_y = (sinf(s->rotation) * (x)) + (cosf(s->rotation) * (y));
 		x = rotational_x;
