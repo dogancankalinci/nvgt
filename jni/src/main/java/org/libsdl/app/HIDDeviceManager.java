@@ -126,7 +126,7 @@ public class HIDDeviceManager {
         }
         SharedPreferences preferences = mContext.getSharedPreferences("hidapi", Context.MODE_PRIVATE);
         int nextDeviceId = preferences.getInt("next_device_id", 0);
-        synchronized (this) {
+        synchronized (mIdLock) {
             if (mSharedPreferences == null) {
                 mNextDeviceId = nextDeviceId;
                 mSharedPreferences = preferences;
@@ -138,19 +138,29 @@ public class HIDDeviceManager {
         return mContext;
     }
 
-    synchronized int getDeviceIDForIdentifier(String identifier) {
+    // Guards mNextDeviceId and the device ids in the preferences. The ids are written with commit(), on the thread that finds the device
+    // (SDL's, or the USB broadcasts' one), without this object's lock, which setFrozen() takes on the main thread (see
+    // connectHIDDeviceUSB()). Written with apply(), they were left to Android, which finishes every pending apply() on the main thread as
+    // the activity stops (ActivityThread.handleStopActivity(), Android 5 to 16), waiting there for the disk: "a common source of
+    // Application Not Responding (ANR) errors", as SharedPreferences.Editor.apply()'s documentation says. The same ids are stored, before
+    // the device is announced rather than after; a commit() that changes nothing doesn't write the file again.
+    private final Object mIdLock = new Object();
+
+    int getDeviceIDForIdentifier(String identifier) {
         loadPreferences(); // Done already by initialize(), which comes before any device is found.
-        SharedPreferences.Editor spedit = mSharedPreferences.edit();
+        synchronized (mIdLock) {
+            SharedPreferences.Editor spedit = mSharedPreferences.edit();
 
-        int result = mSharedPreferences.getInt(identifier, 0);
-        if (result == 0) {
-            result = mNextDeviceId++;
-            spedit.putInt("next_device_id", mNextDeviceId);
+            int result = mSharedPreferences.getInt(identifier, 0);
+            if (result == 0) {
+                result = mNextDeviceId++;
+                spedit.putInt("next_device_id", mNextDeviceId);
+            }
+
+            spedit.putInt(identifier, result);
+            spedit.commit();
+            return result;
         }
-
-        spedit.putInt(identifier, result);
-        spedit.apply();
-        return result;
     }
 
     private void initializeUSB() {
@@ -438,24 +448,30 @@ public class HIDDeviceManager {
         if (serialNumber == null) {
             serialNumber = "";
         }
-        synchronized (this) {
-            int interface_mask = 0;
-            for (int interface_index = 0; interface_index < usbDevice.getInterfaceCount(); interface_index++) {
-                UsbInterface usbInterface = usbDevice.getInterface(interface_index);
-                if (isHIDDeviceInterface(usbDevice, usbInterface)) {
-                    // Check to see if we've already added this interface
-                    // This happens with the Xbox Series X controller which has a duplicate interface 0, which is inactive
-                    int interface_id = usbInterface.getId();
-                    if ((interface_mask & (1 << interface_id)) != 0) {
-                        continue;
-                    }
-                    interface_mask |= (1 << interface_id);
-
-                    HIDDeviceUSB device = new HIDDeviceUSB(this, usbDevice, interface_index);
-                    int id = device.getId();
-                    mDevicesById.put(id, device);
-                    HIDDeviceConnected(id, device.getIdentifier(), device.getVendorId(), device.getProductId(), serialNumber, device.getVersion(), device.getManufacturerName(), device.getProductName(), usbInterface.getId(), usbInterface.getInterfaceClass(), usbInterface.getInterfaceSubclass(), usbInterface.getInterfaceProtocol(), false, 0);
+        // The devices, whose ids are stored as they are made (see getDeviceIDForIdentifier()), are made before this object's lock is taken
+        // too, and then listed and announced with it, in the same order.
+        ArrayList<HIDDeviceUSB> devices = new ArrayList<HIDDeviceUSB>();
+        int interface_mask = 0;
+        for (int interface_index = 0; interface_index < usbDevice.getInterfaceCount(); interface_index++) {
+            UsbInterface usbInterface = usbDevice.getInterface(interface_index);
+            if (isHIDDeviceInterface(usbDevice, usbInterface)) {
+                // Check to see if we've already added this interface
+                // This happens with the Xbox Series X controller which has a duplicate interface 0, which is inactive
+                int interface_id = usbInterface.getId();
+                if ((interface_mask & (1 << interface_id)) != 0) {
+                    continue;
                 }
+                interface_mask |= (1 << interface_id);
+
+                devices.add(new HIDDeviceUSB(this, usbDevice, interface_index));
+            }
+        }
+        synchronized (this) {
+            for (HIDDeviceUSB device : devices) {
+                UsbInterface usbInterface = usbDevice.getInterface(device.mInterfaceIndex);
+                int id = device.getId();
+                mDevicesById.put(id, device);
+                HIDDeviceConnected(id, device.getIdentifier(), device.getVendorId(), device.getProductId(), serialNumber, device.getVersion(), device.getManufacturerName(), device.getProductName(), usbInterface.getId(), usbInterface.getInterfaceClass(), usbInterface.getInterfaceSubclass(), usbInterface.getInterfaceProtocol(), false, 0);
             }
         }
     }
