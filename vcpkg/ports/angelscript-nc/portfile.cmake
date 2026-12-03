@@ -204,6 +204,7 @@ vcpkg_from_github(
         fix-compound-bitwise-assignment-temporary.patch
         fix-handle-use-across-threads.patch
         fix-handle-read-member-offset.patch
+        fix-bitwise-compound-assignment-register.patch
 )
 
 vcpkg_cmake_configure(

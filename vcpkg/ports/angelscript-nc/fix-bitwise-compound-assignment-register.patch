@@ -1,0 +1,126 @@
+diff --git a/sdk/angelscript/source/as_compiler.cpp b/sdk/angelscript/source/as_compiler.cpp
+index cd7b495..1ba8384 100644
+--- a/sdk/angelscript/source/as_compiler.cpp
++++ b/sdk/angelscript/source/as_compiler.cpp
+@@ -149,6 +149,7 @@ asCCompiler::asCCompiler(asCScriptEngine *_engine) : byteCode(_engine)
+ 	isProcessingDeferredParams = false;
+ 	noCodeOutput               = 0;
+ 	noHandleHolds              = 0; // ALTERED: see CompileReturnStatement
++	compoundLvalueInRegister   = false; // ALTERED: see KeepLvalueRegister
+ }
+ 
+ asCCompiler::~asCCompiler()
+@@ -188,6 +189,7 @@ void asCCompiler::Reset(asCBuilder *in_builder, asCScriptCode *in_script, asCScr
+ 	m_classDecl           = 0;
+ 	m_globalVar           = 0;
+ 	noHandleHolds         = 0; // ALTERED: see CompileReturnStatement
++	compoundLvalueInRegister = false; // ALTERED: see KeepLvalueRegister
+ 
+ 	nextLabel = 0;
+ 	breakLabels.SetLength(0);
+@@ -10569,7 +10571,12 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+ 			}
+ 
+ 			asCExprContext o(engine);
++			// ALTERED: a primitive lvalue that isn't a variable is written through the reference in the value register
++			// (PerformAssignment), which the operator must keep, see KeepLvalueRegister
++			bool inRegister = compoundLvalueInRegister;
++			compoundLvalueInRegister = !lvalue.isVariable && lvalue.dataType.IsReference();
+ 			CompileOperator(opNode, lctx, rctx, &o);
++			compoundLvalueInRegister = inRegister;
+ 			MergeExprBytecode(rctx, &o);
+ 			rctx->type = o.type;
+ 
+@@ -17627,6 +17634,31 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
+ 	}
+ }
+ 
++// ALTERED: a bitwise or shift compound assignment (|=, &=, ^=, <<=, >>=, >>>=) to a primitive lvalue that isn't a variable (a global,
++// a member, an element, a reference) writes through the reference the lvalue's code left in the value register, and the deferred
++// expressions processed between that code and the write (the temporary copy of a non-local string passed by const &in to a
++// function on the right side, an &out argument assigned to a value type) call system functions, which leave their return value,
++// garbage for a void destructor, in that register: the write went to that address (a crash in `gx |= f(gs)`). The register is
++// kept in a variable while they run and put back after them, so they still run where they did, before the write (+= and the other
++// arithmetic compound assignments process them after it instead, see CompileMathOperator). Returns the variable, 0 when there is
++// nothing to process.
++int asCCompiler::KeepLvalueRegister(asCExprContext *ctx)
++{
++	if( ctx->deferredParams.GetLength() == 0 )
++		return 0;
++	// The value register is 8 bytes on every platform, and an 8-byte variable takes the same room everywhere (saved bytecode). Not
++	// one the operands use: their variables are already released, but the operation reads them after this
++	int offset = AllocateVariableNotIn(asCDataType::CreatePrimitive(ttUInt64, false), true, false, ctx);
++	ctx->bc.InstrSHORT(asBC_CpyRtoV8, (short)offset);
++	return offset;
++}
++
++void asCCompiler::RestoreLvalueRegister(asCExprContext *ctx, int offset)
++{
++	ctx->bc.InstrSHORT(asBC_CpyVtoR8, (short)offset);
++	ReleaseTemporaryVariable(offset, &ctx->bc);
++}
++
+ // ALTERED: moves what keeps a compound assignment's lvalue alive (the temporary f() returned in f().x |= 1, released as a deferred
+ // expression) out of the lvalue's expression, to be released after the assignment as CompileMathOperator does for +=: released by the
+ // operator, before the assignment, the assignment wrote to a destroyed object. The &out arguments stay, and are assigned as before.
+@@ -17645,6 +17677,11 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
+ {
+ 	// TODO: If a constant is only using 32bits, then a 32bit operation is preferred
+ 
++	// ALTERED: whether the compound assignment being compiled writes through the reference its lvalue's code left in the value
++	// register, see KeepLvalueRegister (lctx is already a variable here, CompileOperator read the lvalue into one)
++	const bool lvalueInRegister = compoundLvalueInRegister;
++	compoundLvalueInRegister = false;
++
+ 	// If either operand is a non-primitive then use the primitive type
+ 	if (!lctx->type.dataType.IsPrimitive())
+ 	{
+@@ -17765,7 +17802,13 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
+ 				MergeExprBytecode(ctx, lctx);
+ 				MergeExprBytecode(ctx, rctx);
+ 			}
++			// ALTERED: see KeepLvalueRegister
++			int lvalueRegister = 0;
++			if( lvalueInRegister && (op == ttAndAssign || op == ttOrAssign || op == ttXorAssign) )
++				lvalueRegister = KeepLvalueRegister(ctx);
+ 			ProcessDeferredParams(ctx);
++			if( lvalueRegister )
++				RestoreLvalueRegister(ctx, lvalueRegister);
+ 
+ 			// ALTERED: see TakeLvalueTemporaries
+ 			for( asUINT n = 0; n < lvalueTemporaries.GetLength(); n++ )
+@@ -17922,7 +17965,13 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
+ 				MergeExprBytecode(ctx, lctx);
+ 				MergeExprBytecode(ctx, rctx);
+ 			}
++			// ALTERED: see KeepLvalueRegister
++			int lvalueRegister = 0;
++			if( lvalueInRegister && (op == ttShiftLeftAssign || op == ttShiftRightLAssign || op == ttShiftRightAAssign) )
++				lvalueRegister = KeepLvalueRegister(ctx);
+ 			ProcessDeferredParams(ctx);
++			if( lvalueRegister )
++				RestoreLvalueRegister(ctx, lvalueRegister);
+ 
+ 			// ALTERED: see TakeLvalueTemporaries
+ 			for( asUINT n = 0; n < lvalueTemporaries.GetLength(); n++ )
+diff --git a/sdk/angelscript/source/as_compiler.h b/sdk/angelscript/source/as_compiler.h
+index 338f9dd..4793fa9 100644
+--- a/sdk/angelscript/source/as_compiler.h
++++ b/sdk/angelscript/source/as_compiler.h
+@@ -463,6 +463,8 @@ protected:
+ 	void DeallocateVariable(int pos);
+ 	void ReleaseTemporaryVariable(asCExprValue &t, asCByteCode *bc);
+ 	void ReleaseHandleHolds(asCExprContext *ctx); // ALTERED: see asBC_HoldV
++	int  KeepLvalueRegister(asCExprContext *ctx); // ALTERED: see CompileBitwiseOperator
++	void RestoreLvalueRegister(asCExprContext *ctx, int offset); // ALTERED: see KeepLvalueRegister
+ 	void ReleaseTemporaryVariable(int offset, asCByteCode *bc);
+ 	bool IsVariableOnHeap(int offset);
+ 	int DeclareVariable(const asCString &name, const asCDataType &type, int offset, asCByteCode *bc, asCScriptNode *node);
+@@ -499,6 +501,7 @@ protected:
+ 	bool isProcessingDeferredParams;
+ 	int  noCodeOutput;
+ 	int  noHandleHolds; // ALTERED: holds for handle safety are not made while this is above 0, see CompileReturnStatement
++	bool compoundLvalueInRegister; // ALTERED: see KeepLvalueRegister
+ };
+ 
+ END_AS_NAMESPACE
