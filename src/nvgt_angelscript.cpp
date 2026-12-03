@@ -1117,6 +1117,21 @@ bool ExecuteScript(asIScriptEngine *engine, const string &scriptFile, int &exit_
 		engine->WriteMessage(scriptFile.c_str(), 0, 0, asMSGTYPE_ERROR, "No entry point found (either 'int main()' or 'void main()'.)");
 		return false;
 	}
+	// main() is held until the module is let go of. A script can discard its own module (script_get_module("nvgt_game", 0).discard(), in
+	// preglobals() for one), and a discarded module is deleted, with main() and its other functions, by the first garbage collection that
+	// finds none of them in use, on whatever thread runs it (a script thread, the collector's in mode 3): between the executions that hold
+	// it (preglobals(), the globals' initialisation, main(), on_exit()) the module and main() were then read here after they were freed
+	// (ResetGlobalVars(), AddContext(), GetReturnTypeId(), GetFunctionByDecl()). Let go of before discard_module(), whose collection
+	// deletes the discarded module as it did.
+	struct function_hold {
+		asIScriptFunction *f;
+		explicit function_hold(asIScriptFunction *f) : f(f) { f->AddRef(); }
+		~function_hold() { let_go(); }
+		void let_go() {
+			if (f) f->Release();
+			f = nullptr;
+		}
+	} main_hold(func);
 	asIScriptFunction *prefunc = mod->GetFunctionByDecl("bool preglobals()");
 	asIScriptContext *ctx = engine->RequestContext();
 	if (!ctx)
@@ -1143,10 +1158,12 @@ bool ExecuteScript(asIScriptEngine *engine, const string &scriptFile, int &exit_
 		// In this case any extra information is printed as an info message, we usually filter those out.
 		g_scriptMessagesErr += g_scriptMessagesInfo;
 		// The globals made before the failure are released now, as after a run, rather than when the script engine shuts down, after the window, sound and screen reader support are gone.
+		main_hold.let_go();
 		discard_module(engine, mod);
 		return false;
 	}
 	if (g_exit_called) { // Called while the globals were made, which nothing aborts either.
+		main_hold.let_go();
 		discard_module(engine, mod);
 		exit_code = g_retcode;
 		return true;
@@ -1157,6 +1174,7 @@ bool ExecuteScript(asIScriptEngine *engine, const string &scriptFile, int &exit_
 	if (!ctx) { // Its Prepare() failed, e.g. main() needs more stack than scripting.max_stack_size allows; the null context was used below.
 		g_scriptMessagesInfo = "";
 		engine->WriteMessage(scriptFile.c_str(), 0, 0, asMSGTYPE_ERROR, "Unable to prepare the entry point for execution (does it need more stack than scripting.max_stack_size allows?)");
+		main_hold.let_go();
 		discard_module(engine, mod);
 		return false;
 	}
@@ -1200,6 +1218,7 @@ bool ExecuteScript(asIScriptEngine *engine, const string &scriptFile, int &exit_
 		while (g_ctxMgr->ExecuteScripts())
 			wait_for_sleeping_scripts();
 	}
+	main_hold.let_go();
 	discard_module(engine, mod);
 	if (g_exit_called) { // Also from on_exit(), a destructor or a thread still running once main() returned.
 		exit_code = g_retcode;
