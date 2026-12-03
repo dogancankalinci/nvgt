@@ -204,6 +204,7 @@ vcpkg_from_github(
         fix-handle-use-across-threads.patch
         fix-handle-read-member-offset.patch
         fix-bitwise-compound-assignment-register.patch
+        fix-global-handle-uninit-under-lock.patch
 )
 
 vcpkg_cmake_configure(

@@ -1,0 +1,34 @@
+diff --git a/sdk/angelscript/source/as_module.cpp b/sdk/angelscript/source/as_module.cpp
+index 201e9ec..f636f7b 100644
+--- a/sdk/angelscript/source/as_module.cpp
++++ b/sdk/angelscript/source/as_module.cpp
+@@ -522,6 +522,11 @@ void asCModule::UninitializeGlobalProp(asCGlobalProperty *prop)
+ 				if (safety) asCUnlockHandleSlot(obj);
+ 			}
+ 
++			// ALTERED: read again under the lock, the variable can have been cleared meanwhile by that thread (@g = null), and the
++			// null pointer was then released (a crash in the release behaviour)
++			if (ptr == 0)
++				return;
++
+ 			if (ot->flags & asOBJ_REF)
+ 			{
+ 				asASSERT((ot->flags & asOBJ_NOCOUNT) || ot->beh.release);
+@@ -543,9 +548,16 @@ void asCModule::UninitializeGlobalProp(asCGlobalProperty *prop)
+ 		if (*func)
+ 		{
+ 			// ALTERED: cleared before the release, as above (releasing a delegate can destroy its object)
++			// ALTERED: and under the variable's lock with handle safety, as an object handle above: a thread still running reads
++			// a funcdef handle out of a global (asBC_RDSRefCpyV) under the same lock, and adds its reference to the function only
++			// while the variable still holds it
++			const bool safety = g_scriptHandleSafety.load(std::memory_order_relaxed);
++			if (safety) asCLockHandleSlot(func);
+ 			asCScriptFunction *f = *func;
+ 			*func = 0;
+-			f->Release();
++			if (safety) asCUnlockHandleSlot(func);
++			if (f)
++				f->Release();
+ 		}
+ 	}
+ }
