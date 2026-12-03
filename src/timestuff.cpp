@@ -54,7 +54,7 @@ void timer_queue_item::execute() {
 	asIScriptContext *ACtx = asGetActiveContext();
 	// exit() was called since the script called loop(), by a callback loop() ran (the abort it passes on to the script only takes effect once loop() returns) or by another thread: run no more callbacks. The timer stays due, for a later loop() such as one in on_exit().
 	if (script_callbacks_stopped(ACtx)) {
-		parent->stopped_timers.push_back(this);
+		parent->stopped_timers.push_back(this); // Within its room, see stopped_timers.
 		return;
 	}
 	is_scheduled = false;
@@ -63,10 +63,14 @@ void timer_queue_item::execute() {
 	// left loop() with that context running the callback's frames for the script's own (the clean up of loop()'s arguments went by them, a
 	// crash), past the script's try/catch; a context from the pool was never given back. The failure text is still made, and the timer
 	// erased, before the state is popped, as they were (the call stack in the text is the one seen there).
-	parent->executing_timers[this]++;
+	// Nothing here may throw: this runs inside TimerWheel::advance(), which an exception leaves in the middle of a tick, with the other
+	// timers due in the same slot left there until the wheel came round to it again (256 ticks later) and the rest of the ticks loop()
+	// handed it never processed, and this timer, already taken out of the wheel, never scheduled again (listed, but it never ran again).
+	// With no memory left (std::bad_alloc) that was the count of the run (an entry in a map, now the counter running), the entry in
+	// stopped_timers (now within its room), or the failure's text below.
+	running++;
 	auto uncount = [this] {
-		auto it = parent->executing_timers.find(this);
-		if (it != parent->executing_timers.end() && --it->second == 0) parent->executing_timers.erase(it);
+		running--;
 	};
 	bool new_context = ACtx == NULL || ACtx->PushState() < 0;
 	asIScriptContext *ctx = (new_context ? g_ScriptEngine->RequestContext() : ACtx);
@@ -81,12 +85,16 @@ void timer_queue_item::execute() {
 				ctx->PopState();
 		};
 		try {
-			if (!ctx)
-				parent->add_failure(id + "; can't get context.\r\n" + get_call_stack());
-			else {
-				char tmp[200];
-				snprintf(tmp, 200, "%s; can't prepare; %d\r\n", id.c_str(), rp);
-				parent->add_failure(tmp + get_call_stack());
+			// With no memory for the failure's text it isn't recorded, and the timer is erased all the same (see above).
+			try {
+				if (!ctx)
+					parent->add_failure(id + "; can't get context.\r\n" + get_call_stack());
+				else {
+					char tmp[200];
+					snprintf(tmp, 200, "%s; can't prepare; %d\r\n", id.c_str(), rp);
+					parent->add_failure(tmp + get_call_stack());
+				}
+			} catch (...) {
 			}
 			parent->erase(id); // Can let go of this item.
 		} catch (...) {
@@ -178,7 +186,7 @@ void timer_queue::reset() {
 // taken out of the set and deleted first, its callback let go of last, and the walk starts again from the set as it then is.
 void timer_queue::purge_deleting_timers() {
 	for (;;) {
-		auto it = std::find_if(deleting_timers.begin(), deleting_timers.end(), [this](timer_queue_item* t) { return !executing_timers.contains(t); }); // One whose callback is running is left, see executing_timers.
+		auto it = std::find_if(deleting_timers.begin(), deleting_timers.end(), [](timer_queue_item* t) { return t->running == 0; }); // One whose callback is running is left, see timer_queue_item::running.
 		if (it == deleting_timers.end()) return;
 		timer_queue_item* t = *it;
 		deleting_timers.erase(it);
@@ -242,6 +250,8 @@ void timer_queue::set(const std::string &id, asIScriptFunction *callback, const 
 	// See deleting_timers; grown by doubling, as a room of exactly what is needed made each new timer copy the whole list.
 	size_t room = deleting_timers.size() + timer_objects.size() + 1;
 	if (deleting_timers.capacity() < room) deleting_timers.reserve(std::max(room, deleting_timers.capacity() * 2));
+	// And stopped_timers' room for every timer, see there.
+	if (stopped_timers.capacity() < timer_objects.size() + 1) stopped_timers.reserve(std::max(timer_objects.size() + 1, stopped_timers.capacity() * 2));
 	gc_ref(callback, 1);
 	try {
 		timer_objects[id] = item.get();

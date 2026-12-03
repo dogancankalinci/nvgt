@@ -37,6 +37,10 @@ public:
 	uint64_t delay; // What it waits for now: the timeout, or what its callback returned.
 	bool repeating;
 	bool is_scheduled;
+	// How many runs of its callback are going on: a callback that runs loop() again can have its own timer run again inside it (restart()
+	// or set() put it back in the wheel), and the timer is kept, not deleted, until all of them have ended, see
+	// timer_queue::purge_deleting_timers(). Counted in the timer, so that a run needs no memory for it (see execute()).
+	int running = 0;
 	timer_queue* parent;
 	timer_queue_item(timer_queue* parent, const std::string& id, asIScriptFunction* callback, const std::string& callback_data, uint64_t timeout, bool repeating);
 	void execute();
@@ -70,11 +74,9 @@ public:
 		std::lock_guard<std::mutex> l(failures_mtx);
 		return failures;
 	}
-	// How many runs of each timer's callback are going on: a callback that runs loop() again can have its own timer run again
-	// inside it (restart() or set() put it back in the wheel), and that inner run ending cleared a mark that was only a set entry,
-	// so purge_deleting_timers() deleted the timer (erased by the inner run, or by the callback) while its first run still used it.
-	std::unordered_map<timer_queue_item*, int> executing_timers;
-	std::vector<timer_queue_item*> stopped_timers; // Due timers loop() didn't run because the script is ending (see timer_queue_item::execute), scheduled again once it has advanced the wheel.
+	// Due timers loop() didn't run because the script is ending (see timer_queue_item::execute), scheduled again once it has advanced the
+	// wheel. Its room is made by set() as timers are added, as for deleting_timers, so that adding to it needs no memory (see execute()).
+	std::vector<timer_queue_item*> stopped_timers;
 	bool owns(timer_queue_item* t) {
 		auto it = timer_objects.find(t->id);
 		return it != timer_objects.end() && it->second == t;
