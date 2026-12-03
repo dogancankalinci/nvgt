@@ -1,0 +1,100 @@
+diff --git a/src/joystick/SDL_joystick.c b/src/joystick/SDL_joystick.c
+index 9ba33c8..9812e4b 100644
+--- a/src/joystick/SDL_joystick.c
++++ b/src/joystick/SDL_joystick.c
+@@ -116,6 +116,25 @@ static
+ #endif
+ SDL_Mutex *SDL_joystick_lock = NULL; // This needs to support recursive locks
+ static SDL_AtomicInt SDL_joystick_lock_pending;
++
++#ifdef SDL_PLATFORM_ANDROID
++/* On Android the lock is made by its first use and never destroyed. Java's threads make joystick calls whether or not SDL's joysticks are
++ * initialized: the UI thread with every key of a gamepad or D-pad device (SDL_sysjoystick.c), which also has the devices polled on a thread
++ * of its own, which adds and removes SDL's joystick devices. Without joysticks there was no lock, so those calls changed and walked the list
++ * of devices at the same time (one removed while the UI thread was looking a device up was read freed); and the last unlock after
++ * SDL_QuitJoysticks() destroyed the lock while one of those threads could be taking it (the "small window" SDL_UnlockJoysticks() notes),
++ * which then locked freed memory. The calls are made as before, one at a time. */
++static void SDL_CreateJoystickLockOnce(void)
++{
++    if (!SDL_GetAtomicPointer((void **)&SDL_joystick_lock)) {
++        SDL_Mutex *created = SDL_CreateMutex();
++        if (created && !SDL_CompareAndSwapAtomicPointer((void **)&SDL_joystick_lock, NULL, created)) {
++            // Somebody else created it before us, just use that one
++            SDL_DestroyMutex(created);
++        }
++    }
++}
++#endif
+ static int SDL_joysticks_locked;
+ static bool SDL_joysticks_initialized;
+ static bool SDL_joysticks_quitting;
+@@ -656,6 +675,9 @@ bool SDL_JoysticksQuitting(void)
+ 
+ void SDL_LockJoysticks(void)
+ {
++#ifdef SDL_PLATFORM_ANDROID
++    SDL_CreateJoystickLockOnce();
++#endif
+     (void)SDL_AtomicIncRef(&SDL_joystick_lock_pending);
+     SDL_LockMutex(SDL_joystick_lock);
+     (void)SDL_AtomicDecRef(&SDL_joystick_lock_pending);
+@@ -667,6 +689,9 @@ bool SDL_TryLockJoysticks(void)
+ {
+     bool locked;
+ 
++#ifdef SDL_PLATFORM_ANDROID
++    SDL_CreateJoystickLockOnce();
++#endif
+     (void)SDL_AtomicIncRef(&SDL_joystick_lock_pending);
+     locked = SDL_TryLockMutex(SDL_joystick_lock);
+     (void)SDL_AtomicDecRef(&SDL_joystick_lock_pending);
+@@ -683,12 +708,14 @@ void SDL_UnlockJoysticks(void)
+ 
+     --SDL_joysticks_locked;
+ 
++#ifndef SDL_PLATFORM_ANDROID // There the lock stays, see SDL_CreateJoystickLockOnce()
+     if (!SDL_joysticks_initialized) {
+         // NOTE: There's a small window here where another thread could lock the mutex after we've checked for pending locks
+         if (!SDL_joysticks_locked && SDL_GetAtomicInt(&SDL_joystick_lock_pending) == 0) {
+             last_unlock = true;
+         }
+     }
++#endif
+ 
+     /* The last unlock after joysticks are uninitialized will cleanup the mutex,
+      * allowing applications to lock joysticks while reinitializing the system.
+@@ -848,9 +875,13 @@ bool SDL_InitJoysticks(void)
+     bool result = false;
+ 
+     // Create the joystick list lock
++#ifdef SDL_PLATFORM_ANDROID
++    SDL_CreateJoystickLockOnce();
++#else
+     if (SDL_joystick_lock == NULL) {
+         SDL_joystick_lock = SDL_CreateMutex();
+     }
++#endif
+ 
+     if (!SDL_InitSubSystem(SDL_INIT_EVENTS)) {
+         return false;
+diff --git a/src/joystick/android/SDL_sysjoystick.c b/src/joystick/android/SDL_sysjoystick.c
+index 56b7f8e..657e2bc 100644
+--- a/src/joystick/android/SDL_sysjoystick.c
++++ b/src/joystick/android/SDL_sysjoystick.c
+@@ -542,11 +542,15 @@ done:
+ 
+ void Android_RemoveJoystick(int device_id)
+ {
+-    SDL_joylist_item *item = SDL_joylist;
++    SDL_joylist_item *item;
+     SDL_joylist_item *prev = NULL;
+ 
+     SDL_LockJoysticks();
+ 
++    /* The list's head is read with the lock held: the devices are polled on Java's threads without it (see ANDROID_JoystickDetect()), and a
++     * head read before it, which another poll's removal could free meanwhile, was walked once the lock came. */
++    item = SDL_joylist;
++
+     // Don't call JoystickByDeviceId here or there'll be an infinite loop!
+     while (item) {
+         if (item->device_id == device_id) {

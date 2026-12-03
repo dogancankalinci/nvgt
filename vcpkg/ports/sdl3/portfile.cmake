@@ -26,6 +26,7 @@ vcpkg_from_github(
         android-input-not-delivered-while-video-quits.patch
         events-locks-kept-across-quit.patch
         hints-and-environment-kept-while-read-as-sdl-quits.patch
+        android-joystick-lock-kept-and-device-list-read-under-it.patch
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" SDL_STATIC)
