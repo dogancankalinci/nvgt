@@ -2802,7 +2802,7 @@ BOOL set_input_device(unsigned int device) {
 		if (raw == (DWORD)-1) return FALSE;
 		device = raw;
 	}
-	if (!BASS_RecordInit(device))
+	if (!BASS_RecordInit(device) && BASS_ErrorGetCode() != BASS_ERROR_ALREADY) // A device set before is initialised already, which BASS reports as a failure: going back to it was refused.
 		return FALSE;
 	return BASS_RecordSetDevice(device);
 }
