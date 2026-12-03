@@ -2109,9 +2109,19 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         // create text
 
-        TextView message = new TextView(this);
+        final TextView message = new TextView(this);
         message.setGravity(Gravity.CENTER);
-        message.setText(args.getString("message"));
+        final String messageText = args.getString("message");
+        // TextView measures every character of its text on this thread as the dialog is first laid out, which takes seconds for a
+        // text of megabytes, long enough to be reported as not responding. Such a text is measured on a thread of its own
+        // (PrecomputedText, with this view's own text parameters, as NVGT's info box does) and the dialog shows once that is done,
+        // laid out from it: the same text, the same dialog. Should the view's parameters have changed meanwhile, TextView refuses the
+        // measurement and the text is set as before.
+        final boolean measureOffUiThread = Build.VERSION.SDK_INT >= 28 /* Android 9 (P) */ && messageText != null &&
+                messageText.length() >= MESSAGEBOX_MEASURED_OFF_UI_THREAD_LENGTH;
+        if (!measureOffUiThread) {
+            message.setText(messageText);
+        }
         if (textColor != Color.TRANSPARENT) {
             message.setTextColor(textColor);
         }
@@ -2196,8 +2206,54 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             }
         });
 
-        dialog.show();
+        if (!measureOffUiThread) {
+            dialog.show();
+            return;
+        }
+        final android.text.PrecomputedText.Params params = message.getTextMetricsParams();
+        Thread thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                CharSequence measured = messageText;
+                try {
+                    measured = android.text.PrecomputedText.create(messageText, params);
+                } catch (RuntimeException e) {
+                    // Set as it was before.
+                }
+                final CharSequence shown = measured;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            try {
+                                message.setText(shown);
+                            } catch (IllegalArgumentException e) {
+                                message.setText(messageText);
+                            }
+                            dialog.show();
+                        } catch (RuntimeException e) {
+                            // The activity's window went while the text was measured: the caller gets no button (-1) instead of waiting
+                            // for a dialog that can't show.
+                            Log.w(TAG, "Unable to show the message box", e);
+                            synchronized (messageboxSelection) {
+                                messageboxSelection.notify();
+                            }
+                        }
+                    }
+                });
+            }
+        }, "SDL message box text");
+        thread.setDaemon(true);
+        try {
+            thread.start();
+        } catch (OutOfMemoryError | RuntimeException e) {
+            // No thread could be started: measured here, as before.
+            message.setText(messageText);
+            dialog.show();
+        }
     }
+
+    private static final int MESSAGEBOX_MEASURED_OFF_UI_THREAD_LENGTH = 65536;
 
     private final Runnable rehideSystemUi = new Runnable() {
         @Override
