@@ -412,7 +412,11 @@ class SDLJoystickHandler {
             for (i = 0; i < deviceIds.length; i++) {
                 if (device_id == deviceIds[i]) break;
             }
-            if (i == deviceIds.length) {
+            // Not one another poll is still adding: SDL would hear of its removal before its addition, which that poll makes after this one
+            // let go of the lock, and would then keep a joystick that is gone. Polls ran one after the other with SDL's joystick lock held,
+            // and since that lock isn't held for them (pollInputDevicesLater()), SDL's first poll and a later one can overlap. The next poll
+            // removes it, once it has been added.
+            if (i == deviceIds.length && !mAdding.contains(device_id)) {
                 if (removedDevices == null) {
                     removedDevices = new ArrayList<Integer>();
                 }
