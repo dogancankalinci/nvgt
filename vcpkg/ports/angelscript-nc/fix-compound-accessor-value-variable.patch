@@ -1,0 +1,26 @@
+diff --git a/sdk/angelscript/source/as_compiler.cpp b/sdk/angelscript/source/as_compiler.cpp
+index 756fb9e..8a339a0 100644
+--- a/sdk/angelscript/source/as_compiler.cpp
++++ b/sdk/angelscript/source/as_compiler.cpp
+@@ -16922,8 +16922,19 @@ int asCCompiler::CompileOperator(asCScriptNode *node, asCExprContext *lctx, asCE
+ 			if( r < 0 )
+ 				return -1;
+ 		}
+-		if( ProcessPropertyGetAccessor(rctx, node) < 0 )
+-			return -1;
++		// ALTERED: and the right operand's with the variables of the left one reserved: in a compound assignment the right operand's
++		// code runs first (CompileMathOperator, CompileBitwiseOperator), and the value the get accessor returned stays in its
++		// variable while the lvalue's code runs. That variable could be one the lvalue's code uses for something else: in
++		// arr[i + 1] += obj.prop the index was computed in it, which overwrote the value, and arr[2] got the index added (102,
++		// not 108); (c ? a : b) += obj.prop added the condition.
++		{
++			int l = int(reservedVariables.GetLength());
++			lctx->bc.GetVarsUsed(reservedVariables);
++			int r = ProcessPropertyGetAccessor(rctx, node);
++			reservedVariables.SetLength(l);
++			if( r < 0 )
++				return -1;
++		}
+ 
+ 		// Make sure we have two variables or constants
+ 		if( lctx->type.dataType.IsReference() ) ConvertToVariableNotIn(lctx, rctx);
