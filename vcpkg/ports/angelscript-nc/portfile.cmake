@@ -202,6 +202,7 @@ vcpkg_from_github(
         fix-user-data-pair-out-of-memory.patch
         fix-nested-requests-out-of-memory.patch
         fix-compound-bitwise-assignment-temporary.patch
+        fix-handle-use-across-threads.patch
 )
 
 vcpkg_cmake_configure(

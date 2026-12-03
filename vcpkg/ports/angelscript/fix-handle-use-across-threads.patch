@@ -1,0 +1,1144 @@
+diff --git a/sdk/angelscript/include/angelscript.h b/sdk/angelscript/include/angelscript.h
+index 7141db4..265690d 100644
+--- a/sdk/angelscript/include/angelscript.h
++++ b/sdk/angelscript/include/angelscript.h
+@@ -584,6 +584,18 @@ extern "C"
+ 	AS_API int               asAtomicInc(int &value);
+ 	AS_API int               asAtomicDec(int &value);
+ 	AS_API int               asThreadCleanup();
++	// ALTERED: handle safety. Enabled (before a second thread starts executing script; it turns itself on at the latest when a second
++	// thread executes while another does, and is never turned off by the library), a handle read from a variable, member or
++	// element another thread can replace is loaded and its reference added as one step against such a replacement (a striped
++	// lock by the handle's address, see asLockHandleSlot), and a registered function or property used through such a handle
++	// holds a reference to the object for the time of the use; the script's threads then can't free an object another is
++	// about to use through a handle they share. Application code that reads or replaces handles that scripts share does it
++	// under asLockHandleSlot(address of the handle) too, adding the read reference before unlocking and releasing the
++	// replaced one after.
++	AS_API void              asSetScriptHandleSafety(bool enable);
++	AS_API bool              asGetScriptHandleSafety();
++	AS_API void              asLockHandleSlot(const void *slot);
++	AS_API void              asUnlockHandleSlot(const void *slot);
+ 
+ 	// Memory management
+ 	AS_API int   asSetGlobalMemoryFunctions(asALLOCFUNC_t allocFunc, asFREEFUNC_t freeFunc);
+@@ -1664,7 +1676,12 @@ enum asEBCInstr
+ 	asBC_POWi64			= 198,
+ 	asBC_POWu64			= 199,
+ 	asBC_Thiscall1		= 200,
+-	asBC_MAXBYTECODE	= 201,
++	// ALTERED: handle reads made safe against another thread replacing the handle, see asSetScriptHandleSafety
++	asBC_RDSRefCpyV		= 201,
++	asBC_HoldV			= 202,
++	asBC_RDSHoldV		= 203,
++	asBC_RDSREFCPY		= 204,
++	asBC_MAXBYTECODE	= 205,
+ 
+ 	// Temporary tokens. Can't be output to the final program
+ 	asBC_TryBlock		= 250,
+@@ -1970,10 +1987,10 @@ const asSBCInfo asBCInfo[256] =
+ 	asBCINFO(POWu64,	wW_rW_rW_ARG,	0,            8),
+ 	asBCINFO(Thiscall1, DW_ARG,			-AS_PTR_SIZE-1, 0),
+ 
+-	asBCINFO_DUMMY(201),
+-	asBCINFO_DUMMY(202),
+-	asBCINFO_DUMMY(203),
+-	asBCINFO_DUMMY(204),
++	asBCINFO(RDSRefCpyV,	wW_PTR_ARG,	0,            AS_PTR_SIZE*4),
++	asBCINFO(HoldV,		wW_PTR_ARG,		0,            AS_PTR_SIZE*4),
++	asBCINFO(RDSHoldV,	wW_PTR_ARG,		0,            AS_PTR_SIZE*4),
++	asBCINFO(RDSREFCPY,	PTR_ARG,		-AS_PTR_SIZE, AS_PTR_SIZE*4),
+ 	asBCINFO_DUMMY(205),
+ 	asBCINFO_DUMMY(206),
+ 	asBCINFO_DUMMY(207),
+diff --git a/sdk/angelscript/source/as_bytecode.cpp b/sdk/angelscript/source/as_bytecode.cpp
+index 840607f..a32b402 100644
+--- a/sdk/angelscript/source/as_bytecode.cpp
++++ b/sdk/angelscript/source/as_bytecode.cpp
+@@ -75,6 +75,9 @@ void asCByteCode::Finalize(const asCArray<int> &tempVariableOffsets)
+ 	// Optimize the code
+ 	Optimize();
+ 
++	// ALTERED: always, whether the code was optimized or not, see ProtectHandleReads
++	ProtectHandleReads();
++
+ 	// ALTERED: the line numbers are extracted before the jumps are resolved. Extracting them deletes the line cues at the
+ 	// start of the function (the first SUSPEND isn't needed, PrepareScriptFunction calls the line callback), which with
+ 	// line cues take a dword each, while the jumps resolved first had stored the catch position of each try block as an
+@@ -1967,6 +1970,106 @@ int asCByteCode::ResolveJumpAddresses()
+ }
+ 
+ 
++// ALTERED: handle safety, see asSetScriptHandleSafety in angelscript.h. A handle read from memory (RDSPtr from an address on the
++// stack, PshGPtr from a global variable) and then copied into a variable (RefCpyV, or PSF + REFCPY when the code isn't optimized)
++// or held there for the use of the object (HoldV) becomes one instruction that reads it from the address and adds the reference
++// under the address's lock (RDSRefCpyV, RDSHoldV), with the address on the stack instead of the handle: PshGPtr becomes PGA. The
++// compiler always emits the copy right after the read, with at most a CHKREF on the handle (left after the new instruction, which
++// leaves the handle on the stack as the copy did) and GETREF/GETOBJREF on the arguments below it in between.
++void asCByteCode::ProtectHandleReads()
++{
++	for( asCByteInstruction *instr = first; instr; instr = instr->next )
++	{
++		asCByteInstruction *copy = instr;
++		asCByteInstruction *psf = 0;
++		if( copy->op == asBC_REFCPY )
++		{
++			if( !copy->prev || copy->prev->op != asBC_PSF )
++				continue;
++			psf = copy->prev;
++		}
++		else if( copy->op != asBC_RefCpyV && copy->op != asBC_HoldV )
++			continue;
++
++		if( copy->op == asBC_REFCPY && !psf )
++			continue; // see the second loop
++
++		asCByteInstruction *load = psf ? psf->prev : copy->prev;
++		while( load && (load->op == asBC_CHKREF || load->op == asBC_ObjInfo || load->op == asBC_VarDecl ||
++			((load->op == asBC_GETREF || load->op == asBC_GETOBJREF) && load->wArg[0] > 0)) )
++			load = load->prev;
++		if( !load || (load->op != asBC_RDSPtr && load->op != asBC_PshGPtr) )
++			continue;
++
++		short var = psf ? psf->wArg[0] : copy->wArg[0];
++		if( psf )
++			DeleteInstruction(psf);
++		RemoveInstruction(copy);
++		copy->op = (copy->op == asBC_HoldV) ? asBC_RDSHoldV : asBC_RDSRefCpyV;
++		copy->wArg[0] = var;
++		copy->size = asBCTypeSize[asBCInfo[copy->op].type];
++		copy->stackInc = asBCInfo[copy->op].stackInc;
++		copy->next = 0;
++		copy->prev = 0;
++		if( load->next )
++			InsertBefore(load->next, copy);
++		else
++		{
++			load->next = copy;
++			copy->prev = load;
++			last = copy;
++		}
++		if( load->op == asBC_RDSPtr )
++			DeleteInstruction(load);
++		else
++			load->op = asBC_PGA; // same argument and stack effect as PshGPtr, pushes the global variable's address
++		instr = copy;
++	}
++
++	// A handle read (RDSPtr, PshGPtr) that REFCPY stores once the destination's address has been computed on top of it by
++	// instructions that only push addresses (a member copied by a class's generated copy: other.f read, this.f computed,
++	// REFCPY): REFCPY becomes RDSREFCPY, which reads the handle from the source address itself.
++	for( asCByteInstruction *instr = first; instr; instr = instr->next )
++	{
++		if( instr->op != asBC_RDSPtr && instr->op != asBC_PshGPtr )
++			continue;
++		int depth = 0;
++		asCByteInstruction *q = instr->next;
++		for( ; q; q = q->next )
++		{
++			if( q->op == asBC_REFCPY )
++				break;
++			if( q->op == asBC_ObjInfo || q->op == asBC_VarDecl )
++				continue;
++			if( q->op != asBC_PshVPtr && q->op != asBC_PSF && q->op != asBC_PGA && q->op != asBC_PshGPtr && q->op != asBC_ADDSi &&
++				q->op != asBC_RDSPtr && q->op != asBC_CHKREF && q->op != asBC_ChkNullS )
++			{
++				q = 0;
++				break;
++			}
++			depth += q->stackInc;
++			if( depth < 0 )
++			{
++				q = 0;
++				break;
++			}
++		}
++		if( !q || depth != AS_PTR_SIZE )
++			continue;
++		q->op = asBC_RDSREFCPY;
++		q->size = asBCTypeSize[asBCInfo[asBC_RDSREFCPY].type];
++		q->stackInc = asBCInfo[asBC_RDSREFCPY].stackInc;
++		if( instr->op == asBC_RDSPtr )
++		{
++			asCByteInstruction *next = instr->next;
++			DeleteInstruction(instr);
++			instr = next->prev ? next->prev : next;
++		}
++		else
++			instr->op = asBC_PGA;
++	}
++}
++
+ asCByteInstruction *asCByteCode::DeleteInstruction(asCByteInstruction *instr)
+ {
+ 	if( instr == 0 ) return 0;
+@@ -2406,6 +2509,9 @@ void asCByteCode::DebugOutput(const char *name, asCScriptFunction *func)
+ 			{
+ 			case asBC_RefCpyV:
+ 			case asBC_FREE:
++			case asBC_RDSRefCpyV:
++			case asBC_HoldV:
++			case asBC_RDSHoldV:
+ 				{
+ 					asCObjectType *ot = *(asCObjectType**)ARG_QW(instr->arg);
+ 					fprintf(file, "   %-8s v%d, 0x%x          (type:%s)\n", asBCInfo[instr->op].name, instr->wArg[0], (asUINT)*ARG_QW(instr->arg), ot->GetName());
+diff --git a/sdk/angelscript/source/as_bytecode.h b/sdk/angelscript/source/as_bytecode.h
+index 144db8c..c282015 100644
+--- a/sdk/angelscript/source/as_bytecode.h
++++ b/sdk/angelscript/source/as_bytecode.h
+@@ -69,6 +69,7 @@ public:
+ 	void Finalize(const asCArray<int> &tempVariableOffsets);
+ 
+ 	void Optimize();
++	void ProtectHandleReads(); // ALTERED: see asSetScriptHandleSafety
+ 	void OptimizeLocally(const asCArray<int> &tempVariableOffsets);
+ 	void ExtractLineNumbers();
+ 	void ExtractObjectVariableInfo(asCScriptFunction *outFunc);
+diff --git a/sdk/angelscript/source/as_compiler.cpp b/sdk/angelscript/source/as_compiler.cpp
+index f41815d..cd7b495 100644
+--- a/sdk/angelscript/source/as_compiler.cpp
++++ b/sdk/angelscript/source/as_compiler.cpp
+@@ -58,6 +58,53 @@
+ 
+ BEGIN_AS_NAMESPACE
+ 
++// ALTERED: whether every deferred expression is the release of a hold made for handle safety (asBC_HoldV), which the compiler may
++// keep until after the use of an lvalue, unlike other deferred expressions
++static bool OnlyHandleHolds(const asCArray<asSDeferredParam> &deferred)
++{
++	for( asUINT n = 0; n < deferred.GetLength(); n++ )
++		if( !deferred[n].isHandleHold )
++			return false;
++	return true;
++}
++
++// ALTERED: releases the holds made for handle safety (asBC_HoldV) that the expression carries, once nothing refers into the held
++// objects any more: its value has been copied out (ConvertToVariable), or the registered function it calls has returned a value
++// (PerformFunctionCall). Released at the end of the statement instead, as other deferred expressions are, a hold kept an object alive
++// while the rest of the statement ran: f(g.x) with f clearing the last handle to g's object destroyed it after f returned instead of
++// inside f, as it is without handle safety.
++void asCCompiler::ReleaseHandleHolds(asCExprContext *ctx)
++{
++	for( asUINT n = 0; n < ctx->deferredParams.GetLength(); n++ )
++	{
++		if( !ctx->deferredParams[n].isHandleHold )
++			continue;
++		ReleaseTemporaryVariable(ctx->deferredParams[n].argType, &ctx->bc);
++		ctx->deferredParams.RemoveIndex(n--);
++	}
++}
++
++// ALTERED: moves the holds made for handle safety out of the expression, for code that reads an lvalue into a variable
++// (ConvertToVariable, which releases them) and then still writes through the lvalue's reference: the caller gives them back after
++// the write (PutBackHandleHolds)
++static void TakeHandleHolds(asCExprContext *ctx, asCArray<asSDeferredParam> &holds)
++{
++	for( asUINT n = 0; n < ctx->deferredParams.GetLength(); n++ )
++	{
++		if( !ctx->deferredParams[n].isHandleHold )
++			continue;
++		holds.PushLast(ctx->deferredParams[n]);
++		ctx->deferredParams.RemoveIndex(n--);
++	}
++}
++
++static void PutBackHandleHolds(asCExprContext *ctx, asCArray<asSDeferredParam> &holds)
++{
++	for( asUINT n = 0; n < holds.GetLength(); n++ )
++		ctx->deferredParams.PushLast(holds[n]);
++	holds.SetLength(0);
++}
++
+ //
+ // The calling convention rules for script functions:
+ // - If a class method returns a reference, the caller must guarantee the object pointer stays alive until the function returns, and the reference is no longer going to be used
+@@ -101,6 +148,7 @@ asCCompiler::asCCompiler(asCScriptEngine *_engine) : byteCode(_engine)
+ 	isCompilingDefaultArg      = false;
+ 	isProcessingDeferredParams = false;
+ 	noCodeOutput               = 0;
++	noHandleHolds              = 0; // ALTERED: see CompileReturnStatement
+ }
+ 
+ asCCompiler::~asCCompiler()
+@@ -139,6 +187,7 @@ void asCCompiler::Reset(asCBuilder *in_builder, asCScriptCode *in_script, asCScr
+ 	m_tryBlockDepth       = 0;
+ 	m_classDecl           = 0;
+ 	m_globalVar           = 0;
++	noHandleHolds         = 0; // ALTERED: see CompileReturnStatement
+ 
+ 	nextLabel = 0;
+ 	breakLabels.SetLength(0);
+@@ -6492,7 +6541,14 @@ void asCCompiler::CompileReturnStatement(asCScriptNode *rnode, asCByteCode *bc)
+ 	{
+ 		// Compile the expression
+ 		asCExprContext expr(engine);
++		// ALTERED: a returned reference can't have deferred expressions (TXT_REF_CANT_BE_RETURNED_DEFERRED_PARAM), and a hold for
++		// handle safety is one: none is made in that expression, so a script returning g.member by reference compiles as before
++		// (the reference outlives any hold anyway)
++		if( v->type.IsReference() )
++			noHandleHolds++;
+ 		int r = CompileAssignment(rnode->firstChild, &expr);
++		if( v->type.IsReference() )
++			noHandleHolds--;
+ 		if( r < 0 ) return;
+ 
+ 		if( ProcessPropertyGetAccessor(&expr, rnode) < 0 )
+@@ -10492,8 +10548,15 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+ 			return -1;
+ 		}
+ 
++		// ALTERED: the holds of a compound assignment's lvalue (handle safety, see asBC_HoldV) are kept until after the write: the
++		// operator reads the lvalue into a variable, which releases holds (ReleaseHandleHolds), and the assignment below writes
++		// through the lvalue's reference after it. They are released with the expression's other deferred expressions.
++		asCArray<asSDeferredParam> lvalueHolds;
++
+ 		if( op != ttAssignment )
+ 		{
++			TakeHandleHolds(lctx, lvalueHolds); // ALTERED: see above
++
+ 			// Compute the operator before the assignment
+ 			asCExprValue lvalue = lctx->type;
+ 
+@@ -10532,6 +10595,8 @@ int asCCompiler::DoAssignment(asCExprContext *ctx, asCExprContext *lctx, asCExpr
+ 		PerformAssignment(&lctx->type, &rctx->type, &ctx->bc, opNode);
+ 
+ 		ctx->type = lctx->type;
++
++		PutBackHandleHolds(ctx, lvalueHolds); // ALTERED: see above
+ 	}
+ 	else if( lctx->type.isExplicitHandle )
+ 	{
+@@ -11070,8 +11135,11 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
+ 				// the resulting expression must not be considered as a local variable
+ 				// with a stack offset (i.e. it will not be allowed to use asBC_VAR)
+ 
++				// ALTERED: holds made for handle safety (asBC_HoldV) don't count as deferred expressions here: they are released
++				// after the result's use, with the expression's other deferred expressions (moved over below), as the lvalue
++				// needs; counted, "(a ? g.x : g.y) = 1" no longer compiled as an lvalue
+ 				if( le.type.isLValue && re.type.isLValue &&
+-					le.deferredParams.GetLength() == 0 && re.deferredParams.GetLength() == 0 &&
++					OnlyHandleHolds(le.deferredParams) && OnlyHandleHolds(re.deferredParams) &&
+ 					!le.type.isTemporary && !re.type.isTemporary &&
+ 					le.type.dataType == re.type.dataType )
+ 				{
+@@ -11131,6 +11199,15 @@ int asCCompiler::CompileCondition(asCScriptNode *expr, asCExprContext *ctx)
+ 
+ 					// Must remember if the reference was to a local variable, since it must not be allowed to be returned
+ 					ctx->type.isRefToLocal = le.type.isVariable || le.type.isRefToLocal || re.type.isVariable || re.type.isRefToLocal;
++
++					// ALTERED: the holds of both options are released after the use of the result (the variable of the option that
++					// didn't run is null), see above
++					for( asUINT n = 0; n < le.deferredParams.GetLength(); n++ )
++						ctx->deferredParams.PushLast(le.deferredParams[n]);
++					for( asUINT n = 0; n < re.deferredParams.GetLength(); n++ )
++						ctx->deferredParams.PushLast(re.deferredParams[n]);
++					le.deferredParams.SetLength(0);
++					re.deferredParams.SetLength(0);
+ 				}
+ 				else
+ 				{
+@@ -13525,6 +13602,20 @@ int asCCompiler::CompileConstructCall(asCScriptNode *node, asCExprContext *ctx)
+ 					// The object pointer is already on the stack
+ 					MergeExprBytecode(&tempCtx, args[0]);
+ 
++					// ALTERED: handle safety (see asSetScriptHandleSafety): an object reached through a handle another thread could
++					// replace is held until the delegate, which takes its own reference, has been made (asBC_HoldV takes one only
++					// with handle safety on)
++					asCExprValue hold;
++					bool held = false;
++					if( noHandleHolds == 0 && !args[0]->type.isRefSafe && !args[0]->type.isVariable && !args[0]->type.isTemporary &&
++						(type->flags & asOBJ_REF) && !(type->flags & (asOBJ_SCOPED | asOBJ_ASHANDLE | asOBJ_NOCOUNT)) )
++					{
++						asCDataType hdt = asCDataType::CreateObjectHandle(type, false);
++						hold.SetVariable(hdt, AllocateVariable(hdt, true), true);
++						tempCtx.bc.InstrW_PTR(asBC_HoldV, (short)hold.stackOffset, type);
++						held = true;
++					}
++
+ 					// Push the function pointer as an additional argument
+ 					tempCtx.bc.InstrPTR(asBC_FuncPtr, bestMethod);
+ 
+@@ -13545,6 +13636,8 @@ int asCCompiler::CompileConstructCall(asCScriptNode *node, asCExprContext *ctx)
+ 
+ 					// Clean up arguments
+ 					ReleaseTemporaryVariable(args[0]->type, &tempCtx.bc);
++					if( held )
++						ReleaseTemporaryVariable(hold, &tempCtx.bc);
+ 				}
+ 				else
+ 				{
+@@ -15498,6 +15591,11 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
+ 			return -1;
+ 		}
+ 
++		// ALTERED: the holds made for handle safety (see asBC_HoldV) are released after the increment, which writes through the
++		// reference the copy below leaves in the register, not by the copy (ReleaseHandleHolds)
++		asCArray<asSDeferredParam> holds;
++		TakeHandleHolds(ctx, holds);
++
+ 		// Copy the value to a temp before changing it
+ 		ConvertToTempVariable(ctx);
+ 		asASSERT(!ctx->type.isLValue);
+@@ -15542,6 +15640,10 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
+ 		}
+ 
+ 		if( op == ttInc ) ctx->bc.Instr(iInc); else ctx->bc.Instr(iDec);
++
++		// ALTERED: see above; the result is the copy
++		PutBackHandleHolds(ctx, holds);
++		ReleaseHandleHolds(ctx);
+ 	}
+ 	else if( op == ttDot )
+ 	{
+@@ -15573,6 +15675,27 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
+ 				if( !ctx->type.dataType.IsPrimitive() )
+ 					Dereference(ctx, true);
+ 
++				// ALTERED: handle safety (see asSetScriptHandleSafety): a property used through a handle another thread could
++				// replace holds a reference to the object for the time of the expression (asBC_HoldV takes one only with handle
++				// safety on), as the result of a function returning a handle is held in a temporary: the property's memory
++				// could otherwise be freed while it is read or written.
++				bool heldForSafety = false;
++				if( noHandleHolds == 0 && ctx->type.dataType.IsObjectHandle() && !ctx->type.isRefSafe &&
++					!ctx->type.isVariable && !ctx->type.isTemporary &&
++					(ctx->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_REF) &&
++					!(ctx->type.dataType.GetTypeInfo()->GetFlags() & (asOBJ_SCOPED | asOBJ_ASHANDLE | asOBJ_NOCOUNT)) &&
++					builder->GetObjectProperty(ctx->type.dataType, name.AddressOf()) )
++				{
++					asCDataType dt = ctx->type.dataType;
++					dt.MakeReference(false);
++					int tempRef = AllocateVariable(dt, true);
++					ctx->bc.InstrW_PTR(asBC_HoldV, (short)tempRef, dt.GetTypeInfo());
++					bool isLValue = ctx->type.isLValue;
++					ctx->type.SetVariable(dt, tempRef, true);
++					ctx->type.isLValue = isLValue;
++					heldForSafety = true;
++				}
++
+ 				if( ctx->type.dataType.IsObjectHandle() )
+ 				{
+ 					// Convert the handle to a normal object
+@@ -15628,6 +15751,7 @@ int asCCompiler::CompileExpressionPostOp(asCScriptNode *node, asCExprContext *ct
+ 						deferred.argInOutFlags = asTM_INREF;
+ 						deferred.argNode = 0;
+ 						deferred.argType.SetVariable(ctx->type.dataType, ctx->type.stackOffset, true);
++						deferred.isHandleHold = heldForSafety; // ALTERED: see OnlyHandleHolds
+ 
+ 						ctx->deferredParams.PushLast(deferred);
+ 					}
+@@ -16897,6 +17021,8 @@ void asCCompiler::ConvertToVariable(asCExprContext *ctx)
+ 		ctx->type.SetVariable(ctx->type.dataType, offset, true);
+ 		ctx->type.dataType.MakeHandle(true);
+ 		ctx->type.dataType.MakeReference(true);
++
++		ReleaseHandleHolds(ctx); // ALTERED: the variable holds its own reference
+ 	}
+ 	else if( (!ctx->type.isVariable || ctx->type.dataType.IsReference()) &&
+ 		     ctx->type.dataType.IsPrimitive() )
+@@ -16937,6 +17063,8 @@ void asCCompiler::ConvertToVariable(asCExprContext *ctx)
+ 
+ 		ReleaseTemporaryVariable(ctx->type, &ctx->bc);
+ 		ctx->type.SetVariable(ctx->type.dataType, offset, true);
++
++		ReleaseHandleHolds(ctx); // ALTERED: the value has been read
+ 	}
+ }
+ 
+@@ -18732,6 +18860,29 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
+ 			// Forget the current type
+ 			ctx->type.SetDummy();
+ 		}
++		// ALTERED: handle safety (see asSetScriptHandleSafety): any other method of a counted reference type called through a
++		// handle another thread could replace holds a reference to the object for the call (asBC_HoldV takes one only with
++		// handle safety on, so a script without it runs as before). Without it, the object could be freed during the call.
++		else if (noHandleHolds == 0 && !ctx->type.isRefSafe &&
++			descr->objectType &&
++			(ctx->type.dataType.IsObjectHandle() || ctx->type.dataType.SupportHandles()) &&
++			!(ctx->type.isVariable || ctx->type.isTemporary) &&
++			(ctx->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_REF) &&
++			!(ctx->type.dataType.GetTypeInfo()->GetFlags() & (asOBJ_SCOPED | asOBJ_ASHANDLE | asOBJ_NOCOUNT)))
++		{
++			int tempRef = AllocateVariable(ctx->type.dataType, true);
++			ctx->bc.InstrW_PTR(asBC_HoldV, (short)tempRef, ctx->type.dataType.GetTypeInfo());
++
++			asSDeferredParam deferred;
++			deferred.origExpr = 0;
++			deferred.argInOutFlags = asTM_INREF;
++			deferred.argNode = 0;
++			deferred.argType.SetVariable(ctx->type.dataType, tempRef, true);
++			deferred.isHandleHold = true;
++			ctx->deferredParams.PushLast(deferred);
++
++			ctx->type.SetDummy();
++		}
+ 
+ 		// Check if there is a need to add a hidden pointer for when the function returns an object by value
+ 		if (descr->DoesReturnOnStack() && !useVariable)
+@@ -18917,6 +19068,9 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
+ 			if (!engine->ep.allowUnsafeReferences)
+ 				ProcessDeferredParams(ctx);
+ 
++			// ALTERED: the returned object or handle is the variable's own, see ReleaseHandleHolds
++			ReleaseHandleHolds(ctx);
++
+ 			ctx->bc.InstrSHORT(asBC_PSF, (short)returnOffset);
+ 
+ 			// ALTERED: a value of a type flagged asOBJ_APP_CLASS_ALIGN8 returned into a temporary on the stack (which is aligned
+@@ -19043,6 +19197,9 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
+ 			// If unsafe references is enabled we only process the &out parameters after the function call, 
+ 			// so that other deferred parameters (destruction of temporaries) can be left to the end of the statement
+ 			ProcessDeferredParams(ctx, engine->ep.allowUnsafeReferences);
++
++			// ALTERED: the function has returned a value (or nothing), which refers to nothing a hold keeps alive
++			ReleaseHandleHolds(ctx);
+ 		}
+ 	}
+ }
+diff --git a/sdk/angelscript/source/as_compiler.h b/sdk/angelscript/source/as_compiler.h
+index 20a7b03..338f9dd 100644
+--- a/sdk/angelscript/source/as_compiler.h
++++ b/sdk/angelscript/source/as_compiler.h
+@@ -124,12 +124,13 @@ struct asCExprContext;
+ // cleaned up after the result of a function has been evaluated.
+ struct asSDeferredParam
+ {
+-	asSDeferredParam() : argNode(0), argInOutFlags(0), origExpr(0) {}
++	asSDeferredParam() : argNode(0), argInOutFlags(0), origExpr(0), isHandleHold(false) {}
+ 
+ 	asCScriptNode  *argNode;
+ 	asCExprValue    argType;
+ 	int             argInOutFlags;
+ 	asCExprContext *origExpr;
++	bool            isHandleHold; // ALTERED: the release of a hold made for handle safety, see asBC_HoldV
+ };
+ 
+ // TODO: refactor: asCExprContext should have indicators to inform where the value is,
+@@ -461,6 +462,7 @@ protected:
+ 	int GetVariableSlot(int varOffset);
+ 	void DeallocateVariable(int pos);
+ 	void ReleaseTemporaryVariable(asCExprValue &t, asCByteCode *bc);
++	void ReleaseHandleHolds(asCExprContext *ctx); // ALTERED: see asBC_HoldV
+ 	void ReleaseTemporaryVariable(int offset, asCByteCode *bc);
+ 	bool IsVariableOnHeap(int offset);
+ 	int DeclareVariable(const asCString &name, const asCDataType &type, int offset, asCByteCode *bc, asCScriptNode *node);
+@@ -496,6 +498,7 @@ protected:
+ 	bool isCompilingDefaultArg;
+ 	bool isProcessingDeferredParams;
+ 	int  noCodeOutput;
++	int  noHandleHolds; // ALTERED: holds for handle safety are not made while this is above 0, see CompileReturnStatement
+ };
+ 
+ END_AS_NAMESPACE
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+index 002860d..b1ae518 100644
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -47,6 +47,7 @@
+ #include "as_debug.h" // mkdir()
+ #include "as_bytecode.h"
+ #include "as_scriptobject.h"
++#include <thread>
+ 
+ #ifdef _MSC_VER
+ #pragma warning(disable:4702) // unreachable code
+@@ -155,6 +156,41 @@ public:
+ 
+ #endif
+ 
++// ALTERED: handle safety, see asSetScriptHandleSafety in angelscript.h. A striped spin lock by the handle's address: held only for
++// the load (or store) of the handle and the reference added to what is loaded, never while anything else is locked or called.
++struct alignas(64) asSHandleStripe { std::atomic<int> locked; char pad[64 - sizeof(std::atomic<int>)]; };
++static asSHandleStripe g_handleStripes[1024];
++std::atomic<bool> g_scriptHandleSafety(false);
++static std::atomic<int> g_scriptThreadsExecuting(0); // threads in an outermost Execute, see Execute
++static inline std::atomic<int> &HandleStripe(const void *slot)
++{
++	asPWORD a = reinterpret_cast<asPWORD>(slot);
++	return g_handleStripes[((a >> 3) ^ (a >> 13)) & 1023].locked;
++}
++void asCLockHandleSlot(const void *slot)
++{
++	std::atomic<int> &l = HandleStripe(slot);
++	for( int spins = 0;; spins++ )
++	{
++		int expected = 0;
++		if( l.load(std::memory_order_relaxed) == 0 && l.compare_exchange_weak(expected, 1, std::memory_order_acquire) )
++			return;
++		if( spins > 64 )
++			std::this_thread::yield();
++	}
++}
++void asCUnlockHandleSlot(const void *slot)
++{
++	HandleStripe(slot).store(0, std::memory_order_release);
++}
++extern "C"
++{
++AS_API void asSetScriptHandleSafety(bool enable) { g_scriptHandleSafety.store(enable); }
++AS_API bool asGetScriptHandleSafety() { return g_scriptHandleSafety.load(std::memory_order_relaxed); }
++AS_API void asLockHandleSlot(const void *slot) { asCLockHandleSlot(slot); }
++AS_API void asUnlockHandleSlot(const void *slot) { asCUnlockHandleSlot(slot); }
++}
++
+ // interface
+ AS_API asIScriptContext *asGetActiveContext()
+ {
+@@ -1663,6 +1699,12 @@ int asCContext::Execute()
+ 
+ 	asCThreadLocalData *tld = asPushActiveContext((asIScriptContext *)this);
+ 
++	// ALTERED: handle safety turns itself on when a second thread executes script while another does (see asSetScriptHandleSafety),
++	// so that a thread the application didn't announce (a plugin's own) is covered from its first execution on
++	const bool outermostOnThread = tld != 0 && tld->activeContexts.GetLength() == 1;
++	if( outermostOnThread && g_scriptThreadsExecuting.fetch_add(1) >= 1 && !g_scriptHandleSafety.load(std::memory_order_relaxed) )
++		g_scriptHandleSafety.store(true);
++
+ 	// ALTERED: a thread's local data is made when it first runs a context, and with no memory for it (asNEW gives null) it was
+ 	// dereferenced here. The function isn't started, as at the nested call limit below, and the execution ends with the exception.
+ 	if( tld == 0 )
+@@ -1717,6 +1759,8 @@ int asCContext::Execute()
+ 	}
+ 
+ 	// Pop the active context
++	if( outermostOnThread )
++		g_scriptThreadsExecuting.fetch_sub(1);
+ 	asPopActiveContext(tld, this);
+ 
+ 	if( m_status == asEXECUTION_FINISHED )
+@@ -2597,6 +2641,166 @@ void asCContext::CallInterfaceMethod(asCScriptFunction *func)
+ #define BEGIN() switch( *(const asBYTE*)l_bc )
+ #endif
+ 
++// ALTERED: handle safety, see asSetScriptHandleSafety: executes the instruction at m_regs.programPointer, one of the four
++// ProtectHandleReads and the compiler's holds make, with the stack in m_regs (stackPointer updated). Returns false after setting an
++// exception. Kept out of ExecuteNext, whose code for the other instructions stays as it was without them.
++bool asCContext::ExecuteHandleSafetyInstruction()
++{
++	asDWORD *l_bc = m_regs.programPointer;
++	asDWORD *l_sp = m_regs.stackPointer;
++	asDWORD *l_fp = m_regs.stackFramePointer;
++
++	switch( *(asBYTE*)l_bc )
++	{
++		// ALTERED: handle safety, see asSetScriptHandleSafety. RDSPtr followed by RefCpyV (or by HoldV), made one instruction by
++		// asCByteCode::ProtectHandleReads: the handle is read from the address on the stack and its reference added under the
++		// address's lock, so a thread replacing it meanwhile releases the old object only after this reference is taken.
++		case asBC_RDSRefCpyV:
++			{
++				asPWORD a = *(asPWORD*)l_sp;
++				if( a == 0 )
++				{
++					SetInternalException(TXT_NULL_POINTER_ACCESS);
++					return false;
++				}
++				asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
++				asSTypeBehaviour *beh = &objType->beh;
++				void **d = (void**)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
++				const bool counted = !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE));
++				void *s;
++				// With handle safety off this is RDSPtr followed by RefCpyV, as before
++				if( counted && g_scriptHandleSafety.load(std::memory_order_relaxed) )
++				{
++					asCLockHandleSlot((void*)a);
++					s = *(void**)a;
++					if( s && beh->addref )
++						m_engine->CallObjectMethod(s, beh->addref);
++					asCUnlockHandleSlot((void*)a);
++				}
++				else
++				{
++					s = *(void**)a;
++					if( counted && s && beh->addref )
++						m_engine->CallObjectMethod(s, beh->addref);
++				}
++				void *prev = *d;
++				*d = s;
++				if( counted && prev && beh->release )
++					m_engine->CallObjectMethod(prev, beh->release);
++				*(asPWORD*)l_sp = (asPWORD)s;
++			}
++			break;
++
++		// ALTERED: handle safety: RDSPtr followed by HoldV, see asBC_RDSRefCpyV. With handle safety off only the read is made (RDSPtr),
++		// and the variable is left as it is (null), so the release the compiler placed for it does nothing.
++		case asBC_RDSHoldV:
++			{
++				asPWORD a = *(asPWORD*)l_sp;
++				if( a == 0 )
++				{
++					SetInternalException(TXT_NULL_POINTER_ACCESS);
++					return false;
++				}
++				if( !g_scriptHandleSafety.load(std::memory_order_relaxed) )
++				{
++					*(asPWORD*)l_sp = *(asPWORD*)a;
++					break;
++				}
++				asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
++				asSTypeBehaviour *beh = &objType->beh;
++				void *s;
++				if( !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE)) && beh->addref )
++				{
++					void **d = (void**)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
++					asCLockHandleSlot((void*)a);
++					s = *(void**)a;
++					if( s )
++						m_engine->CallObjectMethod(s, beh->addref);
++					asCUnlockHandleSlot((void*)a);
++					void *prev = *d;
++					*d = s;
++					if( prev && beh->release )
++						m_engine->CallObjectMethod(prev, beh->release);
++				}
++				else
++					s = *(void**)a;
++				*(asPWORD*)l_sp = (asPWORD)s;
++			}
++			break;
++
++		// ALTERED: handle safety, see asSetScriptHandleSafety. RDSPtr, the computation of a destination address that reads only, and
++		// REFCPY, made one instruction by asCByteCode::ProtectHandleReads (a member copied by a class's generated copy): the handle
++		// is read from the source address, below the destination's, and its reference added under the source's lock, then stored
++		// as REFCPY stores. The handle replaces the source address on the stack, where REFCPY left it.
++		case asBC_RDSREFCPY:
++			{
++				asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
++				asSTypeBehaviour *beh = &objType->beh;
++
++				void **d = (void**)*(asPWORD*)l_sp;
++				l_sp += AS_PTR_SIZE;
++				asPWORD a = *(asPWORD*)l_sp;
++				m_regs.stackPointer = l_sp; // what the releases below may run sees the popped stack
++
++				if( a == 0 )
++				{
++					SetInternalException(TXT_NULL_POINTER_ACCESS);
++					return false;
++				}
++
++				const bool counted = !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE));
++				const bool safety = counted && g_scriptHandleSafety.load(std::memory_order_relaxed);
++				if( safety ) asCLockHandleSlot((void*)a);
++				void *s = *(void**)a;
++				if( counted && s != 0 && beh->addref )
++					m_engine->CallObjectMethod(s, beh->addref);
++				if( safety ) asCUnlockHandleSlot((void*)a);
++
++				void *prev;
++				if( safety ) asCLockHandleSlot(d);
++				prev = *d;
++				*d = s;
++				if( safety ) asCUnlockHandleSlot(d);
++
++				if( counted && prev != 0 && beh->release )
++					m_engine->CallObjectMethod(prev, beh->release);
++
++				*(asPWORD*)l_sp = (asPWORD)s;
++			}
++			break;
++
++		// ALTERED: a reference to the object on the stack held in the variable for the time a registered method or property is
++		// used through a handle another thread could replace, with handle safety only (see asSetScriptHandleSafety). Made
++		// RDSHoldV, when the handle was just read, by asCByteCode::ProtectHandleReads.
++		case asBC_HoldV:
++			if( g_scriptHandleSafety.load(std::memory_order_relaxed) )
++			{
++				asCObjectType *objType = (asCObjectType*)asBC_PTRARG(l_bc);
++				asSTypeBehaviour *beh = &objType->beh;
++				void **d = (void**)asPWORD(l_fp - asBC_SWORDARG0(l_bc));
++				void *s = (void*)*(asPWORD*)l_sp;
++
++				const bool counted = !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE)) && beh->addref;
++				if( counted )
++				{
++					if( s )
++						m_engine->CallObjectMethod(s, beh->addref);
++					void *prev = *d;
++					*d = s;
++					if( prev && beh->release )
++						m_engine->CallObjectMethod(prev, beh->release);
++				}
++			}
++			break;
++
++		default:
++			asASSERT(false);
++	}
++
++	m_regs.stackPointer = l_sp;
++	return true;
++}
++
+ void asCContext::ExecuteNext()
+ {
+ #if defined(_MSC_VER) && defined(__clang__)
+@@ -2658,8 +2862,8 @@ static const void *const dispatch_table[256] = {
+ &&INSTRUCTION(asBC_POWd),		&&INSTRUCTION(asBC_POWdi),		&&INSTRUCTION(asBC_POWi64),		&&INSTRUCTION(asBC_POWu64),
+ &&INSTRUCTION(asBC_Thiscall1),
+ 
+-								&&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),
+-&&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),
++								&&INSTRUCTION(asBC_RDSRefCpyV),	&&INSTRUCTION(asBC_HoldV),		&&INSTRUCTION(asBC_RDSHoldV),
++&&INSTRUCTION(asBC_RDSREFCPY),			&&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),
+ &&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),
+ &&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),
+ &&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),			&&INSTRUCTION(FAULT),
+@@ -3735,7 +3939,6 @@ static const void *const dispatch_table[256] = {
+ 			// destination still held it, so a script class destructor run by that release that cleared the same handle
+ 			// (@g = null in ~Foo while @g = null ran) released it a second time: the object was freed during its own
+ 			// destructor and the first release then decremented the freed memory.
+-			void *prev = *d;
+ 			// Update ref counter for object types that require it
+ 			bool counted = !(objType->flags & (asOBJ_NOCOUNT | asOBJ_VALUE));
+ 			// Increase ref counter of wanted object
+@@ -3743,7 +3946,22 @@ static const void *const dispatch_table[256] = {
+ 				m_engine->CallObjectMethod(s, beh->addref);
+ 
+ 			// Set the new object in the destination
+-			*d = s;
++			// ALTERED: with handle safety the old value is taken and the new one stored under the destination's lock, so that a
++			// thread loading the handle meanwhile has added its reference before this one is released, and two threads
++			// replacing the handle at once each release a different object (both released the same one, freeing it twice)
++			void *prev;
++			if( counted && g_scriptHandleSafety.load(std::memory_order_relaxed) )
++			{
++				asCLockHandleSlot(d);
++				prev = *d;
++				*d = s;
++				asCUnlockHandleSlot(d);
++			}
++			else
++			{
++				prev = *d;
++				*d = s;
++			}
+ 
+ 			// Release previous object held by destination pointer
+ 			if( counted && prev != 0 && beh->release )
+@@ -4427,6 +4645,10 @@ static const void *const dispatch_table[256] = {
+ 		// Cast the handle at the top of the stack to the type in the argument
+ 		{
+ 			asDWORD **a = (asDWORD**)*(asPWORD*)l_sp;
++			// ALTERED: with handle safety the handle is read and its reference added under the handle's lock, see asBC_RDSRefCpyV
++			const bool safety = a && g_scriptHandleSafety.load(std::memory_order_relaxed);
++			if( safety )
++				asCLockHandleSlot(a);
+ 			if( a && *a )
+ 			{
+ 				asDWORD typeId = asBC_DWORDARG(l_bc);
+@@ -4452,6 +4674,8 @@ static const void *const dispatch_table[256] = {
+ 					asASSERT( m_regs.objectRegister == 0 );
+ 				}
+ 			}
++			if( safety )
++				asCUnlockHandleSlot(a);
+ 			l_sp += AS_PTR_SIZE;
+ 		}
+ 		l_bc += 2;
+@@ -5115,6 +5339,21 @@ static const void *const dispatch_table[256] = {
+ 		l_bc += 1+AS_PTR_SIZE;
+ 		NEXT_INSTRUCTION();
+ 
++	// ALTERED: handle safety (see asSetScriptHandleSafety): the instructions asCByteCode::ProtectHandleReads and the compiler's holds
++	// make, executed by ExecuteHandleSafetyInstruction, out of this loop so that its code for every other instruction stays as it was
++	INSTRUCTION(asBC_RDSRefCpyV):
++	INSTRUCTION(asBC_HoldV):
++	INSTRUCTION(asBC_RDSHoldV):
++	INSTRUCTION(asBC_RDSREFCPY):
++		m_regs.programPointer    = l_bc;
++		m_regs.stackPointer      = l_sp;
++		m_regs.stackFramePointer = l_fp;
++		if( !ExecuteHandleSafetyInstruction() )
++			return;
++		l_sp = m_regs.stackPointer;
++		l_bc += 1+AS_PTR_SIZE;
++		NEXT_INSTRUCTION();
++
+ 	INSTRUCTION(asBC_JLowZ):
+ 		if( *(asBYTE*)&m_regs.valueRegister == 0 )
+ 			l_bc += asBC_INTARG(l_bc) + 2;
+@@ -5423,10 +5662,6 @@ static const void *const dispatch_table[256] = {
+ 	// Don't let the optimizer optimize for size,
+ 	// since it requires extra conditions and jumps
+ #if AS_USE_COMPUTED_GOTOS == 0
+-	INSTRUCTION(201): l_bc = (asDWORD*)201; goto case_FAULT;
+-	INSTRUCTION(202): l_bc = (asDWORD*)202; goto case_FAULT;
+-	INSTRUCTION(203): l_bc = (asDWORD*)203; goto case_FAULT;
+-	INSTRUCTION(204): l_bc = (asDWORD*)204; goto case_FAULT;
+ 	INSTRUCTION(205): l_bc = (asDWORD*)205; goto case_FAULT;
+ 	INSTRUCTION(206): l_bc = (asDWORD*)206; goto case_FAULT;
+ 	INSTRUCTION(207): l_bc = (asDWORD*)207; goto case_FAULT;
+diff --git a/sdk/angelscript/source/as_context.h b/sdk/angelscript/source/as_context.h
+index a20d024..8afa3be 100644
+--- a/sdk/angelscript/source/as_context.h
++++ b/sdk/angelscript/source/as_context.h
+@@ -164,6 +164,7 @@ public:
+ 	void DetachEngine();
+ 
+ 	void ExecuteNext();
++	bool ExecuteHandleSafetyInstruction(); // ALTERED: see asBC_RDSRefCpyV
+ 	void CleanStack(bool catchException = false);
+ 	bool CleanStackFrame(bool catchException = false);
+ 	void CleanArgsOnStack();
+@@ -289,6 +290,11 @@ const int RESERVE_STACK = 2 * AS_PTR_SIZE;
+ // For each script function call we push 9 PTRs on the call stack
+ const int CALLSTACK_FRAME_SIZE = 9;
+ 
++// ALTERED: handle safety, see asSetScriptHandleSafety in angelscript.h and asBC_RDSRefCpyV
++extern std::atomic<bool> g_scriptHandleSafety;
++void asCLockHandleSlot(const void *slot);
++void asCUnlockHandleSlot(const void *slot);
++
+ // TODO: Move these to as_utils.h
+ int     as_powi(int base, int exponent, bool& isOverflow);
+ asDWORD as_powu(asDWORD base, asDWORD exponent, bool& isOverflow);
+diff --git a/sdk/angelscript/source/as_module.cpp b/sdk/angelscript/source/as_module.cpp
+index 9c88ab0..3c2818e 100644
+--- a/sdk/angelscript/source/as_module.cpp
++++ b/sdk/angelscript/source/as_module.cpp
+@@ -506,7 +506,15 @@ void asCModule::UninitializeGlobalProp(asCGlobalProperty *prop)
+ 			void *ptr = *obj;
+ 
+ 			// Set the address to 0 as someone might try to access the variable afterwards
+-			*obj = 0;
++			// ALTERED: under the variable's lock with handle safety, see asBC_REFCPY (a thread still running as the script ends
++			// can be reading it)
++			{
++				const bool safety = g_scriptHandleSafety.load(std::memory_order_relaxed);
++				if (safety) asCLockHandleSlot(obj);
++				ptr = *obj;
++				*obj = 0;
++				if (safety) asCUnlockHandleSlot(obj);
++			}
+ 
+ 			if (ot->flags & asOBJ_REF)
+ 			{
+diff --git a/sdk/angelscript/source/as_restore.cpp b/sdk/angelscript/source/as_restore.cpp
+index 6a2db91..1f55cfb 100644
+--- a/sdk/angelscript/source/as_restore.cpp
++++ b/sdk/angelscript/source/as_restore.cpp
+@@ -3189,6 +3189,7 @@ void asCReader::TranslateFunction(asCScriptFunction *func)
+ 		int c = *(asBYTE*)&bc[n];
+ 		if( c == asBC_REFCPY ||
+ 			c == asBC_RefCpyV ||
++			c == asBC_RDSRefCpyV || c == asBC_HoldV || c == asBC_RDSHoldV || c == asBC_RDSREFCPY || // ALTERED: wW_PTR_ARG as RefCpyV
+ 			c == asBC_OBJTYPE )
+ 		{
+ 			// Translate the index to the true object type
+@@ -5515,6 +5516,7 @@ void asCWriter::WriteByteCode(asCScriptFunction *func)
+ 		}
+ 		else if( c == asBC_REFCPY  || // PTR_ARG
+ 				 c == asBC_RefCpyV || // wW_PTR_ARG
++				 c == asBC_RDSRefCpyV || c == asBC_HoldV || c == asBC_RDSHoldV || c == asBC_RDSREFCPY || // ALTERED: wW_PTR_ARG as RefCpyV
+ 				 c == asBC_OBJTYPE )  // PTR_ARG
+ 		{
+ 			// Translate object type pointers into indices
+diff --git a/sdk/angelscript/source/as_scriptfunction.cpp b/sdk/angelscript/source/as_scriptfunction.cpp
+index 80f17d7..3290ed4 100644
+--- a/sdk/angelscript/source/as_scriptfunction.cpp
++++ b/sdk/angelscript/source/as_scriptfunction.cpp
+@@ -1245,6 +1245,10 @@ void asCScriptFunction::AddReferences()
+ 			case asBC_FREE:
+ 			case asBC_REFCPY:
+ 			case asBC_RefCpyV:
++			case asBC_RDSRefCpyV:
++			case asBC_HoldV:
++			case asBC_RDSHoldV:
++			case asBC_RDSREFCPY:
+ 				{
+ 					asCObjectType *objType = (asCObjectType*)asBC_PTRARG(&bc[n]);
+ 					asASSERT( objType );
+@@ -1405,6 +1409,10 @@ void asCScriptFunction::ReleaseReferences()
+ 			case asBC_FREE:
+ 			case asBC_REFCPY:
+ 			case asBC_RefCpyV:
++			case asBC_RDSRefCpyV:
++			case asBC_HoldV:
++			case asBC_RDSHoldV:
++			case asBC_RDSREFCPY:
+ 				{
+ 					asCObjectType *objType = (asCObjectType*)asBC_PTRARG(&bc[n]);
+ 					if( objType )
+diff --git a/sdk/angelscript/source/as_scriptobject.cpp b/sdk/angelscript/source/as_scriptobject.cpp
+index 21fd0af..390b37f 100644
+--- a/sdk/angelscript/source/as_scriptobject.cpp
++++ b/sdk/angelscript/source/as_scriptobject.cpp
+@@ -1147,10 +1147,17 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 					asCScriptFunction **dst = (asCScriptFunction**)(((char*)this) + prop->byteOffset);
+ 					asCScriptFunction **src = (asCScriptFunction**)(const_cast<char*>((const char*)other) + prop->byteOffset);
+ 					// ALTERED: the previous function is released after the member holds the new one (see CopyHandle)
++					// ALTERED: with handle safety each member is read and replaced under its lock, see CopyHandle
++					const bool safety = g_scriptHandleSafety.load(std::memory_order_relaxed);
++					if (safety) asCLockHandleSlot(src);
++					asCScriptFunction *value = *const_cast<asCScriptFunction**>(src);
++					if (value)
++						value->AddRef();
++					if (safety) asCUnlockHandleSlot(src);
++					if (safety) asCLockHandleSlot(dst);
+ 					asCScriptFunction *prev = *dst;
+-					*dst = *const_cast<asCScriptFunction**>(src);
+-					if (*dst)
+-						(*dst)->AddRef();
++					*dst = value;
++					if (safety) asCUnlockHandleSlot(dst);
+ 					if (prev)
+ 						prev->Release();
+ 				}
+@@ -1386,11 +1393,18 @@ void asCScriptObject::CopyHandle(asPWORD *src, asPWORD *dst, asCObjectType *in_o
+ 
+ 	// ALTERED: the previous object is released after the destination holds the new one, as asBC_REFCPY now does (a
+ 	// destructor run by the release that cleared the same member released the object a second time)
+-	asPWORD prev = *dst;
++	// ALTERED: with handle safety the source is read and its reference added under its lock, and the destination replaced
++	// under its own, see asBC_REFCPY and asBC_RDSRefCpyV
++	const bool safety = in_objType->beh.addref && g_scriptHandleSafety.load(std::memory_order_relaxed);
++	if( safety ) asCLockHandleSlot(src);
+ 	asPWORD value = *src;
+ 	if( value && in_objType->beh.addref )
+ 		engine->CallObjectMethod((void*)value, in_objType->beh.addref);
++	if( safety ) asCUnlockHandleSlot(src);
++	if( safety ) asCLockHandleSlot(dst);
++	asPWORD prev = *dst;
+ 	*dst = value;
++	if( safety ) asCUnlockHandleSlot(dst);
+ 	if( prev && in_objType->beh.release )
+ 		engine->CallObjectMethod((void*)prev, in_objType->beh.release);
+ }
+diff --git a/sdk/tests/test_feature/source/test_addon_scriptarray.cpp b/sdk/tests/test_feature/source/test_addon_scriptarray.cpp
+index 6c549f7..608abbc 100644
+--- a/sdk/tests/test_feature/source/test_addon_scriptarray.cpp
++++ b/sdk/tests/test_feature/source/test_addon_scriptarray.cpp
+@@ -1278,17 +1278,21 @@ bool Test()
+ 		ctx->Release();
+ 
+ 		asIScriptFunction *func = mod->GetFunctionByName("func");
++		// ALTERED: handle safety (fix-handle-use-across-threads): the registered method called through the global handle holds a reference to
++		// the array for the call (PGA + RDSHoldV, released by the extra FREE), which it takes only with handle safety on
+ 		asBYTE expect[] =
+ 		{
+ 			asBC_PshVPtr,
+ 			asBC_RefCpyV, // The refcpy here is required because the function expects a ref to a handle
+ 			asBC_PopPtr,
+ 			asBC_VAR,     // TODO: optimize: The local temporary handle is safe since it cannot be modified by anyone
+-			asBC_PshGPtr,
++			asBC_PGA,
++			asBC_RDSHoldV,
+ 			asBC_CHKREF,
+ 			asBC_GETREF,
+ 			asBC_CALLSYS,
+ 			asBC_FREE,
++			asBC_FREE,
+ 			asBC_SUSPEND,
+ 			asBC_RET
+ 		};
+diff --git a/sdk/tests/test_feature/source/test_objhandle.cpp b/sdk/tests/test_feature/source/test_objhandle.cpp
+index af85fb5..2ac1c81 100644
+--- a/sdk/tests/test_feature/source/test_objhandle.cpp
++++ b/sdk/tests/test_feature/source/test_objhandle.cpp
+@@ -274,11 +274,12 @@ bool Test()
+ 			TEST_FAILED;
+ 		}
+ 
++		// ALTERED: handle safety (fix-handle-use-across-threads): RDSPtr + RefCpyV is one instruction, RDSRefCpyV, in the three sequences below
+ 		asIScriptFunction *func = mod->GetTypeInfoByName("TestClass")->GetMethodByName("TestAccessToMemberOfMember", false);
+ 		asBYTE expect[] =
+ 		{
+ 			asBC_PshC4,asBC_PshVPtr,asBC_ADDSi,asBC_RDSPtr,asBC_Thiscall1,asBC_RDR4,asBC_CpyVtoV4,
+-			asBC_SUSPEND,asBC_PshC4,asBC_PshVPtr,asBC_ADDSi,asBC_RDSPtr,asBC_RefCpyV,asBC_Thiscall1,asBC_RDR4,asBC_ADDi,asBC_FREE,
++			asBC_SUSPEND,asBC_PshC4,asBC_PshVPtr,asBC_ADDSi,asBC_RDSRefCpyV,asBC_Thiscall1,asBC_RDR4,asBC_ADDi,asBC_FREE,
+ 			asBC_SUSPEND,asBC_RET
+ 		};
+ 		if (!ValidateByteCode(func, expect))
+@@ -289,7 +290,7 @@ bool Test()
+ 		{
+ 			asBC_CALL,asBC_STOREOBJ,
+ 			asBC_SUSPEND,asBC_PshC4,asBC_PshVPtr,asBC_ADDSi,asBC_RDSPtr,asBC_Thiscall1,asBC_RDR4,asBC_CpyVtoV4,
+-			asBC_SUSPEND,asBC_PshC4,asBC_PshVPtr,asBC_ADDSi,asBC_RDSPtr,asBC_RefCpyV,asBC_Thiscall1,asBC_RDR4,asBC_ADDi,asBC_FREE,
++			asBC_SUSPEND,asBC_PshC4,asBC_PshVPtr,asBC_ADDSi,asBC_RDSRefCpyV,asBC_Thiscall1,asBC_RDR4,asBC_ADDi,asBC_FREE,
+ 			asBC_SUSPEND,asBC_FREE,asBC_RET
+ 		};
+ 		if (!ValidateByteCode(func, expect2))
+@@ -298,8 +299,8 @@ bool Test()
+ 		func = mod->GetFunctionByName("TestHandleAccessToMemberOfMember");
+ 		asBYTE expect3[] =
+ 		{
+-			asBC_PshC4,asBC_PshVPtr,asBC_ADDSi,asBC_RDSPtr,asBC_RefCpyV,asBC_Thiscall1,asBC_RDR4,asBC_CpyVtoV4,asBC_FREE,
+-			asBC_SUSPEND,asBC_PshC4,asBC_PshVPtr,asBC_ADDSi,asBC_RDSPtr,asBC_RefCpyV,asBC_Thiscall1,asBC_RDR4,asBC_ADDi,asBC_FREE,
++			asBC_PshC4,asBC_PshVPtr,asBC_ADDSi,asBC_RDSRefCpyV,asBC_Thiscall1,asBC_RDR4,asBC_CpyVtoV4,asBC_FREE,
++			asBC_SUSPEND,asBC_PshC4,asBC_PshVPtr,asBC_ADDSi,asBC_RDSRefCpyV,asBC_Thiscall1,asBC_RDR4,asBC_ADDi,asBC_FREE,
+ 			asBC_SUSPEND,asBC_FREE,asBC_RET
+ 		};
+ 		if (!ValidateByteCode(func, expect3))
+diff --git a/sdk/tests/test_feature/source/test_optimize.cpp b/sdk/tests/test_feature/source/test_optimize.cpp
+index 9a8e2c8..f48bc09 100644
+--- a/sdk/tests/test_feature/source/test_optimize.cpp
++++ b/sdk/tests/test_feature/source/test_optimize.cpp
+@@ -1052,9 +1052,10 @@ bool TestOptimize()
+ 			TEST_FAILED;
+ 
+ 		asIScriptFunction *func = mod->GetFunctionByName("func");
++		// ALTERED: handle safety (fix-handle-use-across-threads): RDSPtr + RefCpyV is one instruction, RDSRefCpyV
+ 		asBYTE expect[] = 
+ 			{	
+-				asBC_CALL,asBC_PshRPtr,asBC_RDSPtr,asBC_RefCpyV,asBC_PopPtr,
++				asBC_CALL,asBC_PshRPtr,asBC_RDSRefCpyV,asBC_PopPtr,
+ 				asBC_SUSPEND,asBC_LOADOBJ,asBC_RET
+ 			};
+ 		if( !ValidateByteCode(func, expect) )
+@@ -1207,7 +1208,8 @@ bool TestOptimize()
+ 		asBYTE expect[] = 
+ 			{
+ 				// TODO: optimize: ChkNullS shouldn't be necessary
+-				asBC_PshGPtr,asBC_CHKREF,asBC_RefCpyV,asBC_PopPtr,asBC_PshVPtr,asBC_ChkNullS,asBC_CALL,asBC_FREE,
++				// ALTERED: handle safety (fix-handle-use-across-threads): PshGPtr + CHKREF + RefCpyV is PGA + RDSRefCpyV + CHKREF
++				asBC_PGA,asBC_RDSRefCpyV,asBC_CHKREF,asBC_PopPtr,asBC_PshVPtr,asBC_ChkNullS,asBC_CALL,asBC_FREE,
+ 				asBC_SUSPEND,asBC_RET
+ 			};
+ 		if( !ValidateByteCode(func, expect) )
+diff --git a/sdk/tests/test_feature/source/test_saveload.cpp b/sdk/tests/test_feature/source/test_saveload.cpp
+index a5d7bf0..98958de 100644
+--- a/sdk/tests/test_feature/source/test_saveload.cpp
++++ b/sdk/tests/test_feature/source/test_saveload.cpp
+@@ -612,7 +612,7 @@ bool Test()
+ 		mod->Discard();
+ 
+ 		asDWORD crc32 = ComputeCRC32(&stream.buffer[0], asUINT(stream.buffer.size()));
+-		if (crc32 != 0xAC4FC084)
++		if (crc32 != 0xA12DA4CB) // ALTERED: handle safety (fix-handle-use-across-threads): was 0xAC4FC084, fused handle reads
+ 		{
+ 			PRINTF("The saved byte code has different checksum than the expected. Got 0x%X\n", crc32);
+ 			TEST_FAILED;
+@@ -1753,7 +1753,7 @@ bool Test()
+ 			TEST_FAILED;
+ 
+ 		asDWORD crc = ComputeCRC32(&bc.buffer[0], asUINT(bc.buffer.size()));
+-		if (crc != 1836292807u)
++		if (crc != 2874329596u) // ALTERED: handle safety (fix-handle-use-across-threads): was 1836292807, fused handle reads and holds
+ 		{
+ 			PRINTF("Wrong checksum. Got %u\n", crc);
+ 			TEST_FAILED;
+@@ -2608,7 +2608,7 @@ bool Test()
+ 		mod->SaveByteCode(&stream2, true);
+ 
+ #ifndef STREAM_TO_FILE
+-		if (stream.buffer.size() != 2469)
++		if (stream.buffer.size() != 2475) // ALTERED: handle safety (fix-handle-use-across-threads): was 2469
+ 			PRINTF("The saved byte code is not of the expected size. It is %d bytes\n", (int)stream.buffer.size());
+ 		asUINT zeroes = stream.CountZeroes();
+ 		if (zeroes != 651)
+@@ -2620,14 +2620,14 @@ bool Test()
+ 		// ALTERED: the bytecode keeps the same size and zeroes, but a value object constructed from arguments is marked as initialized
+ 		// right after its constructor's call, before the temporaries of the arguments are released (`string s = ARRAYTOHEX(...)`
+ 		// in main), which moves that mark in the saved object variable info (fix-init-before-argument-release)
+-		if( crc32 != 0x5FD17A2C)
++		if( crc32 != 0x67A00E10) // ALTERED: handle safety (fix-handle-use-across-threads): was 0x5FD17A2C
+ 		{
+ 			PRINTF("The saved byte code has different checksum than the expected. Got 0x%X\n", crc32);
+ 			TEST_FAILED;
+ 		}
+ 
+ 		// Without debug info
+-		if (stream2.buffer.size() != 2058)
++		if (stream2.buffer.size() != 2064) // ALTERED: handle safety (fix-handle-use-across-threads): was 2058
+ 			PRINTF("The saved byte code without debug info is not of the expected size. It is %d bytes\n", (int)stream2.buffer.size());
+ 		zeroes = stream2.CountZeroes();
+ 		if (zeroes != 479)
