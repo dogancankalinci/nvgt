@@ -642,22 +642,32 @@ bool legacy_pack::stream_close_script(unsigned int idx) {
 pack_stream* legacy_pack::stream_open(const string& pack_filename, unsigned int offset) {
 	if (pack_filename == "")
 		return NULL;
-	auto item = pack_items.find(pack_filename);
-	if (item == pack_items.end())
-		return NULL;
-	unsigned int size = item->second.filesize;
+	pack_item found;
+	std::string filename;
+	bool in_memory;
+	uint64_t serial;
+	{
+		std::lock_guard<std::mutex> g(streams_mutex); // As the other item readers (see open()); the file is opened after it.
+		auto item = pack_items.find(pack_filename);
+		if (item == pack_items.end())
+			return NULL;
+		found = item->second;
+		filename = current_filename;
+		in_memory = mptr != NULL;
+		serial = open_serial.load();
+	}
 	pack_stream* s = new pack_stream();
 	s->filename = pack_filename;
 	s->offset = offset;
-	s->filesize = size;
-	s->item_offset = item->second.offset;
-	s->namelen = item->second.namelen;
+	s->filesize = found.filesize;
+	s->item_offset = found.offset;
+	s->namelen = found.namelen;
 	s->read_pos = -1;
-	s->open_serial = open_serial.load();
+	s->open_serial = serial;
 	s->reading = false;
 	s->close = false;
-	if (!mptr) {
-		s->reader = pack_fopen(current_filename, "rb");
+	if (!in_memory) {
+		s->reader = pack_fopen(filename, "rb");
 		if (!s->reader) {
 			delete s; // was left allocated
 			return NULL;
