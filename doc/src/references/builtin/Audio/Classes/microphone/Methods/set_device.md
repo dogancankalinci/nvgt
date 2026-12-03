@@ -7,4 +7,4 @@ Switch to recording from another input device.
 * int device: the index of the device in `sound_input_devices`, or -1 for the system's default.
 
 ## Returns:
-bool: true if the device could be opened and started.
+bool: true if the device could be opened and, for a microphone that is recording, started. A microphone stopped with `set_state()` stays stopped on the new device. When the device can't be opened or started, the microphone goes back to the one it had and this returns false.
