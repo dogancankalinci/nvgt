@@ -47,6 +47,17 @@ static int64_t pack_ftell(FILE* f) {
 	return (int64_t)ftello(f);
 	#endif
 }
+// Cuts the file at pos through its own handle, flushed first, and leaves the handle at the new end. An add that failed part way (a full disk, a read error) cuts what it wrote: the next add appended after those bytes, which the next open read as an item.
+static bool pack_cut(FILE* f, int64_t pos) {
+	if (fflush(f) != 0) return false;
+	#ifdef _WIN32
+	const bool cut = _chsize_s(_fileno(f), pos) == 0;
+	#else
+	const bool cut = ftruncate(fileno(f), (off_t)pos) == 0;
+	#endif
+	pack_fseek(f, 0, SEEK_END);
+	return cut;
+}
 // A global property that allows a scripter to set the pack identifier for all subsequently created packs. Under its lock: a script thread setting it while another made a pack, which copies it, changed the string under the copy.
 static std::string g_pack_ident = "NVPK";
 static std::mutex g_pack_ident_mutex;
@@ -275,6 +286,19 @@ bool legacy_pack::close() {
 	return ret;
 }
 
+// Whether an item of this name and size fits under the 4 GB an item's 32-bit offset and size can reach, once an item of the name it replaces is gone.
+bool legacy_pack::fits_after_replace(const string& pack_filename, uint64_t size) {
+	pack_fseek(fptr, 0, SEEK_END);
+	int64_t end = pack_ftell(fptr);
+	if (end < 0) return false;
+	{
+		std::lock_guard<std::mutex> g(streams_mutex);
+		auto it = pack_items.find(pack_filename);
+		if (it != pack_items.end())
+			end -= sizeof(unsigned int) * 3 + it->second.namelen + it->second.filesize;
+	}
+	return (uint64_t)end + sizeof(unsigned int) * 3 + pack_filename.size() + size <= 0xffffffffull;
+}
 // Adds a file from disk to the pack. Returns false if disk filename doesn't exist or can't be read, pack_filename is already an item in the pack and allow_replace is false, or this object is not opened in append/create mode.
 bool legacy_pack::add_file(const string& disk_filename, const string& pack_filename, bool allow_replace) {
 	if (!fptr || file_offset > 0)
@@ -283,19 +307,26 @@ bool legacy_pack::add_file(const string& disk_filename, const string& pack_filen
 		return false;
 	if (!NVGTFileExists(disk_filename))
 		return false;
-	if (file_exists(pack_filename)) {
-		if (!allow_replace || !delete_file(pack_filename)) // The old item that couldn't be deleted, as on a full disk, is reported rather than added to after a half moved pack.
-			return false;
-	}
+	// Opened, and the size checked, before a replaced item is deleted: a file that exists but can't be opened (locked, no permission), or one too large, returned false with the old item already gone.
 	FILE* dptr = pack_fopen(disk_filename, "rb");
 	if (!dptr)
 		return false;
-	pack_fseek(fptr, 0, SEEK_END); // Appended at the end, wherever an earlier call left the handle.
-	unsigned int cur_pos = pack_ftell(fptr);
 	pack_fseek(dptr, 0, SEEK_END);
 	const int64_t disk_size = pack_ftell(dptr);
 	pack_fseek(dptr, 0, SEEK_SET);
-	if (disk_size < 0 || (uint64_t)cur_pos + sizeof(unsigned int) * 3 + pack_filename.size() + (uint64_t)disk_size > 0xffffffffull) { // Past 4 GB, which an item's 32-bit offset and size can't reach.
+	if (disk_size < 0 || !fits_after_replace(pack_filename, (uint64_t)disk_size)) {
+		fclose(dptr);
+		return false;
+	}
+	if (file_exists(pack_filename)) {
+		if (!allow_replace || !delete_file(pack_filename)) { // The old item that couldn't be deleted, as on a full disk, is reported rather than added to after a half moved pack.
+			fclose(dptr);
+			return false;
+		}
+	}
+	pack_fseek(fptr, 0, SEEK_END); // Appended at the end, wherever an earlier call left the handle.
+	unsigned int cur_pos = pack_ftell(fptr);
+	if ((uint64_t)cur_pos + sizeof(unsigned int) * 3 + pack_filename.size() + (uint64_t)disk_size > 0xffffffffull) { // Past 4 GB, which an item's 32-bit offset and size can't reach.
 		fclose(dptr);
 		return false;
 	}
@@ -304,12 +335,12 @@ bool legacy_pack::add_file(const string& disk_filename, const string& pack_filen
 	i.namelen = pack_filename.size();
 	i.offset = cur_pos + i.namelen + (sizeof(unsigned int) * 3);
 	if (fwrite(&i, sizeof(unsigned int), 3, fptr) < 3) {
-		pack_fseek(fptr, cur_pos, SEEK_SET);
+		pack_cut(fptr, cur_pos);
 		fclose(dptr);
 		return false;
 	}
 	if (fwrite(pack_filename.c_str(), sizeof(char), i.namelen, fptr) < i.namelen) {
-		pack_fseek(fptr, cur_pos, SEEK_SET);
+		pack_cut(fptr, cur_pos);
 		fclose(dptr);
 		return false;
 	}
@@ -322,18 +353,23 @@ bool legacy_pack::add_file(const string& disk_filename, const string& pack_filen
 			read_buffer[j] = pack_char_encrypt(read_buffer[j], i.filesize + j, i.namelen);
 		if (fwrite(read_buffer, 1, dataread, fptr) != dataread) { // a full disk: the item would claim data that isn't there
 			fclose(dptr);
-			pack_fseek(fptr, cur_pos, SEEK_SET);
+			pack_cut(fptr, cur_pos);
 			return false;
 		}
 		i.filesize += dataread;
 		if (dataread < 4096)
 			break;
 	}
+	const bool read_failed = ferror(dptr) != 0; // A read error ended the loop as the end of the file did, and the item was stored cut short.
 	fclose(dptr);
+	if (read_failed) {
+		pack_cut(fptr, cur_pos);
+		return false;
+	}
 	pack_fseek(fptr, cur_pos, SEEK_SET);
 	i.magic = i.filesize * i.namelen * 2;
 	if (fwrite(&i, sizeof(unsigned int), 3, fptr) < 3) {
-		pack_fseek(fptr, cur_pos, SEEK_SET);
+		pack_cut(fptr, cur_pos);
 		return false; // dptr is closed already (it was closed a second time here)
 	}
 	pack_fseek(fptr, 0, SEEK_END);
@@ -347,6 +383,8 @@ bool legacy_pack::add_file(const string& disk_filename, const string& pack_filen
 
 bool legacy_pack::add_memory(const string& pack_filename, unsigned char* data, unsigned int size, bool allow_replace) {
 	if ((open_mode != PACK_OPEN_MODE_APPEND && open_mode != PACK_OPEN_MODE_CREATE) || !fptr || file_offset > 0)
+		return false;
+	if (!fits_after_replace(pack_filename, size)) // Before a replaced item is deleted (see add_file()).
 		return false;
 	if (file_exists(pack_filename)) {
 		if (!allow_replace || !delete_file(pack_filename)) // The old item that couldn't be deleted, as on a full disk, is reported rather than added to after a half moved pack.
@@ -363,11 +401,11 @@ bool legacy_pack::add_memory(const string& pack_filename, unsigned char* data, u
 	i.magic = i.filesize * i.namelen * 2;
 	i.offset = cur_pos + i.namelen + (sizeof(unsigned int) * 3);
 	if (fwrite(&i, sizeof(unsigned int), 3, fptr) < 3) {
-		pack_fseek(fptr, cur_pos, SEEK_SET);
+		pack_cut(fptr, cur_pos);
 		return false;
 	}
 	if (fwrite(pack_filename.c_str(), sizeof(char), i.namelen, fptr) < i.namelen) {
-		pack_fseek(fptr, cur_pos, SEEK_SET);
+		pack_cut(fptr, cur_pos);
 		return false;
 	}
 	char tmp[1024];
@@ -377,7 +415,7 @@ bool legacy_pack::add_memory(const string& pack_filename, unsigned char* data, u
 		for (unsigned int j = 0; j < bufsize; j++)
 			tmp[j] = pack_char_encrypt(data[p + j], p + j, i.namelen);
 		if (fwrite(tmp, 1, bufsize, fptr) != bufsize) {
-			pack_fseek(fptr, cur_pos, SEEK_SET);
+			pack_cut(fptr, cur_pos);
 			return false;
 		}
 	}
@@ -439,16 +477,8 @@ bool legacy_pack::delete_file(const string& pack_filename) {
 	}
 	// This sucks...
 	//new_eof-=oldblock-oldsize;
-	if (fflush(fptr) != 0) // the moved items are in the file before it is cut
-		return false;
-	// Cut through the pack's own handle, flushed above: a second handle, as there was on Windows, could fail to open while another program held the file, and then returned true with the handle left in the middle of the pack, where the next add wrote over an item, and with the old tail left in the file, which broke the next open's walk through the items.
-	#ifdef _WIN32
-	const bool cut = _chsize_s(_fileno(fptr), new_eof) == 0;
-	#else
-	const bool cut = ftruncate(fileno(fptr), new_eof) == 0;
-	#endif
-	pack_fseek(fptr, 0, SEEK_END);
-	return cut;
+	// Cut through the pack's own handle, flushed first so the moved items are in the file before it is cut: a second handle, as there was on Windows, could fail to open while another program held the file, and then returned true with the handle left in the middle of the pack, where the next add wrote over an item, and with the old tail left in the file, which broke the next open's walk through the items.
+	return pack_cut(fptr, new_eof);
 }
 
 // The item readers take the streams lock, which open(), add and delete change the items under (see open()).

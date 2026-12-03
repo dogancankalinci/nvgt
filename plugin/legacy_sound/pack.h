@@ -69,6 +69,7 @@ class legacy_pack {
 	// opened stream do not touch the map and stay lock-free.
 	std::mutex streams_mutex;
 	pack_stream* find_stream(unsigned int idx);
+	bool fits_after_replace(const std::string& pack_filename, uint64_t size);
 	std::recursive_mutex script_streams_mutex; // Held by a script's call on a stream by its index from finding the stream to the call's end: another script thread's stream_close() deleted the stream under the call.
 public:
 	uint64_t get_open_serial() const { return open_serial.load(); }
