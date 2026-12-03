@@ -1,0 +1,100 @@
+diff --git a/src/hidapi/android/hid.cpp b/src/hidapi/android/hid.cpp
+index 61c73de..2612ba3 100644
+--- a/src/hidapi/android/hid.cpp
++++ b/src/hidapi/android/hid.cpp
+@@ -400,13 +400,17 @@ static bool g_initialized = false;
+  * activity is created, HIDDeviceReleaseCallback() as it is destroyed), which deleted its global reference there while SDL's threads (the
+  * joystick thread, HIDAPI's rumble thread) could be between reading it and calling Java with it: a JNI call with a deleted global reference,
+  * which ends the process. Each call now holds the reference it read (AcquireCallbackHandler(), ReleaseCallbackHandler()), and one let go of
+- * while any call holds a reference is deleted by the last of them to let go; the UI thread doesn't wait for a call. The calls use the
+- * reference as before, and a call made after it was let go of finds none, as before. All under g_CallbackHandlerLock. */
++ * while calls hold it is deleted by the last of those calls to let go of it; the UI thread doesn't wait for a call. The calls use the
++ * reference as before, and a call made after it was let go of finds none, as before. All under g_CallbackHandlerLock.
++ * The holders are counted for each reference: counted together, a reference let go of waited for a moment when no call held any reference
++ * at all, which calls that overlap without a break (the joystick thread's and the rumble thread's, a reference held by each) could put off
++ * for as long as they went on, and it was never deleted then. */
+ static SDL_SpinLock g_CallbackHandlerLock;
+-static int g_nCallbackHandlerHolders = 0;
++static int g_nCallbackHandlerHolders = 0; // The calls holding g_HIDDeviceManagerCallbackHandler
+ struct ReleasedCallbackHandler
+ {
+ 	jobject m_handler;
++	int m_nHolders; // The calls still holding it
+ 	ReleasedCallbackHandler *m_pNext;
+ };
+ static ReleasedCallbackHandler *g_pReleasedCallbackHandlers = nullptr;
+@@ -423,17 +427,6 @@ static jobject AcquireCallbackHandler()
+ 	return handler;
+ }
+ 
+-static void DeleteReleasedCallbackHandlers( JNIEnv *env, ReleasedCallbackHandler *pReleased )
+-{
+-	while ( pReleased )
+-	{
+-		ReleasedCallbackHandler *pNext = pReleased->m_pNext;
+-		env->DeleteGlobalRef( pReleased->m_handler );
+-		SDL_free( pReleased );
+-		pReleased = pNext;
+-	}
+-}
+-
+ static void ReleaseCallbackHandler( JNIEnv *env, jobject handler )
+ {
+ 	if ( !handler )
+@@ -443,16 +436,36 @@ static void ReleaseCallbackHandler( JNIEnv *env, jobject handler )
+ 
+ 	ReleasedCallbackHandler *pReleased = nullptr;
+ 	SDL_LockSpinlock( &g_CallbackHandlerLock );
+-	if ( --g_nCallbackHandlerHolders == 0 )
++	if ( handler == g_HIDDeviceManagerCallbackHandler )
+ 	{
+-		pReleased = g_pReleasedCallbackHandlers;
+-		g_pReleasedCallbackHandlers = nullptr;
++		--g_nCallbackHandlerHolders;
++	}
++	else
++	{
++		// Let go of since this call took it: the last of its holders deletes it. One kept nowhere (see ReplaceCallbackHandler()) stays.
++		for ( ReleasedCallbackHandler **ppEntry = &g_pReleasedCallbackHandlers; *ppEntry; ppEntry = &( *ppEntry )->m_pNext )
++		{
++			if ( ( *ppEntry )->m_handler == handler )
++			{
++				if ( --( *ppEntry )->m_nHolders == 0 )
++				{
++					pReleased = *ppEntry;
++					*ppEntry = pReleased->m_pNext;
++				}
++				break;
++			}
++		}
+ 	}
+ 	SDL_UnlockSpinlock( &g_CallbackHandlerLock );
+-	DeleteReleasedCallbackHandlers( env, pReleased );
++
++	if ( pReleased )
++	{
++		env->DeleteGlobalRef( pReleased->m_handler );
++		SDL_free( pReleased );
++	}
+ }
+ 
+-// Replaces the reference (UI thread): the one it replaces is deleted now when no call holds a reference, otherwise by the last to let go.
++// Replaces the reference (UI thread): the one it replaces is deleted now when no call holds it, otherwise by the last of its holders.
+ static void ReplaceCallbackHandler( JNIEnv *env, jobject handler )
+ {
+ 	ReleasedCallbackHandler *pEntry = (ReleasedCallbackHandler *)SDL_malloc( sizeof( *pEntry ) );
+@@ -470,12 +483,14 @@ static void ReplaceCallbackHandler( JNIEnv *env, jobject handler )
+ 		else if ( pEntry )
+ 		{
+ 			pEntry->m_handler = old;
++			pEntry->m_nHolders = g_nCallbackHandlerHolders;
+ 			pEntry->m_pNext = g_pReleasedCallbackHandlers;
+ 			g_pReleasedCallbackHandlers = pEntry;
+ 			pEntry = nullptr;
+ 		}
+ 		// else, with no memory to keep it, it isn't deleted: a call still holds it.
+ 	}
++	g_nCallbackHandlerHolders = 0; // No call holds the new one yet (none can hold a null one).
+ 	SDL_UnlockSpinlock( &g_CallbackHandlerLock );
+ 
+ 	if ( deleteNow )
