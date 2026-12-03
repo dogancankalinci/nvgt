@@ -160,8 +160,7 @@ public:
 	sound_environment* home_env = NULL; // The environment new_sound() made this sound in, referenced: close() detaches the sound, and each later load attaches it again (see postload()).
 	BOOL script_loading;
 	thread_mutex_t close_mutex;
-	std::atomic<bool> closing; // Set before the BASS channel is torn down so file callbacks stop touching it without taking a lock on the audio thread.
-	std::vector<BYTE> push_prebuff;
+	struct legacy_push_buffer* push_buf = NULL; // The bytes of a compressed push stream, shared with the stream (see sound.cpp).
 	std::string* memstream;
 	unsigned int memstream_size;
 	DWORD memstream_pos;

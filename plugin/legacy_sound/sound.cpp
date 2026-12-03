@@ -446,6 +446,40 @@ BOOL CALLBACK bass_seekproc_pack(QWORD offset, void* user) {
 void CALLBACK bass_closeproc_push(void* user) {
 	return;
 }
+// The bytes push_memory() gives a compressed push stream. BASS reads them on its own buffering thread (STREAMFILE_BUFFER), which can go on reading after the sound has closed, until the reaper frees the stream, and after the sound is gone: they were the sound's, read there under its close_mutex, a use after free once it was deleted, and a race with push_memory(), which added to them without the lock. The sound and the stream each hold a reference; the stream's goes in its close callback.
+struct legacy_push_buffer {
+	std::mutex lock;
+	std::vector<BYTE> bytes;
+	std::atomic<int> refs{2};
+	std::atomic<bool> stream_closed{false};
+	void release() {
+		if (refs.fetch_sub(1) == 1) delete this;
+	}
+};
+static void CALLBACK bass_closeproc_push_buffer(void* user) {
+	legacy_push_buffer* b = (legacy_push_buffer*)user;
+	if (!b) return;
+	b->stream_closed.store(true);
+	b->release();
+}
+static QWORD CALLBACK bass_lenproc_push_buffer(void* user) {
+	return 0; // Not known: more can be pushed.
+}
+static DWORD CALLBACK bass_readproc_push_buffer(void* buffer, DWORD length, void* user) {
+	legacy_push_buffer* b = (legacy_push_buffer*)user;
+	if (!buffer || !b) return 0;
+	std::lock_guard<std::mutex> g(b->lock);
+	if (b->bytes.size() < length)
+		length = (DWORD)b->bytes.size();
+	if (length < 1)
+		return 0;
+	copy(b->bytes.begin(), b->bytes.begin() + length, (BYTE*)buffer);
+	b->bytes.erase(b->bytes.begin(), b->bytes.begin() + length);
+	return length;
+}
+static BOOL CALLBACK bass_seekproc_push_buffer(QWORD offset, void* user) {
+	return FALSE;
+}
 QWORD CALLBACK bass_lenproc_push(void* user) {
 	legacy_sound* s = (legacy_sound*) user;
 	if (s->memstream && s->memstream_size == s->memstream->size())
@@ -512,16 +546,8 @@ DWORD CALLBACK bass_readproc_push(void* buffer, DWORD length, void* user) {
 		s->Release();
 		return l;
 	}
-	if (s->push_prebuff.size() < length)
-		length = s->push_prebuff.size();
-	if (length < 1) {
-		thread_mutex_unlock(&s->close_mutex);
-		return 0;
-	}
-	copy(s->push_prebuff.begin(), s->push_prebuff.begin() + length, (BYTE*)buffer);
-	s->push_prebuff.erase(s->push_prebuff.begin(), s->push_prebuff.begin() + length);
-	thread_mutex_unlock(&s->close_mutex);
-	return length;
+	thread_mutex_unlock(&s->close_mutex); // A memory stream closed (push streams read through legacy_push_buffer): nothing more.
+	return 0;
 }
 BOOL CALLBACK bass_seekproc_push(QWORD offset, void* user) {
 	legacy_sound* s = (legacy_sound*) user;
@@ -1439,7 +1465,6 @@ legacy_sound::legacy_sound() {
 	preload_ref = NULL;
 	script_stream = NULL;
 	script_loading = FALSE;
-	closing.store(false);
 	thread_mutex_init(&close_mutex);
 	memstream = NULL;
 	memstream_size = 0;
@@ -1500,7 +1525,6 @@ BOOL legacy_sound::load(const string& filename, legacy_pack* containing_pack, BO
 	if (strnicmp(filename.c_str(), "http://", 7) == 0 || strnicmp(filename.c_str(), "https://", 8) == 0 || strnicmp(filename.c_str(), "ftp://", 6) == 0)
 		return load_url(filename);
 	channel = 0;
-	closing.store(false);
 	// From the pack when it holds the member, else from disk, as the reads below choose; cached under that source (see preload_pack_key()).
 	const bool from_pack = containing_pack && containing_pack->is_active() && containing_pack->file_exists(filename);
 	const std::string preload_key = from_pack? preload_pack_key(containing_pack, filename) : preload_disk_key(filename);
@@ -1703,23 +1727,27 @@ BOOL legacy_sound::push_memory(unsigned char* buffer, unsigned int length, BOOL 
 	if (!buffer || !channel && length < 768)
 		return FALSE;
 	if (!channel) {
-		// A new stream starts from this push alone: bytes a refused first push left staged were taken into it, and for PCM the put below then read that many bytes before the buffer.
-		push_prebuff.clear();
+		// A new stream starts from this push alone (see legacy_push_buffer).
 		if (!pcm_rate) {
 			BASS_FILEPROCS prox;
-			prox.close = bass_closeproc_push;
-			prox.length = bass_lenproc_push;
-			prox.read = bass_readproc_push;
-			prox.seek = bass_seekproc_push;
-			push_prebuff.insert(push_prebuff.end(), buffer, buffer + length);
-			channel = BASS_StreamCreateFileUser(STREAMFILE_BUFFER, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT, &prox, this);
-			BASS_ChannelSetAttribute(channel, BASS_ATTRIB_NET_RESUME, 20);
+			prox.close = bass_closeproc_push_buffer;
+			prox.length = bass_lenproc_push_buffer;
+			prox.read = bass_readproc_push_buffer;
+			prox.seek = bass_seekproc_push_buffer;
+			legacy_push_buffer* b = new legacy_push_buffer();
+			b->bytes.assign(buffer, buffer + length);
+			channel = BASS_StreamCreateFileUser(STREAMFILE_BUFFER, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT, &prox, b);
+			if (channel) {
+				push_buf = b;
+				BASS_ChannelSetAttribute(channel, BASS_ATTRIB_NET_RESUME, 20);
+			} else {
+				if (!b->stream_closed.load()) b->release(); // The stream's reference, unless BASS called its close callback on the failure.
+				b->release();
+			}
 		} else
 			channel = BASS_StreamCreate(pcm_rate, pcm_chans, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT, STREAMPROC_PUSH, NULL);
-		if (!postload()) {
-			push_prebuff.clear();
+		if (!postload())
 			return FALSE;
-		}
 		if (pcm_rate) { // PCM goes straight to the stream once it is made.
 			BASS_StreamPutData(channel, buffer, length);
 			if (stream_end)
@@ -1728,9 +1756,12 @@ BOOL legacy_sound::push_memory(unsigned char* buffer, unsigned int length, BOOL 
 		return TRUE;
 	}
 	bool ret = true;
-	if (!pcm_rate)
-		push_prebuff.insert(push_prebuff.end(), buffer, buffer + length);
-	else {
+	if (!pcm_rate) {
+		if (push_buf) { // Under its lock, which BASS's buffering thread reads it under. Another kind of stream reads none of it, and keeps none (it gathered there, never read).
+			std::lock_guard<std::mutex> g(push_buf->lock);
+			push_buf->bytes.insert(push_buf->bytes.end(), buffer, buffer + length);
+		}
+	} else {
 			ret = BASS_StreamPutData(channel, buffer, length) > 0;
 			if (stream_end)
 				BASS_StreamPutData(channel, NULL, BASS_STREAMPROC_END);
@@ -1781,7 +1812,6 @@ BOOL legacy_sound::close() {
 	// A stream made from script callbacks calls no script once detached; its callbacks are let go of below.
 	if (script_stream) script_stream->detached.store(true);
 	if (channel) {
-		closing.store(true, std::memory_order_release);
 		stop();
 		thread_mutex_lock(&close_mutex);
 		HSTREAM dead_mixer = 0;
@@ -1820,7 +1850,14 @@ BOOL legacy_sound::close() {
 		length = 0;
 		memset(&channel_info, 0, sizeof(BASS_CHANNELINFO));
 		loaded_filename = "";
-		push_prebuff.clear();
+		if (push_buf) { // The stream keeps its reference until the reaper frees it; the bytes nothing will read go now.
+			{
+				std::lock_guard<std::mutex> g(push_buf->lock);
+				std::vector<BYTE>().swap(push_buf->bytes);
+			}
+			push_buf->release();
+			push_buf = NULL;
+		}
 		memstream = NULL;
 		memstream_size = 0;
 		memstream_pos = 0;
