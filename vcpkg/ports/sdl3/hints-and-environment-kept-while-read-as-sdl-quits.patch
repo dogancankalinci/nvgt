@@ -1,0 +1,113 @@
+diff --git a/src/SDL_hints.c b/src/SDL_hints.c
+index 70b8527..af5174a 100644
+--- a/src/SDL_hints.c
++++ b/src/SDL_hints.c
+@@ -42,6 +42,12 @@ typedef struct SDL_Hint
+ 
+ static SDL_AtomicU32 SDL_hint_props;
+ 
++/* The SDL_GetHint() calls between finding the hints' properties and letting go of them, which SDL_QuitHints() waits for before it destroys
++ * them: SDL_GetHint() takes no lock of SDL_QuitHints(), and a call that had found them just before they went then locked their freed lock and
++ * read their freed hints. Threads SDL doesn't stop read hints while SDL quits, Android's UI thread with a focus change, the back key, a text
++ * the keyboard commits or the IME's enter key among them. A call that comes after they are cleared finds none, as before. */
++static SDL_AtomicInt SDL_hint_readers;
++
+ /* Held while a hint changes (set, reset, a callback added or removed) and while the callbacks of the change run, which ran with the hints'
+  * own lock held instead: SDL_GetHint() takes that one, so every thread reading any hint waited for every callback. Some callbacks wait for
+  * long, HIDAPI's gamepad drivers' for their device's answers (a Nintendo Switch controller's input mode, LEDs) or for the joystick lock,
+@@ -84,6 +90,14 @@ void SDL_QuitHints(void)
+     } while (!SDL_CompareAndSwapAtomicU32(&SDL_hint_props, props, 0));
+ 
+     if (props) {
++        // Not while a reader that found them before they were cleared above still uses them, see SDL_hint_readers
++        for (int i = 0; SDL_GetAtomicInt(&SDL_hint_readers) > 0; ++i) {
++            if (i < 64) {
++                SDL_CPUPauseInstruction();
++            } else {
++                SDL_Delay(0);
++            }
++        }
+         SDL_DestroyProperties(props);
+     }
+ 
+@@ -322,6 +336,7 @@ const char *SDL_GetHint(const char *name)
+ 
+     const char *result = GetHintEnvironmentVariable(name);
+ 
++    (void)SDL_AtomicIncRef(&SDL_hint_readers); // Before the properties are looked for, see SDL_hint_readers
+     const SDL_PropertiesID hints = GetHintProperties(false);
+     if (hints) {
+         SDL_LockProperties(hints);
+@@ -335,6 +350,7 @@ const char *SDL_GetHint(const char *name)
+ 
+         SDL_UnlockProperties(hints);
+     }
++    (void)SDL_AtomicDecRef(&SDL_hint_readers);
+ 
+     return result;
+ }
+diff --git a/src/stdlib/SDL_getenv.c b/src/stdlib/SDL_getenv.c
+index 1517b59..6f3e04e 100644
+--- a/src/stdlib/SDL_getenv.c
++++ b/src/stdlib/SDL_getenv.c
+@@ -61,14 +61,26 @@ struct SDL_Environment
+     SDL_Mutex *lock;   // !!! FIXME: reuse SDL_HashTable's lock.
+     SDL_HashTable *strings;
+ };
+-static SDL_Environment *SDL_environment;
++static SDL_Environment *SDL_environment; // Read and replaced through SDL_GetAtomicPointer() by the two below, see SDL_environment_readers
++
++/* The SDL_getenv() calls between finding the environment and letting go of it, which SDL_QuitEnvironment() waits for before it destroys it:
++ * a call that had found it just before SDL_Quit() destroyed it then locked its freed lock and read its freed strings. Threads SDL doesn't
++ * stop read the environment while SDL quits, through SDL_GetHint() (Android's UI thread with a focus change, the back key, a text the
++ * keyboard commits or the IME's enter key among them). A call that comes after it is cleared makes a new one, as before. */
++static SDL_AtomicInt SDL_environment_readers;
+ 
+ SDL_Environment *SDL_GetEnvironment(void)
+ {
+-    if (!SDL_environment) {
+-        SDL_environment = SDL_CreateEnvironment(true);
++    SDL_Environment *env = (SDL_Environment *)SDL_GetAtomicPointer((void **)&SDL_environment);
++    if (!env) {
++        SDL_Environment *created = SDL_CreateEnvironment(true);
++        if (created && !SDL_CompareAndSwapAtomicPointer((void **)&SDL_environment, NULL, created)) {
++            // Somebody else created it before us, just use that one
++            SDL_DestroyEnvironment(created);
++        }
++        env = (SDL_Environment *)SDL_GetAtomicPointer((void **)&SDL_environment);
+     }
+-    return SDL_environment;
++    return env;
+ }
+ 
+ bool SDL_InitEnvironment(void)
+@@ -78,10 +90,17 @@ bool SDL_InitEnvironment(void)
+ 
+ void SDL_QuitEnvironment(void)
+ {
+-    SDL_Environment *env = SDL_environment;
++    SDL_Environment *env = (SDL_Environment *)SDL_SetAtomicPointer((void **)&SDL_environment, NULL);
+ 
+     if (env) {
+-        SDL_environment = NULL;
++        // Not while a reader that found it before it was cleared still uses it, see SDL_environment_readers
++        for (int i = 0; SDL_GetAtomicInt(&SDL_environment_readers) > 0; ++i) {
++            if (i < 64) {
++                SDL_CPUPauseInstruction();
++            } else {
++                SDL_Delay(0);
++            }
++        }
+         SDL_DestroyEnvironment(env);
+     }
+ }
+@@ -619,5 +638,8 @@ const char *SDL_getenv_unsafe(const char *name)
+ 
+ const char *SDL_getenv(const char *name)
+ {
+-    return SDL_GetEnvironmentVariable(SDL_GetEnvironment(), name);
++    (void)SDL_AtomicIncRef(&SDL_environment_readers); // Before the environment is looked for, see SDL_environment_readers
++    const char *result = SDL_GetEnvironmentVariable(SDL_GetEnvironment(), name);
++    (void)SDL_AtomicDecRef(&SDL_environment_readers);
++    return result;
+ }

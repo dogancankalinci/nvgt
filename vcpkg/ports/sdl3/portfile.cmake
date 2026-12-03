@@ -25,6 +25,7 @@ vcpkg_from_github(
         android-ui-natives-use-window-and-device-under-a-lock.patch
         android-input-not-delivered-while-video-quits.patch
         events-locks-kept-across-quit.patch
+        hints-and-environment-kept-while-read-as-sdl-quits.patch
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" SDL_STATIC)
