@@ -2125,6 +2125,11 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     /** Result of current messagebox. Also used for blocking the calling thread. */
     protected final int[] messageboxSelection = new int[1];
+    // The message boxes whose dialog couldn't show once its long text was measured (see messageboxCreateAndShow()), by the number each call
+    // has, for the calling thread to find should that be known before it waits: the notify alone was lost then, and the thread waited for
+    // good. Both under messageboxSelection's lock.
+    private int messageboxCalls = 0;
+    private final java.util.HashSet<Integer> messageboxFailedCalls = new java.util.HashSet<Integer>();
 
     /**
      * This method is called by SDL using JNI.
@@ -2163,6 +2168,11 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         args.putIntArray("buttonIds", buttonIds);
         args.putStringArray("buttonTexts", buttonTexts);
         args.putIntArray("colors", colors);
+        final int call;
+        synchronized (messageboxSelection) {
+            call = ++messageboxCalls;
+        }
+        args.putInt("messageboxCall", call);
 
         // trigger Dialog creation on UI thread
 
@@ -2177,11 +2187,15 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         synchronized (messageboxSelection) {
             try {
-                messageboxSelection.wait();
+                if (!messageboxFailedCalls.contains(call)) {
+                    messageboxSelection.wait();
+                }
             } catch (InterruptedException ex) {
                 ex.printStackTrace();
+                messageboxFailedCalls.remove(call);
                 return -1;
             }
+            messageboxFailedCalls.remove(call);
         }
 
         // return selected value
@@ -2334,6 +2348,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             return;
         }
         final android.text.PrecomputedText.Params params = message.getTextMetricsParams();
+        final int call = args.getInt("messageboxCall");
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -2359,6 +2374,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                             // for a dialog that can't show.
                             Log.w(TAG, "Unable to show the message box", e);
                             synchronized (messageboxSelection) {
+                                messageboxFailedCalls.add(call);
                                 messageboxSelection.notify();
                             }
                         }
