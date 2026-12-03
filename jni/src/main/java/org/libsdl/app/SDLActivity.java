@@ -938,7 +938,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     }
 
     static final int INPUT_CALLS_PER_MESSAGE = 512;
-    private static final java.util.ArrayDeque<Object> mInputQueue = new java.util.ArrayDeque<Object>(); // Runnable or InputSeries
+    private static final java.util.ArrayDeque<Object> mInputQueue = new java.util.ArrayDeque<Object>(); // Runnable, InputSeries or JoystickCall
     // While a queued call runs: the input calls it makes in turn, which go ahead of what is queued after it, as they came before.
     private static java.util.ArrayList<Object> mInputNested = null;
     private static boolean mInputSeriesRunning = false; // An InputSeries is making its calls, whose own input calls are made at once.
@@ -987,11 +987,111 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         }
     }
 
-    /** Makes every queued input call now: called before a native call that has to reach SDL when it is made, after the input before it. */
+    /** Makes every queued input call now: called before a native call that has to reach SDL when it is made, after the input before it.
+     *  A gamepad call that waits for SDL's joystick lock on the joystick thread is waited for, and the ones after it are made here, waiting
+     *  for the lock as they did before (see JoystickCall). */
     static void flushInput() {
         while (!mInputQueue.isEmpty() && mInputNested == null && !mInputSeriesRunning) {
-            runQueuedInput(Integer.MAX_VALUE);
+            runQueuedInput(Integer.MAX_VALUE, true);
         }
+    }
+
+    /** A native input call that takes SDL's joystick lock: a gamepad key, axis or hat (SDLControllerManager). That lock is held by whichever
+     *  thread uses SDL's joysticks, also while HIDAPI sets a USB gamepad up, which waits for the device's answers (up to a second for each
+     *  one a device leaves unanswered), and the main thread waited for it with every such event that came meanwhile (most hardware keyboards'
+     *  arrow keys among them, as Android takes a keyboard with arrow keys for a D-pad), long enough to be reported as not responding. So the
+     *  call is made here only while the lock is free; otherwise it is made on a thread of its own (getJoystickHandler()), where it waits for
+     *  the lock as it did here, and the input after it waits in the queue until it is done (see queueInput()): SDL gets the same calls in the
+     *  same order, with the time the event came (taken before the lock is waited for, as SDL did), only later. With an SDL that hasn't these
+     *  calls (libSDL3 without NVGT's android-joystick-calls-when-unlocked patch) the calls are made here, waiting, as before. */
+    static abstract class JoystickCall {
+        /** Makes the call if SDL's joystick lock is free and returns true; otherwise returns false, having done nothing but note the time. */
+        abstract boolean makeIfUnlocked();
+        /** Makes the call, waiting for SDL's joystick lock while another thread holds it. */
+        abstract void makeWaiting();
+
+        private boolean mStarted = false; // Handed to the joystick thread. Main thread only.
+        private boolean mDone = false; // Made on the joystick thread. Under this object's lock.
+
+        private synchronized void finished() {
+            mDone = true;
+            notifyAll();
+        }
+
+        /** Whether the joystick thread has made the call; when wait is true, waits until it has. */
+        private synchronized boolean done(boolean wait) {
+            boolean interrupted = false;
+            while (wait && !mDone) {
+                try {
+                    wait();
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return mDone;
+        }
+    }
+
+    /** Makes a joystick call now when nothing is queued and SDL's joystick lock is free, otherwise after the input still queued, as queueInput()
+     *  does, or on the joystick thread with the input after it waiting (see JoystickCall). Returns whether the call was made now. */
+    static boolean queueJoystickCall(JoystickCall call) {
+        if (mInputSeriesRunning) {
+            call.makeWaiting();
+            return true;
+        } else if (mInputNested != null) {
+            mInputNested.add(call);
+        } else if (!mInputQueue.isEmpty()) {
+            mInputQueue.addLast(call);
+        } else if (call.makeIfUnlocked()) {
+            return true;
+        } else {
+            mInputQueue.addLast(call);
+            startJoystickCall(call);
+        }
+        return false;
+    }
+
+    private static Handler mJoystickHandler;
+
+    private static Handler getJoystickHandler() {
+        if (mJoystickHandler == null) {
+            android.os.HandlerThread thread = new android.os.HandlerThread("SDLJoystickInput");
+            thread.start();
+            mJoystickHandler = new Handler(thread.getLooper());
+        }
+        return mJoystickHandler;
+    }
+
+    // Hands the call at the head of the queue to the joystick thread, which drains the queue again once it is made.
+    private static void startJoystickCall(final JoystickCall call) {
+        call.mStarted = true;
+        getJoystickHandler().post(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    call.makeWaiting();
+                } finally {
+                    call.finished();
+                    mMainHandler.post(mJoystickCallDone);
+                }
+            }
+        });
+    }
+
+    private static final Runnable mJoystickCallDone = new Runnable() {
+        @Override
+        public void run() {
+            postInputDrain();
+        }
+    };
+
+    /** Whether the call at the head of the queue is still being made on the joystick thread, which then drains the queue when it is done. */
+    private static boolean waitingForJoystickCall() {
+        Object next = mInputQueue.peekFirst();
+        return next instanceof JoystickCall && ((JoystickCall) next).mStarted && !((JoystickCall) next).done(false);
     }
 
     private static void postInputDrain() {
@@ -1005,8 +1105,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         @Override
         public void run() {
             mInputDrainPosted = false;
-            runQueuedInput(INPUT_CALLS_PER_MESSAGE);
-            if (!mInputQueue.isEmpty()) {
+            runQueuedInput(INPUT_CALLS_PER_MESSAGE, false);
+            if (!mInputQueue.isEmpty() && !waitingForJoystickCall()) {
                 postInputDrain();
             }
         }
@@ -1067,9 +1167,27 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     // A queued call's own native calls are made directly, except those that go through queueInput() or queueInputSeries() (a text
     // change), which run after it; so in a queued call these must come after its direct native calls, as they do everywhere here.
-    private static void runQueuedInput(int budget) {
+    // A joystick call that finds SDL's joystick lock held goes to the joystick thread, and the queue waits for it there; with
+    // waitForJoysticks (flushInput()) it is waited for here instead, as are the joystick calls after it.
+    private static void runQueuedInput(int budget, boolean waitForJoysticks) {
         while (budget > 0 && !mInputQueue.isEmpty()) {
             Object next = mInputQueue.peekFirst();
+            if (next instanceof JoystickCall) {
+                JoystickCall call = (JoystickCall) next;
+                if (call.mStarted) {
+                    if (!call.done(waitForJoysticks)) {
+                        return;
+                    }
+                } else if (waitForJoysticks) {
+                    call.makeWaiting();
+                } else if (!call.makeIfUnlocked()) {
+                    startJoystickCall(call);
+                    return;
+                }
+                mInputQueue.pollFirst();
+                budget--;
+                continue;
+            }
             java.util.ArrayList<Object> nested = new java.util.ArrayList<Object>();
             if (next instanceof InputSeries) {
                 InputSeries series = (InputSeries) next;
@@ -1870,10 +1988,15 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             final boolean textGivenNow = text != null && ic != null && !mouseBackOrForward &&
                     !(joystick && SDLControllerManager.isPadButton(keyCode, scanCode));
             final boolean dispatching = mDispatchingKeyEvent; // which the input connection reads as the text arrives
+            // The gamepad call is a joystick call of its own (see JoystickCall), whose answer the rest of the key reads once it is made.
+            final SDLControllerManager.PadCall pad = joystick ? new SDLControllerManager.PadCall(device_id, keyCode, scanCode, down) : null;
+            if (pad != null) {
+                queueJoystickCall(pad);
+            }
             queueInput(new Runnable() {
                 @Override
                 public void run() {
-                    if (joystick && (down ? SDLControllerManager.onNativePadDown(device_id, keyCode, scanCode) : SDLControllerManager.onNativePadUp(device_id, keyCode, scanCode))) {
+                    if (pad != null && pad.takenAsButton()) {
                         return;
                     }
                     if (mouseBackOrForward) {
@@ -1920,13 +2043,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         // SOURCE_JOYSTICK, while its key events arrive from the keyboard source
         // So, retrieve the device itself and check all of its sources
         if (SDLControllerManager.isDeviceSDLJoystick(deviceId)) {
-            // Note that we process events with specific key codes here
+            // Note that we process events with specific key codes here; made as a joystick call (see JoystickCall)
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                if (SDLControllerManager.onNativePadDown(deviceId, keyCode, event.getScanCode())) {
+                if (SDLControllerManager.padEvent(deviceId, keyCode, event.getScanCode(), true)) {
                     return true;
                 }
             } else if (event.getAction() == KeyEvent.ACTION_UP) {
-                if (SDLControllerManager.onNativePadUp(deviceId, keyCode, event.getScanCode())) {
+                if (SDLControllerManager.padEvent(deviceId, keyCode, event.getScanCode(), false)) {
                     return true;
                 }
             }

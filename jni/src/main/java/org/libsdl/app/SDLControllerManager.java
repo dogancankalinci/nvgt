@@ -46,6 +46,174 @@ public class SDLControllerManager
     static native void onNativeHat(int device_id, int hat_id,
                                           int x, int y);
     static native void onNativeJoySensor(int device_id, int sensor_type, long sensor_timestamp, float x, float y, float z);
+    // The calls above for the main thread's input, see SDLActivity.JoystickCall: the ...IfUnlocked() ones act only while no other thread holds
+    // SDL's joystick lock, and answer JOYSTICK_CALL_MADE when made, JOYSTICK_CALL_NOT_SDLS when SDL takes no part in the event (a key that
+    // isn't a gamepad button, a hat value out of range: nothing done, as with the calls above), or else, having done nothing, the event's
+    // time for the ...At() ones, which wait for the lock as the calls above do. A time of 0 is the time now.
+    static native long onNativePadIfUnlocked(long timestamp, int device_id, int keycode, int scancode, boolean down);
+    static native boolean onNativePadAt(long timestamp, int device_id, int keycode, int scancode, boolean down);
+    static native long onNativeJoyIfUnlocked(long timestamp, int device_id, int axis, float value);
+    static native void onNativeJoyAt(long timestamp, int device_id, int axis, float value);
+    static native long onNativeHatIfUnlocked(long timestamp, int device_id, int hat_id, int x, int y);
+    static native void onNativeHatAt(long timestamp, int device_id, int hat_id, int x, int y);
+    static final long JOYSTICK_CALL_MADE = 0;
+    static final long JOYSTICK_CALL_NOT_SDLS = -1;
+    // False once an SDL without the calls above (libSDL3 without NVGT's android-joystick-calls-when-unlocked patch) was found, which makes
+    // the calls further above then, waiting, as before. Only found missing on the main thread: the joystick thread makes a call only after
+    // an ...IfUnlocked() one answered.
+    private static volatile boolean mCallsIfUnlocked = true;
+    private static final long JOYSTICK_CALLS_MISSING = Long.MIN_VALUE;
+
+    private static long callsMissing(UnsatisfiedLinkError e) {
+        mCallsIfUnlocked = false;
+        return JOYSTICK_CALLS_MISSING;
+    }
+
+    /** A gamepad key of the main thread's input, as onNativePadDown() or onNativePadUp() (see SDLActivity.JoystickCall). */
+    static final class PadCall extends SDLActivity.JoystickCall {
+        private final int mDeviceId, mKeyCode, mScanCode;
+        private final boolean mDown;
+        private long mTimestamp = 0;
+        private boolean mTaken = false; // What SDL answered once made: whether it took the key as a gamepad button.
+
+        PadCall(int device_id, int keycode, int scancode, boolean down) {
+            mDeviceId = device_id;
+            mKeyCode = keycode;
+            mScanCode = scancode;
+            mDown = down;
+        }
+
+        @Override
+        boolean makeIfUnlocked() {
+            long answer;
+            try {
+                answer = mCallsIfUnlocked ? onNativePadIfUnlocked(mTimestamp, mDeviceId, mKeyCode, mScanCode, mDown) : JOYSTICK_CALLS_MISSING;
+            } catch (UnsatisfiedLinkError e) {
+                answer = callsMissing(e);
+            }
+            if (answer == JOYSTICK_CALL_MADE || answer == JOYSTICK_CALL_NOT_SDLS) {
+                mTaken = answer == JOYSTICK_CALL_MADE;
+            } else if (answer == JOYSTICK_CALLS_MISSING) {
+                makeWaiting();
+            } else {
+                mTimestamp = answer;
+                return false;
+            }
+            return true;
+        }
+
+        @Override
+        void makeWaiting() {
+            if (mCallsIfUnlocked) {
+                try {
+                    mTaken = onNativePadAt(mTimestamp, mDeviceId, mKeyCode, mScanCode, mDown);
+                    return;
+                } catch (UnsatisfiedLinkError e) {
+                    callsMissing(e);
+                }
+            }
+            mTaken = mDown ? onNativePadDown(mDeviceId, mKeyCode, mScanCode) : onNativePadUp(mDeviceId, mKeyCode, mScanCode);
+        }
+
+        /** Whether SDL took the key as a gamepad button: what onNativePadDown() or onNativePadUp() answered. Read once the call is made. */
+        boolean takenAsButton() {
+            return mTaken;
+        }
+    }
+
+    /** onNativePadDown() or onNativePadUp() for a key of the main thread's input, called only with no input queued before it (see
+     *  SDLActivity.queueInput()): made now, unless SDL's joystick lock is held, when it is made later, in order (SDLActivity.JoystickCall),
+     *  and true is answered, which SDL answers exactly when it goes on to take that lock. */
+    static boolean padEvent(int device_id, int keycode, int scancode, boolean down) {
+        PadCall call = new PadCall(device_id, keycode, scancode, down);
+        return !SDLActivity.queueJoystickCall(call) || call.takenAsButton();
+    }
+
+    /** A gamepad axis of the main thread's input, as onNativeJoy() (see SDLActivity.JoystickCall). */
+    static final class JoyCall extends SDLActivity.JoystickCall {
+        private final int mDeviceId, mAxis;
+        private final float mValue;
+        private long mTimestamp = 0;
+
+        JoyCall(int device_id, int axis, float value) {
+            mDeviceId = device_id;
+            mAxis = axis;
+            mValue = value;
+        }
+
+        @Override
+        boolean makeIfUnlocked() {
+            long answer;
+            try {
+                answer = mCallsIfUnlocked ? onNativeJoyIfUnlocked(mTimestamp, mDeviceId, mAxis, mValue) : JOYSTICK_CALLS_MISSING;
+            } catch (UnsatisfiedLinkError e) {
+                answer = callsMissing(e);
+            }
+            if (answer == JOYSTICK_CALLS_MISSING) {
+                makeWaiting();
+            } else if (answer != JOYSTICK_CALL_MADE && answer != JOYSTICK_CALL_NOT_SDLS) {
+                mTimestamp = answer;
+                return false;
+            }
+            return true;
+        }
+
+        @Override
+        void makeWaiting() {
+            if (mCallsIfUnlocked) {
+                try {
+                    onNativeJoyAt(mTimestamp, mDeviceId, mAxis, mValue);
+                    return;
+                } catch (UnsatisfiedLinkError e) {
+                    callsMissing(e);
+                }
+            }
+            onNativeJoy(mDeviceId, mAxis, mValue);
+        }
+    }
+
+    /** A gamepad hat of the main thread's input, as onNativeHat() (see SDLActivity.JoystickCall). */
+    static final class HatCall extends SDLActivity.JoystickCall {
+        private final int mDeviceId, mHatId, mX, mY;
+        private long mTimestamp = 0;
+
+        HatCall(int device_id, int hat_id, int x, int y) {
+            mDeviceId = device_id;
+            mHatId = hat_id;
+            mX = x;
+            mY = y;
+        }
+
+        @Override
+        boolean makeIfUnlocked() {
+            long answer;
+            try {
+                answer = mCallsIfUnlocked ? onNativeHatIfUnlocked(mTimestamp, mDeviceId, mHatId, mX, mY) : JOYSTICK_CALLS_MISSING;
+            } catch (UnsatisfiedLinkError e) {
+                answer = callsMissing(e);
+            }
+            if (answer == JOYSTICK_CALLS_MISSING) {
+                makeWaiting();
+            } else if (answer != JOYSTICK_CALL_MADE && answer != JOYSTICK_CALL_NOT_SDLS) {
+                mTimestamp = answer;
+                return false;
+            }
+            return true;
+        }
+
+        @Override
+        void makeWaiting() {
+            if (mCallsIfUnlocked) {
+                try {
+                    onNativeHatAt(mTimestamp, mDeviceId, mHatId, mX, mY);
+                    return;
+                } catch (UnsatisfiedLinkError e) {
+                    callsMissing(e);
+                }
+            }
+            onNativeHat(mDeviceId, mHatId, mX, mY);
+        }
+    }
 
     protected static SDLJoystickHandler mJoystickHandler;
     protected static SDLHapticHandler mHapticHandler;
@@ -499,31 +667,14 @@ class SDLJoystickHandler {
         return true;
     }
 
-    // Through SDL's input queue, after the input that came before them, see SDLActivity.queueInput().
+    // Through SDL's input queue, after the input that came before them, see SDLActivity.queueInput(), and as joystick calls, see
+    // SDLActivity.JoystickCall.
     private static void queueJoy(final int device_id, final int axis, final float value) {
-        if (SDLActivity.inputQueued()) {
-            SDLActivity.queueInput(new Runnable() {
-                @Override
-                public void run() {
-                    SDLControllerManager.onNativeJoy(device_id, axis, value);
-                }
-            });
-        } else {
-            SDLControllerManager.onNativeJoy(device_id, axis, value);
-        }
+        SDLActivity.queueJoystickCall(new SDLControllerManager.JoyCall(device_id, axis, value));
     }
 
     private static void queueHat(final int device_id, final int hat_id, final int x, final int y) {
-        if (SDLActivity.inputQueued()) {
-            SDLActivity.queueInput(new Runnable() {
-                @Override
-                public void run() {
-                    SDLControllerManager.onNativeHat(device_id, hat_id, x, y);
-                }
-            });
-        } else {
-            SDLControllerManager.onNativeHat(device_id, hat_id, x, y);
-        }
+        SDLActivity.queueJoystickCall(new SDLControllerManager.HatCall(device_id, hat_id, x, y));
     }
 
     String getJoystickDescriptor(InputDevice joystickDevice) {
