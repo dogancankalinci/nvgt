@@ -2661,14 +2661,9 @@ static BOOL set_global_hrtf(BOOL enable) {
 		phonon_hrtf_settings.volume = 1.0;
 		iplHRTFCreate(phonon_context, &phonon_audio_settings, &phonon_hrtf_settings, &phonon_hrtf);
 		iplHRTFCreate(phonon_context, &phonon_audio_settings, &phonon_hrtf_settings, &phonon_hrtf_reflections);
-		BASS_ChannelSetAttribute(output->channel, BASS_ATTRIB_GRANULE, hrtf_framesize);
-	} else if (!enable && phonon_context) {
-		iplHRTFRelease(&phonon_hrtf);
-		iplContextRelease(&phonon_context);
-		phonon_hrtf = NULL;
-		phonon_context = NULL;
-		BASS_ChannelSetAttribute(output->channel, BASS_ATTRIB_GRANULE, 0);
 	}
+	// Disabling keeps the context and the HRTFs, made once: released here, as they were, the audio thread's positioning DSP could be using them in a block begun before hrtf went false, and the reflections' HRTF, never released, was made again over itself on the next enable. Binaural effects and environments made with them work again once it is enabled. No output stream where no device could be opened: its granule was set through null.
+	if (output) BASS_ChannelSetAttribute(output->channel, BASS_ATTRIB_GRANULE, enable? hrtf_framesize : 0);
 	hrtf = enable;
 	return TRUE;
 }
