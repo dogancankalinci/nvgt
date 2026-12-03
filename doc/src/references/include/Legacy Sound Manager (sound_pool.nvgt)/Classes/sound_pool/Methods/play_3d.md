@@ -1,12 +1,12 @@
 # play_3d
 Play a sound in 3 dimensions and return a slot.
 
-1. `int sound_pool::play_3d(string filename, pack@ packfile, float listener_x, float listener_y, float listener_z, float sound_x, float sound_y, float sound_z, double rotation, bool looping, bool persistent = false);`
-2. `int sound_pool::play_3d(string filename, pack@ packfile, vector listener, vector sound_coordinate, double rotation, bool looping, bool persistent = false);`
+1. `int sound_pool::play_3d(string filename, pack_interface@ packfile, float listener_x, float listener_y, float listener_z, float sound_x, float sound_y, float sound_z, double rotation, bool looping, bool persistent = false);`
+2. `int sound_pool::play_3d(string filename, pack_interface@ packfile, vector listener, vector sound_coordinate, double rotation, bool looping, bool persistent = false);`
 
 ## Arguments (1):
 * string filename: the file to play.
-* pack@ packfile: the pack to use. This can be omitted
+* pack_interface@ packfile: the pack to use. This can be omitted
 * float listener_x, listener_y, listener_z: the listener coordinates in X, Y, Z form.
 * float sound_x, sound_y, sound_z: the coordinates of the sound in X, Y, Z form.
 * double rotation: the listener's rotation.
@@ -15,7 +15,7 @@ Play a sound in 3 dimensions and return a slot.
 
 ## Arguments (2):
 * string filename: the file to play.
-* pack@ packfile: the pack to use. This can be omitted
+* pack_interface@ packfile: the pack to use. This can be omitted
 * vector listener: the coordinates of listener in vector form.
 * vector sound_coordinate: the coordinates of the sound in vector form.
 * double rotation: the listener's rotation.

@@ -1,14 +1,14 @@
 # play_2d
 Play a sound in 2 dimensions and return a slot.
 
-1. `int sound_pool::play_2d(string filename, pack@ packfile, float listener_x, float listener_y, float sound_x, float sound_y, bool looping, bool persistent = false);`
-2. `int sound_pool::play_2d(string filename, pack@ packfile, float listener_x, float listener_y, float sound_x, float sound_y, double rotation, bool looping, bool persistent = false);`
+1. `int sound_pool::play_2d(string filename, pack_interface@ packfile, float listener_x, float listener_y, float sound_x, float sound_y, bool looping, bool persistent = false);`
+2. `int sound_pool::play_2d(string filename, pack_interface@ packfile, float listener_x, float listener_y, float sound_x, float sound_y, double rotation, bool looping, bool persistent = false);`
 3. `int sound_pool::play_2d(string filename, float listener_x, float listener_y, float sound_x, float sound_y, bool looping, bool persistent = false);`
 4. `int sound_pool::play_2d(string filename, float listener_x, float listener_y, float sound_x, float sound_y, double rotation, bool looping, bool persistent = false);`
 
 ## Arguments:
 * string filename: the file to play.
-* pack@ packfile: the pack to use (optional).
+* pack_interface@ packfile: the pack to use (optional).
 * float listener_x, listener_y: the listener coordinates in X, Y form.
 * float sound_x, sound_y: the coordinates of the sound in X, Y form.
 * double rotation: the listener's rotation (optional).

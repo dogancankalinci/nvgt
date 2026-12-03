@@ -9,9 +9,9 @@ Updates the listener coordinate in 3 dimensions.
 * float listener_y: the Y coordinate of the listener.
 * float listener_z: the Z coordinate of the listener.
 * double rotation = 0.0: the rotation to use.
-* bool refresh_y_is_elevation = true: toggles whether `y_is_elevation` property should refresh from the `sound_pool_default_y_is_elevation` global property.
+* bool refresh_y_is_elevation = true: toggles whether `y_is_elevation` property should refresh from the `sound_pool_default_y_elevation` global property.
 
 ## Arguments (2):
 * vector listener: the coordinates of the listener in vector form.
 * double rotation = 0.0: the rotation to use.
-* bool refresh_y_is_elevation = true: toggles whether `y_is_elevation` property should refresh from the `sound_pool_default_y_is_elevation` global property.
+* bool refresh_y_is_elevation = true: toggles whether `y_is_elevation` property should refresh from the `sound_pool_default_y_elevation` global property.
