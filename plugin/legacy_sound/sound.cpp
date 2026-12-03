@@ -1936,6 +1936,10 @@ void sound_base::set_hrtf(BOOL enable) {
 	}
 }
 BOOL sound_base::set_position(float listener_x, float listener_y, float listener_z, float sound_x, float sound_y, float sound_z, float rotation, float pan_step, float volume_step) {
+	// Refused, the previous position kept: a NaN made the positioning DSP's every sample NaN, which the mixer summed into every other sound it mixes.
+	const float args[] = {listener_x, listener_y, listener_z, sound_x, sound_y, sound_z, rotation, pan_step, volume_step};
+	for (float a : args)
+		if (!std::isfinite(a)) return FALSE;
 	this->listener_x = listener_x;
 	this->listener_y = listener_y;
 	this->listener_z = listener_z;
