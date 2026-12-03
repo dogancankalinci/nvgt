@@ -491,8 +491,11 @@ public class TTS {
 			return;
 		}
 		try {
-			// Wait for the async onInit callback (10s for slower devices / cold starts).
-			isTTSInitializedLatch.await(10, TimeUnit.SECONDS);
+			// Wait for the async onInit callback (10s for slower devices / cold starts). Not on the main thread, where a connection that comes up
+			// calls onInit only after this returns (TextToSpeech's setup task finishes there, Android 5 to 16): the wait there always ran its ten
+			// seconds and gave up, holding up the app's input and drawing for as long. It gives up at once there, with the same result; only a
+			// script's permission callback that NVGT could start no thread for runs on the main thread (see xplatform.cpp).
+			if (Looper.myLooper() != Looper.getMainLooper()) isTTSInitializedLatch.await(10, TimeUnit.SECONDS);
 		} catch (InterruptedException e) {}
 		// Finish setting up here, on the constructor thread, where `tts` is non-null.
 		// No speech setting is applied (no language, voice, rate or pitch): while
@@ -669,7 +672,7 @@ public class TTS {
 				return false;
 			}
 			try {
-				connected.await(10, TimeUnit.SECONDS);
+				if (Looper.myLooper() != Looper.getMainLooper()) connected.await(10, TimeUnit.SECONDS); // Not waited for on the main thread, see the constructor.
 			} catch (InterruptedException e) {}
 			if (status[0] != TextToSpeech.SUCCESS) {
 				shutDown(replacement);
