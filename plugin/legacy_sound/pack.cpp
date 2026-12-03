@@ -261,9 +261,7 @@ bool legacy_pack::add_file(const string& disk_filename, const string& pack_filen
 	if (!NVGTFileExists(disk_filename))
 		return false;
 	if (file_exists(pack_filename)) {
-		if (allow_replace)
-			delete_file(pack_filename);
-		else
+		if (!allow_replace || !delete_file(pack_filename)) // The old item that couldn't be deleted, as on a full disk, is reported rather than added to after a half moved pack.
 			return false;
 	}
 	FILE* dptr = pack_fopen(disk_filename, "rb");
@@ -317,9 +315,7 @@ bool legacy_pack::add_memory(const string& pack_filename, unsigned char* data, u
 	if ((open_mode != PACK_OPEN_MODE_APPEND && open_mode != PACK_OPEN_MODE_CREATE) || !fptr || file_offset > 0)
 		return false;
 	if (file_exists(pack_filename)) {
-		if (allow_replace)
-			delete_file(pack_filename);
-		else
+		if (!allow_replace || !delete_file(pack_filename)) // The old item that couldn't be deleted, as on a full disk, is reported rather than added to after a half moved pack.
 			return false;
 	}
 	unsigned int cur_pos = ftell(fptr);
@@ -380,29 +376,30 @@ bool legacy_pack::delete_file(const string& pack_filename) {
 		pack_item item = pack_items[pack_filenames[i]];
 		unsigned int total_bytesread = 0;
 		while (total_bytesread < item.filesize) {
-			fseek(fptr, item.offset + total_bytesread, SEEK_SET);
+			if (fseek(fptr, item.offset + total_bytesread, SEEK_SET) != 0)
+				return false;
 			unsigned int bytes_to_read = 4096;
 			if (item.filesize - total_bytesread < 4096)
 				bytes_to_read = item.filesize - total_bytesread;
 			unsigned int bytesread = fread(tmp, sizeof(unsigned char), bytes_to_read, fptr);
 			if (bytesread < bytes_to_read)
 				return false; // something went really wrong!
-			fseek(fptr, item.offset + total_bytesread - oldblock, SEEK_SET);
-			fwrite(tmp, sizeof(unsigned char), bytesread, fptr);
+			// A seek or write that failed, as on a full disk, is reported: it returned true over a pack left half moved.
+			if (fseek(fptr, item.offset + total_bytesread - oldblock, SEEK_SET) != 0 || fwrite(tmp, sizeof(unsigned char), bytesread, fptr) != bytesread)
+				return false;
 			total_bytesread += bytesread;
 		}
 		new_eof = ftell(fptr);
 		pack_items[pack_filenames[i]].offset -= oldblock;
 		item.offset -= oldblock;
-		fseek(fptr, item.offset - item.namelen - (sizeof(unsigned int) * 3), SEEK_SET);
-		fwrite(&item, sizeof(unsigned int), 3, fptr);
-		fwrite(pack_filenames[i].c_str(), 1, item.namelen, fptr);
-		char tmp_idx[3];
+		if (fseek(fptr, item.offset - item.namelen - (sizeof(unsigned int) * 3), SEEK_SET) != 0 || fwrite(&item, sizeof(unsigned int), 3, fptr) != 3 || fwrite(pack_filenames[i].c_str(), 1, item.namelen, fptr) != item.namelen)
+			return false;
 		//new_eof+=total_bytesread+item.namelen+(sizeof(unsigned int)*3);
 	}
 	// This sucks...
 	//new_eof-=oldblock-oldsize;
-	fflush(fptr); // the moved items are in the file before it is cut
+	if (fflush(fptr) != 0) // the moved items are in the file before it is cut
+		return false;
 	#ifdef _WIN32
 	HANDLE hFile = CreateFileW(pack_wide_path(current_filename).c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (hFile == INVALID_HANDLE_VALUE) // what CreateFile returns on failure (this tested for NULL)
