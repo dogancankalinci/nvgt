@@ -14,6 +14,8 @@
 #define sound_h
 #pragma once
 #include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <unordered_set>
 #include <vector>
 #include <angelscript.h>
@@ -69,20 +71,24 @@ typedef struct {
 class sound_base;
 class sound_environment {
 	IPLScene scene;
-	std::vector<sound_base*> attached;
-	std::vector<sound_base*> detaching;
+	// Script threads hand their changes to the environment's thread under lock, which applies them between its simulations: Steam Audio can't commit the simulator or the scene while any simulation runs, and the environment's thread runs reflections all the time, so a source added and committed on a script thread crashed its simulation workers.
+	std::mutex lock;
+	std::condition_variable wake;
+	std::vector<sound_base*> attached; // Every sound attached, its source added or about to be.
+	std::vector<sound_base*> attaching; // Sources to add before the next simulation.
+	std::vector<sound_base*> detaching; // Sources to remove, their sounds waiting for env_detaching.
 	std::unordered_map<std::string, IPLMaterial> materials;
 	bool scene_needs_commit = false;
-	bool _detach(sound_base* s);
+	void release_source(sound_base* s);
+	bool apply_changes(bool all);
 public:
 	int ref_count;
 	IPLSimulator sim;
 	IPLSimulationSharedInputs sim_inputs;
 	float listener_x, listener_y, listener_z, listener_rotation;
 	bool listener_modified;
-	Poco::Event listener_modifying;
 	thread_ptr_t env_thread;
-	Poco::Mutex env_thread_sim_running;
+	std::mutex sim_mutex; // Around commits, which only the environment's thread makes, and around what may not overlap one: a script thread's direct simulation and scene changes. Not around reflections, which Steam Audio runs alongside a direct simulation on another thread.
 	sound_environment();
 	~sound_environment();
 	void add_ref();
@@ -97,6 +103,7 @@ public:
 	void update();
 	void background_update(); // Runs on an internal thread, where as update is called by the user.
 	void set_listener(float x, float y, float z, float rotation);
+	void set_source_position(sound_base* s, float x, float y, float z); // A source's position for reflections, given to the simulator by the environment's thread.
 };
 
 class mixer;
@@ -131,6 +138,8 @@ public:
 	float volume_step;
 	unsigned int channel;
 	hstream_entry* store_channel;
+	bool reflection_position_pending = false; // set_position() moved the source since the environment's thread last gave reflections its position, under the environment's lock.
+	float reflection_x = 0, reflection_y = 0, reflection_z = 0;
 	// Every field set, as a mixer from sound_environment::new_mixer() is attached and positioned straight away, its source's inputs and positioning DSP reading the position before any set_position(): left unset, they read whatever the memory held. A position at the origin with the listener, and pan_step and volume_step of 1, as set_position() defaults them.
 	sound_base() : hrtf_effect(NULL), source(NULL), direct_effect(NULL), reflection_effect(NULL), reflection_decode_effect(NULL), pos_effect(0), output_mixer(NULL), parent_mixer(NULL), env(NULL), use_hrtf(false), silent_frames(0), x(0), y(0), z(0), listener_x(0), listener_y(0), listener_z(0), last_x(0), last_y(0), last_z(0), last_rotation(0), rotation(0), pan_step(1), volume_step(1), channel(0), store_channel(NULL) {}
 	virtual void AddRef();

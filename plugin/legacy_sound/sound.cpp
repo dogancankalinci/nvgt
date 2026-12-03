@@ -1101,6 +1101,7 @@ sound_environment::sound_environment() : ref_count(1), sim_inputs({}), scene_nee
 }
 sound_environment::~sound_environment() {
 	asAtomicDec(ref_count); // ref_count < 0 shuts down thread.
+	wake.notify_all(); // Out of a wait for changes at once.
 	thread_join(env_thread);
 	iplSceneRelease(&scene);
 	iplSimulatorRelease(&sim);
@@ -1152,9 +1153,16 @@ bool sound_environment::add_box(const std::string& material, float minx, float m
 	IPLint32 material_indexes[12] = {0};
 	IPLStaticMeshSettings mesh_settings{8, 12, 1, vertices, triangles, material_indexes, & materials[material]};
 	IPLStaticMesh mesh = NULL;
-	iplStaticMeshCreate(scene, &mesh_settings, &mesh);
-	iplStaticMeshAdd(mesh, scene);
-	scene_needs_commit = true;
+	{
+		std::lock_guard<std::mutex> g(sim_mutex); // Not alongside the environment's thread committing the scene, which applies its pending changes.
+		iplStaticMeshCreate(scene, &mesh_settings, &mesh);
+		iplStaticMeshAdd(mesh, scene);
+	}
+	{
+		std::lock_guard<std::mutex> g(lock);
+		scene_needs_commit = true;
+	}
+	wake.notify_one();
 	return true;
 }
 bool sound_environment::attach(sound_base* s) {
@@ -1178,16 +1186,18 @@ bool sound_environment::attach(sound_base* s) {
 	inputs.source = IPLCoordinateSpace3{IPLVector3{1, 0, 0}, IPLVector3{0, 0, 1}, IPLVector3{0, 1, 0}, IPLVector3{s->x, s->y, s->z}};
 	inputs.occlusionType = IPL_OCCLUSIONTYPE_RAYCAST;
 	iplSourceSetInputs(s->source, IPLSimulationFlags(IPL_SIMULATIONFLAGS_DIRECT | IPL_SIMULATIONFLAGS_REFLECTIONS), &inputs);
-	iplSourceAdd(s->source, sim);
-	iplSimulatorCommit(sim);
 	s->env = this;
 	this->add_ref();
-	attached.push_back(s);
+	{
+		std::lock_guard<std::mutex> g(lock);
+		attached.push_back(s);
+		attaching.push_back(s); // Added and committed by the environment's thread before its next simulation (see lock).
+	}
+	wake.notify_one();
 	return true;
 }
-bool sound_environment::_detach(sound_base* s) {
-	iplSourceRemove(s->source, sim);
-	iplSimulatorCommit(sim);
+// On the environment's thread, once the simulator committed the source's removal.
+void sound_environment::release_source(sound_base* s) {
 	iplAmbisonicsDecodeEffectRelease(&s->reflection_decode_effect);
 	iplReflectionEffectRelease(&s->reflection_effect);
 	iplDirectEffectRelease(&s->direct_effect);
@@ -1197,19 +1207,71 @@ bool sound_environment::_detach(sound_base* s) {
 	s->reflection_effect = NULL;
 	s->direct_effect = NULL;
 	s->env = NULL;
-	// Todo: Consider switching to some sort of map for faster removal?
-	auto it = std::find(attached.begin(), attached.end(), s);
-	if (it != attached.end()) attached.erase(it);
-	if (ref_count > 0) s->env_detaching.set();
-	return true;
+	{
+		std::lock_guard<std::mutex> g(lock);
+		auto it = std::find(attached.begin(), attached.end(), s);
+		if (it != attached.end()) attached.erase(it);
+	}
+	s->env_detaching.set(); // Whatever ref_count reads: set only while it was above 0, a detach racing the last release waited for good.
+}
+// On the environment's thread: what script threads asked for since the last simulation, applied while none runs (see lock), all sources removed if all is set. True when the listener moved.
+bool sound_environment::apply_changes(bool all) {
+	struct moved_source { sound_base* s; float x, y, z; };
+	std::vector<sound_base*> adds, removes;
+	std::vector<moved_source> moved;
+	bool scene_commit, listener;
+	{
+		std::unique_lock<std::mutex> g(lock);
+		if (!all && attached.empty() && attaching.empty() && detaching.empty() && !scene_needs_commit && !listener_modified && ref_count > 0)
+			wake.wait_for(g, std::chrono::milliseconds(50)); // Nothing to simulate: woken by the next change, rather than running empty simulations back to back on a whole core.
+		adds.swap(attaching);
+		removes.swap(detaching);
+		if (all) removes = attached; // Every source, those just in adds too, which are added and removed in one commit.
+		for (sound_base* s : attached) {
+			if (!s->reflection_position_pending) continue;
+			s->reflection_position_pending = false;
+			moved.push_back({s, s->reflection_x, s->reflection_y, s->reflection_z});
+		}
+		scene_commit = scene_needs_commit;
+		scene_needs_commit = false;
+		listener = listener_modified;
+		listener_modified = false;
+		if (listener) {
+			sim_inputs.listener.right = IPLVector3{1, 0, 0};
+			sim_inputs.listener.up = IPLVector3{0, 0, 1};
+			sim_inputs.listener.ahead = IPLVector3{sin(listener_rotation), cos(listener_rotation), 0};
+			sim_inputs.listener.origin = IPLVector3{listener_x, listener_y, listener_z};
+		}
+	}
+	// The reflections' inputs given here, on the thread that runs them, as Steam Audio allows without locking; set_position() gives the direct simulation's on its own thread, which runs that.
+	for (const moved_source& m : moved) {
+		IPLSimulationInputs inputs{};
+		inputs.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
+		inputs.source = IPLCoordinateSpace3{IPLVector3{1, 0, 0}, IPLVector3{0, 0, 1}, IPLVector3{0, 1, 0}, IPLVector3{m.x, m.y, m.z}};
+		iplSourceSetInputs(m.s->source, IPL_SIMULATIONFLAGS_REFLECTIONS, &inputs);
+	}
+	{
+		std::lock_guard<std::mutex> g(sim_mutex);
+		for (sound_base* s : adds) iplSourceAdd(s->source, sim);
+		for (sound_base* s : removes) iplSourceRemove(s->source, sim);
+		if (scene_commit) iplSceneCommit(scene);
+		if (listener) iplSimulatorSetSharedInputs(sim, IPLSimulationFlags(IPL_SIMULATIONFLAGS_DIRECT | IPL_SIMULATIONFLAGS_REFLECTIONS), &sim_inputs);
+		if (!adds.empty() || !removes.empty() || scene_commit || listener) iplSimulatorCommit(sim);
+	}
+	for (sound_base* s : removes) release_source(s);
+	return listener;
 }
 void sound_environment::_detach_all() {
-	for (sound_base * s : attached) _detach(s);
+	apply_changes(true);
 }
 bool sound_environment::detach(sound_base* s) {
 	if (!s || s->env != this) return false;
 	s->env = NULL;
-	detaching.push_back(s);
+	{
+		std::lock_guard<std::mutex> g(lock);
+		detaching.push_back(s);
+	}
+	wake.notify_one();
 	s->env_detaching.wait();
 	if (ref_count > 0) this->release();
 	return true;
@@ -1227,38 +1289,35 @@ legacy_sound* sound_environment::new_sound() {
 	return s;
 }
 void sound_environment::update() {
+	std::lock_guard<std::mutex> g(sim_mutex); // Not alongside a commit (see sim_mutex).
 	iplSimulatorRunDirect(sim);
 }
 void sound_environment::background_update() {
-	for (sound_base * s : detaching) {
-		_detach(s);
-		if (ref_count < 1) return;
-	}
-	detaching.clear();
-	if (scene_needs_commit) {
-		iplSceneCommit(scene);
-		iplSimulatorCommit(sim);
-		scene_needs_commit = false;
-	}
-	if (listener_modified) {
-		sim_inputs.listener.right = IPLVector3{1, 0, 0};
-		sim_inputs.listener.up = IPLVector3{0, 0, 1};
-		sim_inputs.listener.ahead = IPLVector3{sin(listener_rotation), cos(listener_rotation), 0};
-		sim_inputs.listener.origin = IPLVector3{listener_x, listener_y, listener_z};
-		iplSimulatorSetSharedInputs(sim, IPLSimulationFlags(IPL_SIMULATIONFLAGS_DIRECT | IPL_SIMULATIONFLAGS_REFLECTIONS), &sim_inputs);
-		iplSimulatorCommit(sim);
-		listener_modified = false;
-		iplSimulatorRunReflections(sim);
-	}
+	if (apply_changes(false)) iplSimulatorRunReflections(sim); // Once more after the listener moved, as before.
 	iplSimulatorRunReflections(sim);
 }
 void sound_environment::set_listener(float x, float y, float z, float rotation) {
-	listener_x = x;
-	listener_y = y;
-	listener_z = z;
-	listener_rotation = rotation;
-	listener_modified = true;
+	{
+		std::lock_guard<std::mutex> g(lock);
+		listener_x = x;
+		listener_y = y;
+		listener_z = z;
+		listener_rotation = rotation;
+		listener_modified = true;
+	}
+	wake.notify_one();
 }
+void sound_environment::set_source_position(sound_base* s, float x, float y, float z) {
+	{
+		std::lock_guard<std::mutex> g(lock);
+		s->reflection_x = x;
+		s->reflection_y = y;
+		s->reflection_z = z;
+		s->reflection_position_pending = true;
+	}
+	wake.notify_one();
+}
+
 
 
 legacy_sound::legacy_sound() {
@@ -1713,7 +1772,7 @@ BOOL sound_base::set_position(float listener_x, float listener_y, float listener
 		}
 	} else if (!pos_effect)
 		pos_effect = BASS_ChannelSetDSP(output_mixer ? output_mixer->channel : channel, positioning_dsp, this, 0);
-	if (source && env->sim) {
+	if (source && env) { // env is cleared as a detach starts, before the environment's thread lets go of the source.
 		IPLSimulationInputs inputs{};
 		inputs.flags = IPLSimulationFlags(IPL_SIMULATIONFLAGS_DIRECT | IPL_SIMULATIONFLAGS_REFLECTIONS);
 		inputs.directFlags = IPLDirectSimulationFlags(IPL_DIRECTSIMULATIONFLAGS_DISTANCEATTENUATION | IPL_DIRECTSIMULATIONFLAGS_AIRABSORPTION | IPL_DIRECTSIMULATIONFLAGS_OCCLUSION | IPL_DIRECTSIMULATIONFLAGS_TRANSMISSION);
@@ -1721,8 +1780,8 @@ BOOL sound_base::set_position(float listener_x, float listener_y, float listener
 		inputs.airAbsorptionModel = IPLAirAbsorptionModel{IPL_AIRABSORPTIONTYPE_DEFAULT};
 		inputs.source = IPLCoordinateSpace3{IPLVector3{1, 0, 0}, IPLVector3{0, 0, 1}, IPLVector3{0, 1, 0}, IPLVector3{sound_x, sound_y, sound_z}};
 		inputs.occlusionType = IPL_OCCLUSIONTYPE_RAYCAST;
-		iplSourceSetInputs(source, IPLSimulationFlags(IPL_SIMULATIONFLAGS_DIRECT | IPL_SIMULATIONFLAGS_REFLECTIONS), &inputs);
-		iplSimulatorCommit(env->sim);
+		iplSourceSetInputs(source, IPL_SIMULATIONFLAGS_DIRECT, &inputs); // The direct simulation's, which update() runs on this thread; the reflections', which the environment's thread runs, are given there. A commit here, as there was, could come while its reflections ran, which Steam Audio doesn't allow, and inputs need none.
+		env->set_source_position(this, sound_x, sound_y, sound_z);
 	}
 	return TRUE;
 }
