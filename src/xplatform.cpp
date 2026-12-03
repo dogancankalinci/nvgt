@@ -266,14 +266,27 @@ struct android_permission_request_callback_data {
 		}
 		android_permission_requests_state& state = android_permission_requests();
 		asIScriptContext* ctx = nullptr;
+		asIScriptContext* unlisted = nullptr;
 		{
 			std::lock_guard<std::mutex> lock(state.mutex);
 			state.waiting.erase(this);
 			if (state.engine_gone) return; // android_permission_requests_shutdown() let go of func.
-			state.running++;
 			ctx = g_ScriptEngine->RequestContext();
-			if (ctx) state.executing.insert(ctx);
+			// Listed before the callback counts as running. With no memory to list the context, the bad_alloc left here with running
+			// raised for good, which android_permission_requests_shutdown() then waited for for ever, the context was never given back,
+			// and the exception went on into SDL's C code, or ended the callback's own thread. Such a context is given back unused below,
+			// and the callback isn't run, as when no context can be had at all.
+			if (ctx) {
+				try {
+					state.executing.insert(ctx);
+				} catch (...) {
+					unlisted = ctx;
+					ctx = nullptr;
+				}
+			}
+			state.running++;
 		}
+		if (unlisted) g_ScriptEngine->ReturnContext(unlisted);
 		bool prepared = ctx && ctx->Prepare(func) >= 0 && ctx->SetArgObject(0, &permission) >= 0 && ctx->SetArgByte(1, granted) >= 0 && ctx->SetArgObject(2, &callback_data) >= 0;
 		if (prepared) {
 			std::lock_guard<std::mutex> lock(state.mutex);
