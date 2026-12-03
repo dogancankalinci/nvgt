@@ -556,8 +556,8 @@ class sound_pool {
 		if (items[slot].handle.active == true and (items[slot].filename == "" or items[slot].handle.playing == false)) {
 			if (items[slot].looping == true and items[slot].filename != "")
 				items[slot].handle.play_looped();
-			else {
-			}
+			else if (items[slot].filename != "")
+				items[slot].handle.play(); // From where pause_sound() paused it: left paused here, it was then taken for finished and destroyed by clean_unused(), though resume_sound() returned true.
 		}
 		return true;
 	}
