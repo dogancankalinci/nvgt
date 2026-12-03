@@ -109,11 +109,23 @@ class HIDDeviceUSB implements HIDDevice {
     // thread whose reports went to the manager set to null meanwhile (a NullPointerException on that thread, which ended the app). A close
     // waits for an open in progress (the system's openDevice() call, the interface claim) and the other way round; neither waits for
     // anything that takes this lock. A device shut down doesn't open again, as with its manager gone it couldn't.
+    // A device that is open already stays as it is: a USB permission answer opens every interface of its USB device (HIDDeviceManager
+    // .handleUsbDevicePermission()), and a gamepad with several interfaces asks for the permission once for each, each request its own
+    // dialog and answer, so each interface was opened as many times: every further open left the connection before it open and started
+    // another input thread, which close() didn't wait for, and once shutdown() had set mManager to null that thread's next report threw
+    // a NullPointerException on it, which ended the app. An open device whose input thread has ended (a transfer threw) is let go of and
+    // opened again, as a further open did.
     @Override
     public synchronized boolean open() {
         if (mManager == null) {
             Log.w(TAG, "Unable to open USB device " + getDeviceName() + ": it was shut down");
             return false;
+        }
+        if (mConnection != null) {
+            if (mInputThread != null && mInputThread.isAlive()) {
+                return true;
+            }
+            close();
         }
         mConnection = mManager.getUSBManager().openDevice(mDevice);
         if (mConnection == null) {
