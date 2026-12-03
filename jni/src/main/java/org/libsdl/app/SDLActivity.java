@@ -1099,24 +1099,25 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     }
 
     /** A change of the text as SDL gets it: a simulated backspace per character no longer in the text, a simulated key press per ASCII
-     *  character added (a newline asks SDL first whether it ends text input, which ends the change there), then the added text.
-     *  onStop runs when the newline ended the change. */
+     *  character added, then the added text. stopsAtNewline is what stopsAtNewline() answered as the change was worked out: a change
+     *  that stops there ends text input at its first newline and makes nothing after it. */
     static final class TextChange extends InputSeries {
         private int mBackspaces;
         private final String mText;
         private final boolean mSimulateKeys;
-        private final Runnable mOnStop;
+        private final boolean mStopsAtNewline;
         private int mOffset = 0;
         private boolean mFinished = false;
 
-        TextChange(int backspaces, String text, boolean simulateKeys, Runnable onStop) {
+        TextChange(int backspaces, String text, boolean simulateKeys, boolean stopsAtNewline) {
             mBackspaces = backspaces;
             mText = text;
             mSimulateKeys = simulateKeys && text != null;
-            mOnStop = onStop;
+            mStopsAtNewline = stopsAtNewline;
         }
 
-        /** Whether a change with this added text ends at a newline, SDL ending text input there (SDL_HINT_RETURN_KEY_HIDES_IME). */
+        /** Whether a change with this added text ends at a newline, SDL ending text input there (SDL_HINT_RETURN_KEY_HIDES_IME). A change
+         *  is worked out against this answer and made with it, see run(). */
         static boolean stopsAtNewline(String text, boolean simulateKeys) {
             return simulateKeys && text != null && text.indexOf('\n') >= 0 && nativeGetHintBoolean("SDL_RETURN_KEY_HIDES_IME", false);
         }
@@ -1137,14 +1138,16 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                 } else if (mSimulateKeys && mOffset < mText.length()) {
                     int codePoint = mText.codePointAt(mOffset);
                     mOffset += Character.charCount(codePoint);
-                    if (codePoint == '\n') {
-                        if (onNativeSoftReturnKey()) {
-                            mFinished = true;
-                            if (mOnStop != null) {
-                                mOnStop.run();
-                            }
-                            break;
+                    if (codePoint == '\n' && mStopsAtNewline) {
+                        // The answer the change was worked out with, as SDL's check gave it once when the change came: a change that
+                        // waited in the queue can run after the hint changed, and the text kept for the next change to compare with
+                        // follows that first answer. onNativeSoftReturnKey() and onNativeKeyboardFocusLost() both end text input
+                        // (SDL_StopTextInput()). Without the hint the check answered false and did nothing else, so it isn't made then.
+                        if (!onNativeSoftReturnKey()) {
+                            onNativeKeyboardFocusLost();
                         }
+                        mFinished = true;
+                        break;
                     }
                     /* Higher code points don't generate simulated scancodes */
                     if (codePoint > 0 && codePoint < 128) {

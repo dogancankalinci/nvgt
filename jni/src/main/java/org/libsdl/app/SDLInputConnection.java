@@ -46,19 +46,23 @@ class SDLInputConnection extends BaseInputConnection
 
         if (event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
             if (SDLActivity.inputQueued()) {
-                // After the input still queued, see SDLActivity.queueInput(). What this returns isn't handed back to the input method: the
-                // framework makes this call for it from a message and drops the result.
-                SDLActivity.queueInput(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!SDLActivity.onNativeSoftReturnKey()) {
-                            SDLInputConnection.super.sendKeyEvent(event);
+                // Input that came before it still waits, see SDLActivity.queueInput(). Whether the key ends text input is decided now, as
+                // SDL's check below decides it when the key comes, and the end of text input waits behind that input. A key that doesn't
+                // end it goes on now, as it went on after the check, which then had no other effect: handed on later, it reached SDL after
+                // keys that came after it; it reaches SDL behind the waiting input as a key.
+                if (SDLActivity.nativeGetHintBoolean("SDL_RETURN_KEY_HIDES_IME", false)) {
+                    SDLActivity.queueInput(new Runnable() {
+                        @Override
+                        public void run() {
+                            // Ended also if the hint changed meanwhile, as it ended when the key came; both end it with SDL_StopTextInput().
+                            if (!SDLActivity.onNativeSoftReturnKey()) {
+                                SDLActivity.onNativeKeyboardFocusLost();
+                            }
                         }
-                    }
-                });
-                return true;
-            }
-            if (SDLActivity.onNativeSoftReturnKey()) {
+                    });
+                    return true;
+                }
+            } else if (SDLActivity.onNativeSoftReturnKey()) {
                 return true;
             }
         }
@@ -90,7 +94,7 @@ class SDLInputConnection extends BaseInputConnection
         // and https://bugzilla.libsdl.org/show_bug.cgi?id=2265
         if (beforeLength > 0 && afterLength == 0) {
             // backspace(s), in the input queue, see SDLActivity.queueInputSeries()
-            SDLActivity.queueInputSeries(new SDLActivity.TextChange(beforeLength, null, false, null));
+            SDLActivity.queueInputSeries(new SDLActivity.TextChange(beforeLength, null, false, false));
             return true;
        }
 
@@ -131,19 +135,11 @@ class SDLInputConnection extends BaseInputConnection
             simulateKeys = !SDLActivity.dispatchingKeyEvent();
         }
         // A newline that ends text input ends the change too, and the text sent stays as it was, for the next change to compare with.
-        final String committed = mCommittedText;
-        if (!SDLActivity.TextChange.stopsAtNewline(pendingText, simulateKeys)) {
+        boolean stops = SDLActivity.TextChange.stopsAtNewline(pendingText, simulateKeys);
+        if (!stops) {
             mCommittedText = text;
         }
-        SDLActivity.queueInputSeries(new SDLActivity.TextChange(backspaces, pendingText, simulateKeys, new Runnable() {
-            @Override
-            public void run() {
-                // Only seen at the newline itself when text input was told to end there since the change was worked out.
-                if (mCommittedText == text) {
-                    mCommittedText = committed;
-                }
-            }
-        }));
+        SDLActivity.queueInputSeries(new SDLActivity.TextChange(backspaces, pendingText, simulateKeys, stops));
     }
 
     public static native void nativeCommitText(String text, int newCursorPosition);
