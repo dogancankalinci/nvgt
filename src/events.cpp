@@ -51,17 +51,24 @@ engine_event_listener::engine_event_listener(asIScriptObject* obj, const engine_
 engine_event_listener::engine_event_listener(asIScriptFunction* func) : obj(nullptr), func(func), is_object(false) {
 	// The handle given (a parameter declared T@, not T@+) is a reference the listener owns. It was never let go of, so every insert(), find() and remove() of a function kept a reference to it for good.
 	asITypeInfo* weak_type = nullptr;
-	if (func->GetFuncType() == asFUNC_DELEGATE) {
-		asITypeInfo* ot = func->GetDelegateObjectType();
-		asIScriptModule* mod = ot? ot->GetModule() : nullptr;
-		if (mod) weak_type = listener_weakref_type(mod, ot);
+	// Let go of when the weak reference type's lookup or the weak reference can't be made (std::bad_alloc, no memory left): a delegate
+	// of a script class was left with its reference, never let go of, as the constructor threw before anything owned it.
+	try {
+		if (func->GetFuncType() == asFUNC_DELEGATE) {
+			asITypeInfo* ot = func->GetDelegateObjectType();
+			asIScriptModule* mod = ot? ot->GetModule() : nullptr;
+			if (mod) weak_type = listener_weakref_type(mod, ot);
+		}
+		if (weak_type) this->obj = std::make_shared<CScriptWeakRef>(func->GetDelegateObject(), weak_type);
+	} catch (...) {
+		func->Release();
+		throw;
 	}
 	if (!weak_type) {
 		// A function, or a delegate of a registered class's method: such a class belongs to no module to find its weak reference type in (GetModule() is null, and calling through it crashed), so the listener holds the delegate itself, and with it the object, until it is removed.
 		func_ref = std::shared_ptr<asIScriptFunction>(func, [](asIScriptFunction* f) { f->Release(); });
 		return;
 	}
-	this->obj = std::make_shared<CScriptWeakRef>(func->GetDelegateObject(), weak_type);
 	this->func = func->GetDelegateFunction();
 	func->Release();
 }
