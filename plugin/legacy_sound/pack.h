@@ -41,8 +41,8 @@ typedef struct {
 	unsigned int offset; // Current offset in the stream.
 	unsigned int filesize; // For convenience, only fetch it once and save it here.
 	FILE* reader;
-	bool reading;
-	bool close;
+	std::atomic<bool> reading; // Set while the thread reading the stream reads it, and close by another thread closing it then: both threads write them.
+	std::atomic<bool> close;
 	unsigned int stridx;
 	unsigned int item_offset; // Cached pack_item.offset so reads skip the per-call name lookup.
 	unsigned int namelen; // Cached pack_item.namelen for the pack_char_decrypt calls.
@@ -69,6 +69,7 @@ class legacy_pack {
 	// opened stream do not touch the map and stay lock-free.
 	std::mutex streams_mutex;
 	pack_stream* find_stream(unsigned int idx);
+	std::recursive_mutex script_streams_mutex; // Held by a script's call on a stream by its index from finding the stream to the call's end: another script thread's stream_close() deleted the stream under the call.
 public:
 	uint64_t get_open_serial() const { return open_serial.load(); }
 	unsigned int next_stream_idx;
@@ -108,6 +109,7 @@ public:
 	bool stream_close_script(unsigned int idx);
 	unsigned int stream_open_script(const std::string& pack_filename, unsigned int offset = 0);
 	unsigned int stream_pos_script(unsigned int idx) {
+		std::lock_guard<std::recursive_mutex> g(script_streams_mutex);
 		pack_stream* stream = find_stream(idx);
 		return stream ? stream->offset : 0xffffffff;
 	}
@@ -115,6 +117,7 @@ public:
 	std::string stream_read_string(unsigned int idx, unsigned int size);
 	bool stream_seek_script(unsigned int idx, int offset, int origen = SEEK_SET);
 	unsigned int stream_size_script(unsigned int idx) {
+		std::lock_guard<std::recursive_mutex> g(script_streams_mutex);
 		pack_stream* stream = find_stream(idx);
 		return stream ? stream->filesize : 0;
 	}

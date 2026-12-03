@@ -32,8 +32,13 @@
 
 using namespace std;
 
-// A global property that allows a scripter to set the pack identifier for all subsequently created packs.
+// A global property that allows a scripter to set the pack identifier for all subsequently created packs. Under its lock: a script thread setting it while another made a pack, which copies it, changed the string under the copy.
 static std::string g_pack_ident = "NVPK";
+static std::mutex g_pack_ident_mutex;
+static std::string get_pack_global_identifier() {
+	std::lock_guard<std::mutex> g(g_pack_ident_mutex);
+	return g_pack_ident;
+}
 
 #ifdef _WIN32
 // A path as UTF-16. NVGT's strings are UTF-8, and fopen/CreateFileA read a path in the ANSI code page: one with any other character (a
@@ -85,7 +90,7 @@ legacy_pack::legacy_pack() {
 	pack_filenames.clear();
 	pack_streams.clear();
 	current_filename = "";
-	set_pack_identifier(g_pack_ident);
+	set_pack_identifier(get_pack_global_identifier());
 	next_stream_idx = 0;
 	open_mode = PACK_OPEN_MODE_NONE;
 	delay_close = false;
@@ -548,6 +553,7 @@ pack_stream* legacy_pack::find_stream(unsigned int idx) {
 	return it == pack_streams.end() ? NULL : it->second;
 }
 bool legacy_pack::stream_close_script(unsigned int idx) {
+	std::lock_guard<std::recursive_mutex> g(script_streams_mutex);
 	pack_stream* stream = find_stream(idx);
 	if (!stream)
 		return false;
@@ -651,12 +657,14 @@ unsigned int legacy_pack::stream_read_fast(pack_stream* stream, unsigned char* b
 	return dataread;
 }
 unsigned int legacy_pack::stream_read_script(unsigned int idx, unsigned char* buffer, unsigned int size) {
+	std::lock_guard<std::recursive_mutex> g(script_streams_mutex);
 	pack_stream* stream = find_stream(idx);
 	if (!stream)
 		return 0xffffffff;
 	return stream_read(stream, buffer, size);
 }
 std::string legacy_pack::stream_read_string(unsigned int idx, unsigned int size) {
+	std::lock_guard<std::recursive_mutex> g(script_streams_mutex);
 	pack_stream* stream = find_stream(idx);
 	if (!stream)
 		return ""; // nothing for a stream that isn't open
@@ -690,6 +698,7 @@ bool legacy_pack::stream_seek(pack_stream* stream, long long offset, int origin)
 	return true;
 }
 bool legacy_pack::stream_seek_script(unsigned int idx, int offset, int origin) {
+	std::lock_guard<std::recursive_mutex> g(script_streams_mutex);
 	pack_stream* stream = find_stream(idx);
 	if (!stream)
 		return false;
@@ -698,6 +707,7 @@ bool legacy_pack::stream_seek_script(unsigned int idx, int offset, int origin) {
 
 bool pack_set_global_identifier(const std::string& identifier) {
 	if (identifier == "") return false;
+	std::lock_guard<std::mutex> g(g_pack_ident_mutex);
 	g_pack_ident = identifier;
 	return true; // Further validation will be performed in legacy_pack::set_pack_identifier.
 }
@@ -717,7 +727,7 @@ void RegisterScriptLegacyPack(asIScriptEngine* engine) {
 	engine->RegisterGlobalProperty(_O("const int PACK_OPEN_MODE_APPEND"), &packmode2);
 	engine->RegisterGlobalProperty(_O("const int PACK_OPEN_MODE_CREATE"), &packmode3);
 	engine->RegisterGlobalProperty(_O("const int PACK_OPEN_MODE_READ"), &packmode4);
-	engine->RegisterGlobalProperty(_O("const string pack_global_identifier"), &g_pack_ident);
+	engine->RegisterGlobalFunction(_O("string get_pack_global_identifier() property"), asFUNCTION(get_pack_global_identifier), asCALL_CDECL); // Read through its lock, read-only as the const property it was.
 	engine->RegisterGlobalFunction(_O("bool pack_set_global_identifier(const string&in)"), asFUNCTION(pack_set_global_identifier), asCALL_CDECL);
 	engine->RegisterObjectType(_O("pack"), 0, asOBJ_REF);
 	engine->RegisterObjectBehaviour(_O("pack"), asBEHAVE_FACTORY, _O("pack @p()"), asFUNCTION(ScriptPack_Factory), asCALL_CDECL);
