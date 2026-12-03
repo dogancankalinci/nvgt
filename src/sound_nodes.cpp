@@ -11,6 +11,7 @@
  * 3. This notice may not be removed or altered from any source distribution.
 */
 
+#include <cstring>
 #include <exception>
 #include <memory>
 #include <unordered_set>
@@ -658,7 +659,7 @@ class low_pass_filter_node_impl : public audio_node_impl, public virtual low_pas
 };
 low_pass_filter_node* low_pass_filter_node::create(double cutoff_frequency, unsigned int order, audio_engine* engine) { return new low_pass_filter_node_impl(cutoff_frequency, order, engine); }
 
-// MiniAudio's first-order high-pass section has its pole on the wrong side, so that it passes DC: an odd order took 2 dB rather than 20 off 100 Hz at a 1 kHz cutoff, order 3 18 dB too little, and dipped in its pass band. Its section is left passing everything, and a Butterworth one, from the bilinear transform as the rest are, runs after the others.
+// MiniAudio's first-order high-pass section has its pole on the wrong side, so that it passes DC: an odd order took 2 dB rather than 20 off 100 Hz at a 1 kHz cutoff, order 3 18 dB too little, and dipped in its pass band. Its section is skipped, and a Butterworth one, from the bilinear transform as the rest are, runs after the others.
 struct held_hpf_node {
 	ma_hpf_node hpf; // First, as MiniAudio takes this for one.
 	std::atomic<float> gain{1}, pole{0};
@@ -666,9 +667,11 @@ struct held_hpf_node {
 };
 static void held_hpf_process(ma_node* node, const float** frames_in, ma_uint32* frame_count_in, float** frames_out, ma_uint32* frame_count_out) {
 	held_hpf_node* held = (held_hpf_node*)node;
-	if (held->hpf.hpf.hpf1Count) held->hpf.hpf.pHPF1[0].a.f32 = 1; // Here too, as a retune on the script's thread writes MiniAudio's value before putting this back.
-	ma_hpf_process_pcm_frames(&held->hpf.hpf, frames_out[0], frames_in[0], *frame_count_out);
-	if (!held->hpf.hpf.hpf1Count) return;
+	// MiniAudio's second-order sections, as ma_hpf_process_pcm_frames() runs them, but not its first-order one: made to pass everything, its coefficient set to 1 here, it read that coefficient as a retune on the script's thread wrote MiniAudio's own value before putting 1 back, and a block run in between passed DC. Passing everything, it gave each sample back but for float rounding.
+	ma_hpf& hpf = held->hpf.hpf;
+	if (frames_out[0] != frames_in[0]) memcpy(frames_out[0], frames_in[0], (size_t)*frame_count_out * hpf.channels * sizeof(float));
+	for (ma_uint32 section = 0; section < hpf.hpf2Count; section++) ma_hpf2_process_pcm_frames(&hpf.pHPF2[section], frames_out[0], frames_out[0], *frame_count_out);
+	if (!hpf.hpf1Count) return;
 	const float gain = held->gain.load(std::memory_order_relaxed), pole = held->pole.load(std::memory_order_relaxed);
 	const ma_uint32 channels = held->hpf.hpf.channels;
 	float* sample = frames_out[0];
@@ -684,9 +687,8 @@ static void held_hpf_process(ma_node* node, const float** frames_in, ma_uint32* 
 class high_pass_filter_node_impl : public audio_node_impl, public virtual high_pass_filter_node {
 	unique_ptr<held_hpf_node> fn;
 	ma_hpf_node_config cfg;
-	// Once MiniAudio set the filter up, its first-order section passing everything (see held_hpf_node).
+	// Once MiniAudio set the filter up: the first-order section that runs in place of its own (see held_hpf_node).
 	void tune_first_order() {
-		if (fn->hpf.hpf.hpf1Count) fn->hpf.hpf.pHPF1[0].a.f32 = 1;
 		const double tangent = std::tan(3.14159265358979323846 * cfg.hpf.cutoffFrequency / cfg.hpf.sampleRate);
 		fn->pole.store((float)((1 - tangent) / (1 + tangent)), std::memory_order_relaxed);
 		fn->gain.store((float)(1 / (1 + tangent)), std::memory_order_relaxed);
