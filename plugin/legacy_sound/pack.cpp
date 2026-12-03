@@ -32,6 +32,21 @@
 
 using namespace std;
 
+// Positions in 64 bits: long is 32 bits on Windows, so past 2 GB, which a pack's unsigned 32-bit offsets reach up to 4 GB, ftell() gave -1 and fseek() failed.
+static int pack_fseek(FILE* f, int64_t offset, int origin) {
+	#ifdef _WIN32
+	return _fseeki64(f, offset, origin);
+	#else
+	return fseeko(f, (off_t)offset, origin);
+	#endif
+}
+static int64_t pack_ftell(FILE* f) {
+	#ifdef _WIN32
+	return _ftelli64(f);
+	#else
+	return (int64_t)ftello(f);
+	#endif
+}
 // A global property that allows a scripter to set the pack identifier for all subsequently created packs. Under its lock: a script thread setting it while another made a pack, which copies it, changed the string under the copy.
 static std::string g_pack_ident = "NVPK";
 static std::mutex g_pack_ident_mutex;
@@ -165,13 +180,13 @@ bool legacy_pack::open(const string& filename_in, pack_open_mode mode, bool meml
 			return fail();
 		unsigned int total_size = 0;
 		#ifdef _WIN32
-		total_size = filelength(fileno(fptr));
+		total_size = (unsigned int)_filelengthi64(fileno(fptr));
 		#else
 		struct stat st;
 		if (fstat(fileno(fptr), &st) == 0)
 			total_size = st.st_size;
 		#endif
-		fseek(fptr, file_offset, SEEK_SET);
+		pack_fseek(fptr, file_offset, SEEK_SET);
 		if (file_offset > 0) { // Embedded pack, size provided.
 			total_size = pack_size;
 		}
@@ -180,6 +195,9 @@ bool legacy_pack::open(const string& filename_in, pack_open_mode mode, bool meml
 			return fail();
 		if (memcmp(h.ident, &pack_ident[0], 8) != 0)
 			return fail();
+		// Read into these, put in place under the streams lock below: the sound cache's filler thread reads the items of a pack while it reads a member in pieces, and a reopen rebuilding the map under its lookups, as on a level change, was undefined.
+		std::unordered_map<std::string, pack_item> items;
+		std::vector<std::string> filenames;
 		for (unsigned int c = 0; c < h.filecount; c++) {
 			pack_item i;
 			memset(&i, 0, sizeof(pack_item));
@@ -191,10 +209,15 @@ bool legacy_pack::open(const string& filename_in, pack_open_mode mode, bool meml
 			string fn(i.namelen, '\0');
 			if (fread(&fn[0], 1, i.namelen, fptr) < i.namelen)
 				return fail();
-			i.offset = ftell(fptr) - file_offset;
-			pack_items[fn] = i;
-			pack_filenames.push_back(fn);
-			fseek(fptr, i.filesize, SEEK_CUR);
+			i.offset = pack_ftell(fptr) - file_offset;
+			items[fn] = i;
+			filenames.push_back(fn);
+			pack_fseek(fptr, i.filesize, SEEK_CUR);
+		}
+		{
+			std::lock_guard<std::mutex> g(streams_mutex);
+			pack_items.swap(items);
+			pack_filenames.swap(filenames);
 		}
 		// Perform any extra read/append initialization
 		if (mode == PACK_OPEN_MODE_READ && memload) {
@@ -203,7 +226,7 @@ bool legacy_pack::open(const string& filename_in, pack_open_mode mode, bool meml
 			// as the reads from the file stop at its end.
 			FILE* mtmp = mptr ? pack_fopen(filename, "rb") : NULL;
 			if (mtmp) {
-				fseek(mtmp, file_offset, SEEK_SET);
+				pack_fseek(mtmp, file_offset, SEEK_SET);
 				mptr_size = fread(mptr, 1, total_size, mtmp);
 				fclose(mtmp);
 			} else {
@@ -230,7 +253,7 @@ bool legacy_pack::close() {
 		memset(&h, 0, sizeof(pack_header));
 		memcpy(h.ident, &pack_ident[0], 8);
 		h.filecount = pack_items.size();
-		fseek(fptr, 0, SEEK_SET);
+		pack_fseek(fptr, 0, SEEK_SET);
 		ret = fwrite(&h, sizeof(pack_header), 1, fptr) == 1;
 	} else
 		ret = true;
@@ -267,18 +290,26 @@ bool legacy_pack::add_file(const string& disk_filename, const string& pack_filen
 	FILE* dptr = pack_fopen(disk_filename, "rb");
 	if (!dptr)
 		return false;
-	unsigned int cur_pos = ftell(fptr);
+	pack_fseek(fptr, 0, SEEK_END); // Appended at the end, wherever an earlier call left the handle.
+	unsigned int cur_pos = pack_ftell(fptr);
+	pack_fseek(dptr, 0, SEEK_END);
+	const int64_t disk_size = pack_ftell(dptr);
+	pack_fseek(dptr, 0, SEEK_SET);
+	if (disk_size < 0 || (uint64_t)cur_pos + sizeof(unsigned int) * 3 + pack_filename.size() + (uint64_t)disk_size > 0xffffffffull) { // Past 4 GB, which an item's 32-bit offset and size can't reach.
+		fclose(dptr);
+		return false;
+	}
 	pack_item i;
 	memset(&i, 0, sizeof(pack_item));
 	i.namelen = pack_filename.size();
 	i.offset = cur_pos + i.namelen + (sizeof(unsigned int) * 3);
 	if (fwrite(&i, sizeof(unsigned int), 3, fptr) < 3) {
-		fseek(fptr, cur_pos, SEEK_SET);
+		pack_fseek(fptr, cur_pos, SEEK_SET);
 		fclose(dptr);
 		return false;
 	}
 	if (fwrite(pack_filename.c_str(), sizeof(char), i.namelen, fptr) < i.namelen) {
-		fseek(fptr, cur_pos, SEEK_SET);
+		pack_fseek(fptr, cur_pos, SEEK_SET);
 		fclose(dptr);
 		return false;
 	}
@@ -291,7 +322,7 @@ bool legacy_pack::add_file(const string& disk_filename, const string& pack_filen
 			read_buffer[j] = pack_char_encrypt(read_buffer[j], i.filesize + j, i.namelen);
 		if (fwrite(read_buffer, 1, dataread, fptr) != dataread) { // a full disk: the item would claim data that isn't there
 			fclose(dptr);
-			fseek(fptr, cur_pos, SEEK_SET);
+			pack_fseek(fptr, cur_pos, SEEK_SET);
 			return false;
 		}
 		i.filesize += dataread;
@@ -299,15 +330,18 @@ bool legacy_pack::add_file(const string& disk_filename, const string& pack_filen
 			break;
 	}
 	fclose(dptr);
-	fseek(fptr, cur_pos, SEEK_SET);
+	pack_fseek(fptr, cur_pos, SEEK_SET);
 	i.magic = i.filesize * i.namelen * 2;
 	if (fwrite(&i, sizeof(unsigned int), 3, fptr) < 3) {
-		fseek(fptr, cur_pos, SEEK_SET);
+		pack_fseek(fptr, cur_pos, SEEK_SET);
 		return false; // dptr is closed already (it was closed a second time here)
 	}
-	fseek(fptr, 0, SEEK_END);
-	pack_items[pack_filename] = i;
-	pack_filenames.push_back(pack_filename);
+	pack_fseek(fptr, 0, SEEK_END);
+	{
+		std::lock_guard<std::mutex> g(streams_mutex); // See open().
+		pack_items[pack_filename] = i;
+		pack_filenames.push_back(pack_filename);
+	}
 	return true;
 }
 
@@ -318,7 +352,10 @@ bool legacy_pack::add_memory(const string& pack_filename, unsigned char* data, u
 		if (!allow_replace || !delete_file(pack_filename)) // The old item that couldn't be deleted, as on a full disk, is reported rather than added to after a half moved pack.
 			return false;
 	}
-	unsigned int cur_pos = ftell(fptr);
+	pack_fseek(fptr, 0, SEEK_END); // Appended at the end, wherever an earlier call left the handle.
+	unsigned int cur_pos = pack_ftell(fptr);
+	if ((uint64_t)cur_pos + sizeof(unsigned int) * 3 + pack_filename.size() + size > 0xffffffffull) // As in add_file().
+		return false;
 	pack_item i;
 	memset(&i, 0, sizeof(pack_item));
 	i.filesize = size;
@@ -326,11 +363,11 @@ bool legacy_pack::add_memory(const string& pack_filename, unsigned char* data, u
 	i.magic = i.filesize * i.namelen * 2;
 	i.offset = cur_pos + i.namelen + (sizeof(unsigned int) * 3);
 	if (fwrite(&i, sizeof(unsigned int), 3, fptr) < 3) {
-		fseek(fptr, cur_pos, SEEK_SET);
+		pack_fseek(fptr, cur_pos, SEEK_SET);
 		return false;
 	}
 	if (fwrite(pack_filename.c_str(), sizeof(char), i.namelen, fptr) < i.namelen) {
-		fseek(fptr, cur_pos, SEEK_SET);
+		pack_fseek(fptr, cur_pos, SEEK_SET);
 		return false;
 	}
 	char tmp[1024];
@@ -340,13 +377,16 @@ bool legacy_pack::add_memory(const string& pack_filename, unsigned char* data, u
 		for (unsigned int j = 0; j < bufsize; j++)
 			tmp[j] = pack_char_encrypt(data[p + j], p + j, i.namelen);
 		if (fwrite(tmp, 1, bufsize, fptr) != bufsize) {
-			fseek(fptr, cur_pos, SEEK_SET);
+			pack_fseek(fptr, cur_pos, SEEK_SET);
 			return false;
 		}
 	}
-	fseek(fptr, 0, SEEK_END);
-	pack_items[pack_filename] = i;
-	pack_filenames.push_back(pack_filename);
+	pack_fseek(fptr, 0, SEEK_END);
+	{
+		std::lock_guard<std::mutex> g(streams_mutex); // See open().
+		pack_items[pack_filename] = i;
+		pack_filenames.push_back(pack_filename);
+	}
 	return true;
 }
 // Adds memory, but getting data from a C++ string.
@@ -358,6 +398,7 @@ bool legacy_pack::add_memory(const string& pack_filename, const string& data, bo
 bool legacy_pack::delete_file(const string& pack_filename) {
 	if (open_mode != PACK_OPEN_MODE_APPEND && open_mode != PACK_OPEN_MODE_CREATE || !fptr || file_offset > 0)
 		return false;
+	std::lock_guard<std::mutex> g(streams_mutex); // The items change below (see open()).
 	unsigned int idx = 0;
 	for (idx = 0; idx < pack_filenames.size(); idx++) {
 		if (pack_filenames[idx] == pack_filename)
@@ -376,7 +417,7 @@ bool legacy_pack::delete_file(const string& pack_filename) {
 		pack_item item = pack_items[pack_filenames[i]];
 		unsigned int total_bytesread = 0;
 		while (total_bytesread < item.filesize) {
-			if (fseek(fptr, item.offset + total_bytesread, SEEK_SET) != 0)
+			if (pack_fseek(fptr, item.offset + total_bytesread, SEEK_SET) != 0)
 				return false;
 			unsigned int bytes_to_read = 4096;
 			if (item.filesize - total_bytesread < 4096)
@@ -385,14 +426,14 @@ bool legacy_pack::delete_file(const string& pack_filename) {
 			if (bytesread < bytes_to_read)
 				return false; // something went really wrong!
 			// A seek or write that failed, as on a full disk, is reported: it returned true over a pack left half moved.
-			if (fseek(fptr, item.offset + total_bytesread - oldblock, SEEK_SET) != 0 || fwrite(tmp, sizeof(unsigned char), bytesread, fptr) != bytesread)
+			if (pack_fseek(fptr, item.offset + total_bytesread - oldblock, SEEK_SET) != 0 || fwrite(tmp, sizeof(unsigned char), bytesread, fptr) != bytesread)
 				return false;
 			total_bytesread += bytesread;
 		}
-		new_eof = ftell(fptr);
+		new_eof = pack_ftell(fptr);
 		pack_items[pack_filenames[i]].offset -= oldblock;
 		item.offset -= oldblock;
-		if (fseek(fptr, item.offset - item.namelen - (sizeof(unsigned int) * 3), SEEK_SET) != 0 || fwrite(&item, sizeof(unsigned int), 3, fptr) != 3 || fwrite(pack_filenames[i].c_str(), 1, item.namelen, fptr) != item.namelen)
+		if (pack_fseek(fptr, item.offset - item.namelen - (sizeof(unsigned int) * 3), SEEK_SET) != 0 || fwrite(&item, sizeof(unsigned int), 3, fptr) != 3 || fwrite(pack_filenames[i].c_str(), 1, item.namelen, fptr) != item.namelen)
 			return false;
 		//new_eof+=total_bytesread+item.namelen+(sizeof(unsigned int)*3);
 	}
@@ -400,31 +441,24 @@ bool legacy_pack::delete_file(const string& pack_filename) {
 	//new_eof-=oldblock-oldsize;
 	if (fflush(fptr) != 0) // the moved items are in the file before it is cut
 		return false;
+	// Cut through the pack's own handle, flushed above: a second handle, as there was on Windows, could fail to open while another program held the file, and then returned true with the handle left in the middle of the pack, where the next add wrote over an item, and with the old tail left in the file, which broke the next open's walk through the items.
 	#ifdef _WIN32
-	HANDLE hFile = CreateFileW(pack_wide_path(current_filename).c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-	if (hFile == INVALID_HANDLE_VALUE) // what CreateFile returns on failure (this tested for NULL)
-		return true; // At this point the operation has completed, but we couldn't set the new eof. Hopefully a new file being added to the pack gets a chance to overwrite the new existing deleted data...
-	SetFilePointer(hFile, new_eof, NULL, FILE_BEGIN);
-	SetEndOfFile(hFile);
-	CloseHandle(hFile);
-	fclose(fptr);
-	fptr = pack_fopen(current_filename, "rb+");
-	if (!fptr) {
-		close(); // We couldn't reopen the file after delete, and so we must entirely close the pack in this unfortunate case.
-		return false;
-	}
+	const bool cut = _chsize_s(_fileno(fptr), new_eof) == 0;
 	#else
-	ftruncate(fileno(fptr), new_eof);
+	const bool cut = ftruncate(fileno(fptr), new_eof) == 0;
 	#endif
-	fseek(fptr, 0, SEEK_END);
-	return true;
+	pack_fseek(fptr, 0, SEEK_END);
+	return cut;
 }
 
+// The item readers take the streams lock, which open(), add and delete change the items under (see open()).
 bool legacy_pack::file_exists(const string& pack_filename) {
+	std::lock_guard<std::mutex> g(streams_mutex);
 	return pack_items.find(pack_filename) != pack_items.end();
 }
 
 unsigned int legacy_pack::get_file_name(int idx, char* buffer, unsigned int size) {
+	std::lock_guard<std::mutex> g(streams_mutex);
 	if (idx < 0 || idx >= pack_filenames.size())
 		return 0;
 	if (!buffer || size <= pack_filenames[idx].size())
@@ -435,6 +469,7 @@ unsigned int legacy_pack::get_file_name(int idx, char* buffer, unsigned int size
 	return size;
 }
 string legacy_pack::get_file_name(int idx) {
+	std::lock_guard<std::mutex> g(streams_mutex);
 	if (idx < 0 || idx >= pack_filenames.size())
 		return "";
 	return pack_filenames[idx];
@@ -445,8 +480,10 @@ string legacy_pack::get_file_name(int idx) {
 // loaded only while the engine is set up, before any script runs, and the declarations registered below made the type.
 static asITypeInfo* g_pack_string_array_type = nullptr;
 CScriptArray* legacy_pack::list_files() {
+	std::lock_guard<std::mutex> g(streams_mutex);
 	unsigned int count = pack_filenames.size();
 	CScriptArray* array = CScriptArray::Create(g_pack_string_array_type);
+	if (!array) return NULL; // As on running out of memory, which the script then sees as a null handle rather than a crash here.
 	array->Reserve(count);
 	for (int i = 0; i < count; i++)
 		array->InsertLast(&pack_filenames[i]);
@@ -454,6 +491,7 @@ CScriptArray* legacy_pack::list_files() {
 }
 
 unsigned int legacy_pack::get_file_size(const string& pack_filename) {
+	std::lock_guard<std::mutex> g(streams_mutex);
 	if (pack_items.find(pack_filename) != pack_items.end())
 		return pack_items[pack_filename].filesize;
 	else
@@ -461,6 +499,7 @@ unsigned int legacy_pack::get_file_size(const string& pack_filename) {
 }
 
 unsigned int legacy_pack::get_file_offset(const string& pack_filename) {
+	std::lock_guard<std::mutex> g(streams_mutex);
 	if (pack_items.find(pack_filename) != pack_items.end())
 		return file_offset + pack_items[pack_filename].offset;
 	else
@@ -492,7 +531,7 @@ unsigned int legacy_pack::read_file(const string& pack_filename, unsigned int of
 		reader = fptr;
 	if (open_mode != PACK_OPEN_MODE_READ || !reader || pack_items.find(pack_filename) == pack_items.end())
 		return 0;
-	fseek(reader, file_offset + pack_items[pack_filename].offset + offset, SEEK_SET);
+	pack_fseek(reader, file_offset + pack_items[pack_filename].offset + offset, SEEK_SET);
 	unsigned int dataread = fread(buffer, 1, bytes_to_read, reader);
 	for (unsigned int i = 0; i < dataread; i++)
 		buffer[i] = pack_char_decrypt(buffer[i], offset + i, pack_items[pack_filename].namelen);
@@ -517,9 +556,9 @@ bool legacy_pack::raw_seek(int offset) {
 	if (!fptr)
 		return false;
 	if (offset < 0)
-		return fseek(fptr, offset, SEEK_END) == 0;
+		return pack_fseek(fptr, offset, SEEK_END) == 0;
 	else
-		return fseek(fptr, offset, SEEK_SET) == 0; // fseek's 0 is success: this returned false for every seek that worked
+		return pack_fseek(fptr, offset, SEEK_SET) == 0; // fseek's 0 is success: this returned false for every seek that worked
 }
 
 // Closes an opened stream, basically freeing it's structure of data.
@@ -643,11 +682,11 @@ unsigned int legacy_pack::stream_read_fast(pack_stream* stream, unsigned char* b
 		FILE* reader = stream->reader;
 		if (open_mode != PACK_OPEN_MODE_READ || stream->open_serial != open_serial.load()) // Reopened, file_offset is the new file's.
 			return 0;
-		long want = (long)(file_offset + stream->item_offset + offset);
+		int64_t want = (int64_t)(file_offset + stream->item_offset + offset);
 		if (stream->read_pos != want)
-			fseek(reader, want, SEEK_SET);
+			pack_fseek(reader, want, SEEK_SET);
 		dataread = fread(buffer, 1, bytes_to_read, reader);
-		stream->read_pos = want + (long)dataread;
+		stream->read_pos = want + (int64_t)dataread;
 	}
 	for (unsigned int i = 0; i < dataread; i++)
 		buffer[i] = pack_char_decrypt(buffer[i], offset + i, stream->namelen);

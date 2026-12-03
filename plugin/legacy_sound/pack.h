@@ -46,7 +46,7 @@ typedef struct {
 	unsigned int stridx;
 	unsigned int item_offset; // Cached pack_item.offset so reads skip the per-call name lookup.
 	unsigned int namelen; // Cached pack_item.namelen for the pack_char_decrypt calls.
-	long read_pos; // Current position of reader within the pack file, -1 = unknown.
+	int64_t read_pos; // Current position of reader within the pack file, -1 = unknown.
 	uint64_t open_serial; // The opening of the pack this stream was made in (see legacy_pack::open_serial): read after the pack closed or opened again, it gives nothing, rather than another member's bytes at its old offsets.
 } pack_stream;
 
