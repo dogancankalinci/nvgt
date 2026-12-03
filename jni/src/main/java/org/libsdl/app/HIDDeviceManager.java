@@ -139,11 +139,12 @@ public class HIDDeviceManager {
     }
 
     // Guards mNextDeviceId and the device ids in the preferences. The ids are written with commit(), on the thread that finds the device
-    // (SDL's, or the USB broadcasts' one), without this object's lock, which setFrozen() takes on the main thread (see
-    // connectHIDDeviceUSB()). Written with apply(), they were left to Android, which finishes every pending apply() on the main thread as
-    // the activity stops (ActivityThread.handleStopActivity(), Android 5 to 16), waiting there for the disk: "a common source of
-    // Application Not Responding (ANR) errors", as SharedPreferences.Editor.apply()'s documentation says. The same ids are stored, before
-    // the device is announced rather than after; a commit() that changes nothing doesn't write the file again.
+    // (SDL's, or the USB broadcasts' one; apply() on the main thread, see getDeviceIDForIdentifier()), without this object's lock, which
+    // setFrozen() takes on the main thread (see connectHIDDeviceUSB()). Written with apply(), they were left to Android, which finishes
+    // every pending apply() on the main thread as the activity stops (ActivityThread.handleStopActivity(), Android 5 to 16), waiting there
+    // for the disk: "a common source of Application Not Responding (ANR) errors", as SharedPreferences.Editor.apply()'s documentation says.
+    // The same ids are stored, before the device is announced rather than after; a commit() that changes nothing doesn't write the file
+    // again.
     private final Object mIdLock = new Object();
 
     int getDeviceIDForIdentifier(String identifier) {
@@ -158,7 +159,13 @@ public class HIDDeviceManager {
             }
 
             spedit.putInt(identifier, result);
-            spedit.commit();
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                // The USB broadcasts come here on the main thread when their own thread couldn't start (see initializeUSB()), where commit()
+                // would wait for the disk with every new device: apply() there, as before, which Android writes on a thread of its own.
+                spedit.apply();
+            } else {
+                spedit.commit();
+            }
             return result;
         }
     }
