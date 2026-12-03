@@ -16,6 +16,7 @@ import java.util.concurrent.CompletableFuture;
 import java.io.StringWriter;
 import java.io.PrintWriter;
 import android.os.Build;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.Editable;
@@ -329,7 +330,7 @@ public final class DialogUtils {
 								} catch (IllegalArgumentException e) {
 									message.setText(prompt);
 								}
-								showInputBox(dialog, edit);
+								showInputBox(activity, dialog, edit, result);
 							} catch (RuntimeException e) {
 								result.complete("\u00FF");
 							}
@@ -344,15 +345,22 @@ public final class DialogUtils {
 					}
 				}
 			}
-			showInputBox(dialog, edit);
+			showInputBox(activity, dialog, edit, result);
 			} catch (RuntimeException e) {
 				result.complete("\u00FF");
 			}
 		});
 		return result;
 	}
-	private static void showInputBox(AlertDialog dialog, EditText edit) {
-		dialog.show();
+	private static void showInputBox(Activity activity, AlertDialog dialog, EditText edit, CompletableFuture<String> result) {
+		if (!showWaitedFor(activity, dialog, () -> result.complete("\u00FF"))) return;
+		// OK answers as it is clicked, as the activity can go before the message AlertDialog posts for its listener, whose text would then
+		// come after the cancel the activity's end gives (see showWaitedFor()). The rest as AlertDialog does it: the dialog goes after.
+		Button ok = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+		if (ok != null) ok.setOnClickListener(v -> {
+			result.complete(edit.getText().toString());
+			dialog.dismiss();
+		});
 		edit.setOnEditorActionListener((v, actionId, event) -> {
 			if (actionId == EditorInfo.IME_ACTION_DONE) {
 				dialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick();
@@ -449,7 +457,7 @@ public final class DialogUtils {
 			tv.setMovementMethod(new ScrollingMovementMethod());
 			scroller.addView(tv, new ScrollView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 			container.addView(scroller, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
-			new AlertDialog.Builder(activity)
+			AlertDialog dialog = new AlertDialog.Builder(activity)
 				.setTitle(caption)
 				.setView(container)
 				.setCancelable(true)
@@ -457,13 +465,65 @@ public final class DialogUtils {
 					done.complete(null);
 				})
 				.setOnCancelListener(dlg -> done.complete(null))
-				.show();
+				.create();
+			showWaitedFor(activity, dialog, () -> done.complete(null));
 		} catch (RuntimeException e) {
 			done.complete(null);
 		}
 	}
 
+	// The input and info boxes a script thread waits for, shown and not gone yet, each with the answer it gives as its activity goes: Android
+	// removes a dialog's window together with its activity's as the activity is destroyed (WindowManagerGlobal.closeAll() right after
+	// onDestroy(), Android 5 to 16) without dismissing or cancelling the dialog, so no listener of it ran and inputBoxSync() or infoBoxSync()
+	// waited for good. SDLActivity.onDestroy() calls activityDestroyed(). UI thread only.
+	private static final class WaitedFor {
+		final Activity activity;
+		final AlertDialog dialog;
+		final Runnable answer;
+
+		WaitedFor(Activity activity, AlertDialog dialog, Runnable answer) {
+			this.activity = activity;
+			this.dialog = dialog;
+			this.answer = answer;
+		}
+	}
+	private static final java.util.ArrayList<WaitedFor> waitedFor = new java.util.ArrayList<>();
+
+	// Shows a dialog a script thread waits for, which then answers as its activity goes (see waitedFor). A destroyed activity shows none: the
+	// window was refused (an exception, which the callers answer as a cancel) or, while the system still had the activity, went with the
+	// activity's windows without an answer; it answers as a cancel at once instead. Returns whether the dialog was shown.
+	private static boolean showWaitedFor(Activity activity, AlertDialog dialog, Runnable answer) {
+		if (activity.isDestroyed()) {
+			answer.run();
+			return false;
+		}
+		dialog.show();
+		final WaitedFor entry = new WaitedFor(activity, dialog, answer);
+		waitedFor.add(entry);
+		dialog.setOnDismissListener(d -> waitedFor.remove(entry));
+		return true;
+	}
+
+	/**
+	 * Answers the input and info boxes shown on an activity that is being destroyed, as a cancelled input and a closed box answer; called by
+	 * SDLActivity.onDestroy(). A box whose button was clicked already keeps that answer (the futures take the first one). The dialogs go now
+	 * rather than with the activity's windows.
+	 */
+	public static void activityDestroyed(Activity activity) {
+		for (WaitedFor entry : new java.util.ArrayList<>(waitedFor)) {
+			if (entry.activity != activity) continue;
+			waitedFor.remove(entry);
+			entry.answer.run();
+			try {
+				entry.dialog.dismiss();
+			} catch (RuntimeException e) {}
+		}
+	}
+
+	// On the UI thread these waited for a dialog that only that same thread can show and answer, which never came: the app stopped responding
+	// for good. They answer as a cancelled input and a closed box at once there instead.
 	public static String inputBoxSync(Activity activity, String caption, String prompt, String defaultText) {
+		if (Looper.myLooper() == Looper.getMainLooper()) return "\u00FF";
 		try {
 			return inputBox(activity, caption, prompt, defaultText).get();
 		} catch (Exception e) {
@@ -472,6 +532,7 @@ public final class DialogUtils {
 	}
 
 	public static void infoBoxSync(Activity activity, String caption, String prompt, String text) {
+		if (Looper.myLooper() == Looper.getMainLooper()) return;
 		try {
 			infoBox(activity, caption, prompt, text).get();
 		} catch (Exception ignored) { }

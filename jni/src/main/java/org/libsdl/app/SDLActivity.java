@@ -746,6 +746,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
      *  gives it. Each gets the answer a dialog gives when it goes without a choice, before SDL is told to quit. */
     private void answerDialogsAsActivityGoes() {
         answerMessageboxesAsActivityGoes();
+        com.samtupy.nvgt.DialogUtils.activityDestroyed(this); // NVGT's input and info boxes
     }
 
     @Override
