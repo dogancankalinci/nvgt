@@ -502,6 +502,12 @@ class SDLJoystickHandler {
                 SDLJoystick joystick = getJoystick(device_id);
                 if (joystick == null && !mAdding.contains(device_id)) {
                     InputDevice joystickDevice = InputDevice.getDevice(device_id);
+                    if (joystickDevice == null) {
+                        // Removed since isDeviceSDLJoystick() found it: the input manager forgets a device on a binder thread whenever
+                        // it goes (InputManager on Android 5 to 13, InputManagerGlobal on 14 to 16), and the null was dereferenced below,
+                        // which ended the app on the thread polling. Left out, as a poll made a moment later leaves it out.
+                        continue;
+                    }
                     joystick = new SDLJoystick();
                     joystick.device_id = device_id;
                     joystick.name = joystickDevice.getName();
