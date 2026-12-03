@@ -227,12 +227,12 @@ class sound_pool_item {
 			return;
 		}
 		true_pos -= vector(listener_x, listener_y, listener_z);
-		true_pos = rotate(true_pos, vector(0, 0), rotation);
-		if (y_is_elevation) { // Swap y and z
+		if (y_is_elevation) { // Swap y and z, before the turn: rotate() turns x and y, so turned first, an elevation in y turned with the listener while a sound ahead didn't move.
 			true_pos.y += true_pos.z;
 			true_pos.z = true_pos.y - true_pos.z;
 			true_pos.y -= true_pos.z;
 		}
+		true_pos = rotate(true_pos, vector(0, 0), rotation - theta); // Less the sound's own rotation, as legacy_sound_pool applies it: set_sound_rotation(), update_sounds_3d()'s and play_extended()'s theta did nothing here.
 		apply_attenuation(pan_step);
 		apply_rolloff(volume_step);
 		handle.set_position_3d(true_pos.x, true_pos.y, true_pos.z);
