@@ -2848,6 +2848,7 @@ BOOL set_output_device(unsigned int device) {
 		BASS_Init(device, 44100, 0, NULL, NULL);
 	BOOL ret = BASS_SetDevice(device);
 	if (ret) {
+		std::lock_guard<std::mutex> lock(g_hstream_mutex); // Sounds loaded and closed on other threads link and free entries under it: walked without it, a sound closed during the walk freed the entry being followed.
 		for (hstream_entry * e = last_channel; e; e = e->p)
 			BASS_ChannelSetDevice(e->channel, device);
 	}
