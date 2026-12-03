@@ -1,0 +1,139 @@
+diff --git a/src/events/SDL_events.c b/src/events/SDL_events.c
+index 06f1053..3ff2906 100644
+--- a/src/events/SDL_events.c
++++ b/src/events/SDL_events.c
+@@ -982,26 +982,24 @@ void SDL_StopEventLoop(void)
+     SDL_EventQ.free = NULL;
+     SDL_SetAtomicInt(&SDL_sentinel_pending, 0);
+ 
+-    // Clear disabled event state
++    /* Clear disabled event state. The blocks are cleared, not freed: SDL_EventEnabled() reads them without a lock on any thread sending an
++     * event, and a cleared block enables every event as a missing one does. SDL_SetEventEnabled() takes a block it finds again. */
+     for (i = 0; i < SDL_arraysize(SDL_disabled_events); ++i) {
+-        SDL_free(SDL_disabled_events[i]);
+-        SDL_disabled_events[i] = NULL;
++        if (SDL_disabled_events[i]) {
++            SDL_zerop(SDL_disabled_events[i]);
++        }
+     }
+ 
++    /* The queue's lock stays, and is taken again by the next SDL_StartEventLoop(): threads SDL doesn't stop here send events at any time
++     * (Android's UI thread with a clipboard or locale change, the screen keyboard's state or a text the keyboard commits, and with every key,
++     * touch and focus change when SDL_QuitJoysticks() quits the events before the video does; an app's own threads), and one that had read
++     * the lock just before it was destroyed and freed here locked or unlocked freed memory, which ends the app or leaves that thread waiting
++     * for good. With the lock kept, such a thread finds the queue inactive under it and its event is refused, as one sent after this is. */
++    SDL_UnlockMutex(SDL_EventQ.lock);
++
++    // After the queue's lock is let go of: SDL_SetEventFilter() takes a watch list's lock before the queue's.
+     SDL_QuitEventWatchList(&SDL_event_watchers);
+     SDL_QuitWindowEventWatch();
+-
+-    SDL_Mutex *lock = NULL;
+-    if (SDL_EventQ.lock) {
+-        lock = SDL_EventQ.lock;
+-        SDL_EventQ.lock = NULL;
+-    }
+-
+-    SDL_UnlockMutex(lock);
+-
+-    if (lock) {
+-        SDL_DestroyMutex(lock);
+-    }
+ }
+ 
+ // This function (and associated calls) may be called more than once
+@@ -1300,7 +1298,11 @@ typedef struct SDL_MainThreadCallbackEntry
+     struct SDL_MainThreadCallbackEntry *next;
+ } SDL_MainThreadCallbackEntry;
+ 
++/* Created once and never destroyed, as SDL_RunOnMainThread() can be called on any thread while the events quit (on Android, Java's UI thread
++ * hands a permission answer over this way); SDL_main_callbacks_accepted says whether a callback is queued, see SDL_QuitMainThreadCallbacks().
++ * The two below too, under it. */
+ static SDL_Mutex *SDL_main_callbacks_lock;
++static bool SDL_main_callbacks_accepted;
+ static SDL_MainThreadCallbackEntry *SDL_main_callbacks_head;
+ static SDL_MainThreadCallbackEntry *SDL_main_callbacks_tail;
+ 
+@@ -1338,17 +1340,27 @@ static void SDL_DestroyMainThreadCallback(SDL_MainThreadCallbackEntry *entry)
+ 
+ static void SDL_InitMainThreadCallbacks(void)
+ {
+-    SDL_main_callbacks_lock = SDL_CreateMutex();
+-    SDL_assert(SDL_main_callbacks_head == NULL &&
+-               SDL_main_callbacks_tail == NULL);
++    if (!SDL_main_callbacks_lock) {
++        SDL_main_callbacks_lock = SDL_CreateMutex();
++    }
++    SDL_LockMutex(SDL_main_callbacks_lock);
++    {
++        SDL_assert(SDL_main_callbacks_head == NULL &&
++                   SDL_main_callbacks_tail == NULL);
++        SDL_main_callbacks_accepted = true;
++    }
++    SDL_UnlockMutex(SDL_main_callbacks_lock);
+ }
+ 
+ static void SDL_QuitMainThreadCallbacks(void)
+ {
+     SDL_MainThreadCallbackEntry *entry;
+ 
++    /* A callback handed over from now on isn't queued (see SDL_RunOnMainThread()): queued after the list was taken here, it was never run,
++     * and a caller waiting for it waited for good. The lock stays, see SDL_main_callbacks_lock. */
+     SDL_LockMutex(SDL_main_callbacks_lock);
+     {
++        SDL_main_callbacks_accepted = false;
+         entry = SDL_main_callbacks_head;
+         SDL_main_callbacks_head = NULL;
+         SDL_main_callbacks_tail = NULL;
+@@ -1368,9 +1380,6 @@ static void SDL_QuitMainThreadCallbacks(void)
+         }
+         entry = next;
+     }
+-
+-    SDL_DestroyMutex(SDL_main_callbacks_lock);
+-    SDL_main_callbacks_lock = NULL;
+ }
+ 
+ static void SDL_RunMainThreadCallbacks(void)
+@@ -1417,6 +1426,13 @@ bool SDL_RunOnMainThread(SDL_MainThreadCallback callback, void *userdata, bool w
+ 
+     SDL_LockMutex(SDL_main_callbacks_lock);
+     {
++        if (!SDL_main_callbacks_accepted) {
++            /* The events are quitting (see SDL_QuitMainThreadCallbacks()): canceled, as a callback still queued as they quit is, rather than
++             * queued where nothing runs it. */
++            SDL_UnlockMutex(SDL_main_callbacks_lock);
++            SDL_DestroyMainThreadCallback(entry);
++            return SDL_SetError("Callback canceled");
++        }
+         if (SDL_main_callbacks_tail) {
+             SDL_main_callbacks_tail->next = entry;
+             SDL_main_callbacks_tail = entry;
+diff --git a/src/events/SDL_eventwatch.c b/src/events/SDL_eventwatch.c
+index 5d0ff35..10fd705 100644
+--- a/src/events/SDL_eventwatch.c
++++ b/src/events/SDL_eventwatch.c
+@@ -34,18 +34,19 @@ bool SDL_InitEventWatchList(SDL_EventWatchList *list)
+     return true;
+ }
+ 
++/* Empties the list with its lock held. The lock stays, and SDL_InitEventWatchList() takes it again: a thread SDL doesn't stop as the events
++ * quit can be dispatching an event to the list (Android's UI thread with a key or a focus change, see SDL_StopEventLoop()) or adding a
++ * watcher, and with the lock destroyed and the watchers freed under it, that thread used freed memory. */
+ void SDL_QuitEventWatchList(SDL_EventWatchList *list)
+ {
+-    if (list->lock) {
+-        SDL_DestroyMutex(list->lock);
+-        list->lock = NULL;
+-    }
++    SDL_LockMutex(list->lock);
+     if (list->watchers) {
+         SDL_free(list->watchers);
+         list->watchers = NULL;
+         list->count = 0;
+     }
+     SDL_zero(list->filter);
++    SDL_UnlockMutex(list->lock);
+ }
+ 
+ bool SDL_DispatchEventWatchList(SDL_EventWatchList *list, SDL_Event *event)

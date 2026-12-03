@@ -24,6 +24,7 @@ vcpkg_from_github(
         android-hidapi-java-handler-holders-counted-per-reference.patch
         android-ui-natives-use-window-and-device-under-a-lock.patch
         android-input-not-delivered-while-video-quits.patch
+        events-locks-kept-across-quit.patch
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" SDL_STATIC)
