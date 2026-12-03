@@ -212,6 +212,7 @@ vcpkg_from_github(
         fix-compound-value-accessor-lvalue-variables.patch
         fix-generic-return-value-on-exception.patch
         fix-argument-deferred-temporaries.patch
+        fix-x86-argument-buffer.patch
 )
 
 vcpkg_cmake_configure(

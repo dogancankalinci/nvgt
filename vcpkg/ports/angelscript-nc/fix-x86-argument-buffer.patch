@@ -1,0 +1,83 @@
+diff --git a/sdk/angelscript/source/as_callfunc_x86.cpp b/sdk/angelscript/source/as_callfunc_x86.cpp
+--- a/sdk/angelscript/source/as_callfunc_x86.cpp
++++ b/sdk/angelscript/source/as_callfunc_x86.cpp
+@@ -50,6 +50,13 @@
+ #include "as_tokendef.h"
+ #include "as_context.h"
+ 
++#if defined(_MSC_VER)
++#include <malloc.h>
++#define AS_X86_ALLOCA(size) _alloca(size)
++#else
++#define AS_X86_ALLOCA(size) __builtin_alloca(size)
++#endif
++
+ BEGIN_AS_NAMESPACE
+ 
+ //
+@@ -89,6 +96,37 @@ asQWORD CallThisCallFunctionRetByRef(const void *, const asDWORD *, int, asFUNCT
+ asDWORD GetReturnedFloat();
+ asQWORD GetReturnedDouble();
+ 
++// ALTERED: the number of dwords the fixed paramBuffer holds for the arguments, after the free one at its start
++#define X86_FIXED_ARG_DWORDS 63
++
++// ALTERED: the number of dwords CallSystemFunctionNative copies a function's arguments into, the second object of a functor method
++// included (see there; the two must be kept alike)
++static int CopiedArgDwords(asCScriptFunction *descr, int callConv)
++{
++	bool isThisCallMethod = callConv >= ICC_THISCALL_OBJLAST;
++	int dwords = 0;
++	if( isThisCallMethod )
++		dwords++;
++	for( asUINT n = 0; n < descr->parameterTypes.GetLength(); n++ )
++	{
++		const asCDataType &dt = descr->parameterTypes[n];
++		if( dt.IsObject() && !dt.IsObjectHandle() && !dt.IsReference() )
++		{
++#ifdef COMPLEX_OBJS_PASSED_BY_REF
++			if( dt.GetTypeInfo()->flags & COMPLEX_MASK )
++			{
++				dwords++;
++				continue;
++			}
++#endif
++			dwords += dt.GetSizeInMemoryDWords();
++		}
++		else
++			dwords += dt.GetSizeOnStackDWords() > 1 ? 2 : 1;
++	}
++	return dwords;
++}
++
+ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr, void *obj, asDWORD *args, void *retPointer, asQWORD &/*retQW2*/, void *secondObject)
+ {
+ 	asCScriptEngine            *engine    = context->m_engine;
+@@ -97,7 +135,8 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr,
+ 	asQWORD retQW = 0;
+ 
+ 	// Prepare the parameters
+-	asDWORD paramBuffer[64];
++	asDWORD fixedParamBuffer[X86_FIXED_ARG_DWORDS+1];
++	asDWORD *paramBuffer = fixedParamBuffer;
+ 	int callConv = sysFunc->callConv;
+ 
+ 	// Changed because need check for ICC_THISCALL_OBJFIRST or
+@@ -108,6 +147,17 @@ asQWORD CallSystemFunctionNative(asCContext *context, asCScriptFunction *descr,
+ 
+ 	int dpos = 1;
+ 
++	// ALTERED: the arguments of a function taking an object by value, and of a functor method, are copied into paramBuffer below, and
++	// nothing limited how many there were: a registered function with more than the fixed buffer holds (a value type and 63 ints) was
++	// called with the arguments written past it, over the rest of the frame. Those are copied into a buffer on the stack made as large
++	// as they need (the routines below push them on the stack again for the call, so this asks for no more than the call itself does).
++	if( sysFunc->takesObjByVal || isThisCallMethod )
++	{
++		int dwords = CopiedArgDwords(descr, callConv);
++		if( dwords > X86_FIXED_ARG_DWORDS )
++			paramBuffer = (asDWORD*)AS_X86_ALLOCA(sizeof(asDWORD)*(dwords + 1));
++	}
++
+ 	if( isThisCallMethod &&
+ 		(callConv >= ICC_THISCALL_OBJFIRST &&
+ 		 callConv <= ICC_VIRTUAL_THISCALL_OBJFIRST_RETURNINMEM) )
