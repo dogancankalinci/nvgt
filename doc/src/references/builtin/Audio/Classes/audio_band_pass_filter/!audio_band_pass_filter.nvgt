@@ -8,6 +8,7 @@
 	## Remarks:
 		This is an audio_node with one input and one output bus, and has all of the methods and properties of audio_node as well as the ones listed here. Its settings can be changed while audio is playing.
 		The order must be even, as the filter is made of second order sections: an odd order of 7 or less is refused and the constructor throws, while an order above 8 is taken as 8.
+		A cutoff frequency that isn't above 0, or an order the filter can't be stable with at any frequency, is refused and the constructor throws, with SOUNDSYSTEM_LAST_ERROR set. One the filter can't be stable at, such as one at or above half the sample rate or very close to 0, is moved to a nearby frequency it is stable at, which cutoff_frequency then reads; setting cutoff_frequency or order later does the same.
 		This gives the sound of a radio or an old telephone line.
 */
 
