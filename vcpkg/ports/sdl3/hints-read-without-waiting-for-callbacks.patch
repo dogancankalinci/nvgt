@@ -1,0 +1,221 @@
+diff --git a/src/SDL_hints.c b/src/SDL_hints.c
+index 36998c6..70b8527 100644
+--- a/src/SDL_hints.c
++++ b/src/SDL_hints.c
+@@ -42,6 +42,31 @@ typedef struct SDL_Hint
+ 
+ static SDL_AtomicU32 SDL_hint_props;
+ 
++/* Held while a hint changes (set, reset, a callback added or removed) and while the callbacks of the change run, which ran with the hints'
++ * own lock held instead: SDL_GetHint() takes that one, so every thread reading any hint waited for every callback. Some callbacks wait for
++ * long, HIDAPI's gamepad drivers' for their device's answers (a Nintendo Switch controller's input mode, LEDs) or for the joystick lock,
++ * which HIDAPI holds while it sets a USB gamepad up, and Android's UI thread reads hints with every text the keyboard commits, every focus
++ * change, back key and IME enter, so it froze for as long, long enough to be reported as not responding. With the callbacks run under this
++ * lock, a hint is read without waiting for them: a reader gets the new value once it is stored, which, the change and the read being on
++ * different threads, a read made just after the change got before. Changes and their callbacks keep the order they had. Taken before the
++ * hints' lock. Created once and never destroyed, as a hint can be read or set while SDL quits; without it (out of memory), the callbacks
++ * run with the hints' lock held, as before. */
++static void *SDL_hint_callbacks_lock; // An SDL_Mutex, used through SDL_GetAtomicPointer()
++
++static SDL_Mutex *GetHintCallbacksLock(void)
++{
++    SDL_Mutex *lock = (SDL_Mutex *)SDL_GetAtomicPointer(&SDL_hint_callbacks_lock);
++    if (!lock) {
++        SDL_Mutex *created = SDL_CreateMutex();
++        if (created && !SDL_CompareAndSwapAtomicPointer(&SDL_hint_callbacks_lock, NULL, created)) {
++            // Somebody else created it before us, just use that one
++            SDL_DestroyMutex(created);
++        }
++        lock = (SDL_Mutex *)SDL_GetAtomicPointer(&SDL_hint_callbacks_lock);
++    }
++    return lock;
++}
++
+ 
+ void SDL_InitHints(void)
+ {
+@@ -49,6 +74,10 @@ void SDL_InitHints(void)
+ 
+ void SDL_QuitHints(void)
+ {
++    // The hints and their callbacks go with their properties: not while callbacks run.
++    SDL_Mutex *callbacks_lock = GetHintCallbacksLock();
++    SDL_LockMutex(callbacks_lock);
++
+     SDL_PropertiesID props;
+     do {
+         props = SDL_GetAtomicU32(&SDL_hint_props);
+@@ -57,6 +86,8 @@ void SDL_QuitHints(void)
+     if (props) {
+         SDL_DestroyProperties(props);
+     }
++
++    SDL_UnlockMutex(callbacks_lock);
+ }
+ 
+ static SDL_PropertiesID GetHintProperties(bool create)
+@@ -120,23 +151,19 @@ bool SDL_SetHintWithPriority(const char *name, const char *value, SDL_HintPriori
+ 
+     bool result = false;
+ 
++    SDL_Mutex *callbacks_lock = GetHintCallbacksLock();
++    SDL_LockMutex(callbacks_lock);
+     SDL_LockProperties(hints);
+ 
++    char *old_value = NULL;
++    bool changed = false;
+     SDL_Hint *hint = (SDL_Hint *)SDL_GetPointerProperty(hints, name, NULL);
+     if (hint) {
+         if (priority >= hint->priority) {
+             if (hint->value != value && (!value || !hint->value || SDL_strcmp(hint->value, value) != 0)) {
+-                char *old_value = hint->value;
+-
++                old_value = hint->value;
+                 hint->value = value ? SDL_strdup(value) : NULL;
+-                SDL_HintWatch *entry = hint->callbacks;
+-                while (entry) {
+-                    // Save the next entry in case this one is deleted
+-                    SDL_HintWatch *next = entry->next;
+-                    entry->callback(entry->userdata, name, old_value, value);
+-                    entry = next;
+-                }
+-                SDL_free(old_value);
++                changed = true;
+             }
+             hint->priority = priority;
+             result = true;
+@@ -151,6 +178,21 @@ bool SDL_SetHintWithPriority(const char *name, const char *value, SDL_HintPriori
+         }
+     }
+ 
++    // The callbacks with only the callbacks lock held (see SDL_hint_callbacks_lock); the hint stays, as hints go only with SDL_QuitHints().
++    if (callbacks_lock) {
++        SDL_UnlockProperties(hints);
++    }
++    if (changed) {
++        SDL_HintWatch *entry = hint->callbacks;
++        while (entry) {
++            // Save the next entry in case this one is deleted
++            SDL_HintWatch *next = entry->next;
++            entry->callback(entry->userdata, name, old_value, value);
++            entry = next;
++        }
++        SDL_free(old_value);
++    }
++
+ #ifdef SDL_PLATFORM_ANDROID
+     if (SDL_strcmp(name, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY) == 0) {
+         // Special handling for this hint, which needs to persist outside the normal application flow
+@@ -158,7 +200,10 @@ bool SDL_SetHintWithPriority(const char *name, const char *value, SDL_HintPriori
+     }
+ #endif // SDL_PLATFORM_ANDROID
+ 
+-    SDL_UnlockProperties(hints);
++    if (!callbacks_lock) {
++        SDL_UnlockProperties(hints);
++    }
++    SDL_UnlockMutex(callbacks_lock);
+ 
+     return result;
+ }
+@@ -178,17 +223,26 @@ bool SDL_ResetHint(const char *name)
+ 
+     bool result = false;
+ 
++    SDL_Mutex *callbacks_lock = GetHintCallbacksLock();
++    SDL_LockMutex(callbacks_lock);
+     SDL_LockProperties(hints);
+ 
+     SDL_Hint *hint = (SDL_Hint *)SDL_GetPointerProperty(hints, name, NULL);
+     if (hint) {
+         if ((!env && hint->value) || (env && !hint->value) || (env && SDL_strcmp(env, hint->value) != 0)) {
++            // With only the callbacks lock held (see SDL_hint_callbacks_lock), before the value goes, as before.
++            if (callbacks_lock) {
++                SDL_UnlockProperties(hints);
++            }
+             for (SDL_HintWatch *entry = hint->callbacks; entry;) {
+                 // Save the next entry in case this one is deleted
+                 SDL_HintWatch *next = entry->next;
+                 entry->callback(entry->userdata, name, hint->value, env);
+                 entry = next;
+             }
++            if (callbacks_lock) {
++                SDL_LockProperties(hints);
++            }
+         }
+         SDL_free(hint->value);
+         hint->value = NULL;
+@@ -208,6 +262,7 @@ bool SDL_ResetHint(const char *name)
+ #endif // SDL_PLATFORM_ANDROID
+ 
+     SDL_UnlockProperties(hints);
++    SDL_UnlockMutex(callbacks_lock);
+ 
+     return result;
+ }
+@@ -247,7 +302,11 @@ static void SDLCALL ResetHintsCallback(void *userdata, SDL_PropertiesID hints, c
+ 
+ void SDL_ResetHints(void)
+ {
++    // A change of every hint (see SDL_hint_callbacks_lock), whose callbacks run within the enumeration, with the hints' lock held as before.
++    SDL_Mutex *callbacks_lock = GetHintCallbacksLock();
++    SDL_LockMutex(callbacks_lock);
+     SDL_EnumerateProperties(GetHintProperties(false), ResetHintsCallback, NULL);
++    SDL_UnlockMutex(callbacks_lock);
+ }
+ 
+ bool SDL_SetHint(const char *name, const char *value)
+@@ -337,6 +396,8 @@ bool SDL_AddHintCallback(const char *name, SDL_HintCallback callback, void *user
+ 
+     bool result = false;
+ 
++    SDL_Mutex *callbacks_lock = GetHintCallbacksLock();
++    SDL_LockMutex(callbacks_lock);
+     SDL_LockProperties(hints);
+ 
+     SDL_RemoveHintCallback(name, callback, userdata);
+@@ -349,6 +410,7 @@ bool SDL_AddHintCallback(const char *name, SDL_HintCallback callback, void *user
+         if (!hint) {
+             SDL_free(entry);
+             SDL_UnlockProperties(hints);
++            SDL_UnlockMutex(callbacks_lock);
+             return false;
+         } else {
+             hint->value = NULL;
+@@ -362,11 +424,17 @@ bool SDL_AddHintCallback(const char *name, SDL_HintCallback callback, void *user
+     entry->next = hint->callbacks;
+     hint->callbacks = entry;
+ 
+-    // Now call it with the current value
++    // Now call it with the current value, with only the callbacks lock held (see SDL_hint_callbacks_lock)
+     const char *value = SDL_GetHint(name);
++    if (callbacks_lock) {
++        SDL_UnlockProperties(hints);
++    }
+     callback(userdata, name, value, value);
+ 
+-    SDL_UnlockProperties(hints);
++    if (!callbacks_lock) {
++        SDL_UnlockProperties(hints);
++    }
++    SDL_UnlockMutex(callbacks_lock);
+ 
+     return result;
+ }
+@@ -382,6 +450,9 @@ void SDL_RemoveHintCallback(const char *name, SDL_HintCallback callback, void *u
+         return;
+     }
+ 
++    // Not while another thread runs the callbacks (see SDL_hint_callbacks_lock): once this returns, the callback isn't called any more.
++    SDL_Mutex *callbacks_lock = GetHintCallbacksLock();
++    SDL_LockMutex(callbacks_lock);
+     SDL_LockProperties(hints);
+     SDL_Hint *hint = (SDL_Hint *)SDL_GetPointerProperty(hints, name, NULL);
+     if (hint) {
+@@ -400,5 +471,6 @@ void SDL_RemoveHintCallback(const char *name, SDL_HintCallback callback, void *u
+         }
+     }
+     SDL_UnlockProperties(hints);
++    SDL_UnlockMutex(callbacks_lock);
+ }
+ 

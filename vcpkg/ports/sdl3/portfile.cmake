@@ -16,6 +16,7 @@ vcpkg_from_github(
         android-file-dialog-callback-cleared-first.patch
         android-surface-changed-lock-only-to-recreate.patch
         android-joystick-calls-when-unlocked.patch
+        hints-read-without-waiting-for-callbacks.patch
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" SDL_STATIC)
