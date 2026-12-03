@@ -430,7 +430,7 @@ bool legacy_pack::delete_file(const string& pack_filename) {
 				return false;
 			total_bytesread += bytesread;
 		}
-		new_eof = pack_ftell(fptr);
+		new_eof = item.offset - oldblock + item.filesize; // Where the moved item now ends: the handle's position after the moves, as it was, missed an empty item, which moves no data, and cut into the item before it.
 		pack_items[pack_filenames[i]].offset -= oldblock;
 		item.offset -= oldblock;
 		if (pack_fseek(fptr, item.offset - item.namelen - (sizeof(unsigned int) * 3), SEEK_SET) != 0 || fwrite(&item, sizeof(unsigned int), 3, fptr) != 3 || fwrite(pack_filenames[i].c_str(), 1, item.namelen, fptr) != item.namelen)
