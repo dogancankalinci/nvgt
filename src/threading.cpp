@@ -819,7 +819,12 @@ struct pool_thread_holder {
 		if (!stand_in) return;
 		{
 			std::lock_guard<std::mutex> lock(pool_links_mutex());
-			link->name = link->real->getName();
+			// With no memory for the copy of the name (std::bad_alloc thrown out of this destructor ended the program) the link keeps the
+			// name it holds: the one it was made with or set since through the stand-in.
+			try {
+				link->name = link->real->getName();
+			} catch (...) {
+			}
 			link->priority = link->real->getPriority();
 			link->live = false;
 			link->real = nullptr;
