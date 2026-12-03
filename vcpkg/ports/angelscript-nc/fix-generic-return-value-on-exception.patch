@@ -1,0 +1,128 @@
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+index 88116a8..e4319a5 100644
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -6979,8 +6979,11 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
+ 		return int(args - m_regs.stackPointer) + CleanArgsOfUnmadeCall(this, descr, args); // ALTERED: see CallSystemFunction
+ 	}
+ 
++	void *retPointer = 0; // ALTERED: see below
+ 	if( descr->DoesReturnOnStack() )
+ 	{
++		retPointer = (void*)*(asPWORD*)args;
++
+ 		// Skip the address where the return value will be stored
+ 		args += AS_PTR_SIZE;
+ 		popSize += AS_PTR_SIZE;
+@@ -7063,6 +7066,18 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
+ 			m_engine->CallObjectMethod(m_regs.objectRegister, CastToObjectType(descr->returnType.GetTypeInfo())->beh.addref);
+ 	}
+ 
++	// ALTERED: a value returned on the stack that the function made with SetReturnObject before it raised an exception (a script one,
++	// or a C++ one turned into one above) is destroyed, as CallSystemFunction destroys the value a native function returned with
++	// an exception: the caller takes the call for one that didn't complete, never marks the location initialized, and the value
++	// was never destroyed (a string's memory leaked). A function that constructs the value in place through
++	// GetAddressOfReturnLocation and then raises an exception still leaves it, as nothing tells whether it made it.
++	if( m_status == asEXECUTION_EXCEPTION && retPointer && gen.returnObjectMade )
++	{
++		asCObjectType *ot = CastToObjectType(descr->returnType.GetTypeInfo());
++		if( ot && ot->beh.destruct )
++			m_engine->CallObjectMethod(retPointer, ot->beh.destruct);
++	}
++
+ 	// Clean up arguments
+ 	const asUINT cleanCount = sysFunc->cleanArgs.GetLength();
+ 	if( cleanCount )
+diff --git a/sdk/angelscript/source/as_generic.cpp b/sdk/angelscript/source/as_generic.cpp
+index d431fe4..6778386 100644
+--- a/sdk/angelscript/source/as_generic.cpp
++++ b/sdk/angelscript/source/as_generic.cpp
+@@ -56,6 +56,7 @@ asCGeneric::asCGeneric(asCScriptEngine *engine, asCScriptFunction *sysFunction,
+ 	
+ 	objectRegister = 0;
+ 	returnVal = 0;
++	returnObjectMade = false;
+ }
+ 
+ // internal
+@@ -478,7 +479,7 @@ int asCGeneric::SetReturnObject(void *obj)
+ 		// Here we should just initialize that memory by calling the copy constructor
+ 		// or the default constructor followed by the assignment operator
+ 		void *mem = (void*)*(asPWORD*)&stackPointer[-AS_PTR_SIZE];
+-		engine->ConstructScriptObjectCopy(mem, obj, CastToObjectType(dt->GetTypeInfo()));
++		returnObjectMade = engine->ConstructScriptObjectCopy(mem, obj, CastToObjectType(dt->GetTypeInfo())); // ALTERED: see asCContext::CallGeneric
+ 		return 0;
+ 	}
+ 
+@@ -785,7 +786,7 @@ int asCGenericVariadic::SetReturnObject(void* obj)
+ 		// Here we should just initialize that memory by calling the copy constructor
+ 		// or the default constructor followed by the assignment operator
+ 		void* mem = (void*)*(asPWORD*)&stackPointer[-(AS_PTR_SIZE + 1)];
+-		engine->ConstructScriptObjectCopy(mem, obj, CastToObjectType(dt->GetTypeInfo()));
++		returnObjectMade = engine->ConstructScriptObjectCopy(mem, obj, CastToObjectType(dt->GetTypeInfo())); // ALTERED: see asCContext::CallGeneric
+ 		return 0;
+ 	}
+ 
+diff --git a/sdk/angelscript/source/as_generic.h b/sdk/angelscript/source/as_generic.h
+index ad88f4b..ceab24b 100644
+--- a/sdk/angelscript/source/as_generic.h
++++ b/sdk/angelscript/source/as_generic.h
+@@ -101,6 +101,9 @@ public:
+ 	void *objectRegister;
+ 
+ 	asQWORD returnVal;
++
++	// ALTERED: whether SetReturnObject constructed the value the function returns on the stack, see asCContext::CallGeneric
++	bool returnObjectMade;
+ };
+ 
+ class asCGenericVariadic : public asCGeneric
+diff --git a/sdk/angelscript/source/as_scriptengine.cpp b/sdk/angelscript/source/as_scriptengine.cpp
+index 9c09f8a..6c16631 100644
+--- a/sdk/angelscript/source/as_scriptengine.cpp
++++ b/sdk/angelscript/source/as_scriptengine.cpp
+@@ -6533,9 +6533,11 @@ void *asCScriptEngine::CreateScriptObjectCopy(void *origObj, const asITypeInfo *
+ }
+ 
+ // internal
+-void asCScriptEngine::ConstructScriptObjectCopy(void *mem, void *obj, asCObjectType *type)
++// ALTERED: returns whether the object was constructed at mem (by its copy constructor, or by its default constructor, whether the
++// assignment that follows succeeded or not), for asCContext::CallGeneric, which destroys it when the function then fails
++bool asCScriptEngine::ConstructScriptObjectCopy(void *mem, void *obj, asCObjectType *type)
+ {
+-	if( type == 0 || mem == 0 || obj == 0 ) return;
++	if( type == 0 || mem == 0 || obj == 0 ) return false;
+ 
+ 	// This function is only meant to be used for value types
+ 	asASSERT( type->flags & asOBJ_VALUE );
+@@ -6566,7 +6568,7 @@ void asCScriptEngine::ConstructScriptObjectCopy(void *mem, void *obj, asCObjectT
+ 					asIScriptContext *ctx = asGetActiveContext();
+ 					if( ctx && ctx->GetState() != asEXECUTION_EXCEPTION )
+ 						ctx->SetException(TXT_EXCEPTION_IN_NESTED_CALL);
+-					return;
++					return false;
+ 				}
+ 			}
+ 			else
+@@ -6575,6 +6577,8 @@ void asCScriptEngine::ConstructScriptObjectCopy(void *mem, void *obj, asCObjectT
+ 
+ 		AssignScriptObject(mem, obj, type);
+ 	}
++
++	return true;
+ }
+ 
+ // interface
+diff --git a/sdk/angelscript/source/as_scriptengine.h b/sdk/angelscript/source/as_scriptengine.h
+index 00950fb..f70efdc 100644
+--- a/sdk/angelscript/source/as_scriptengine.h
++++ b/sdk/angelscript/source/as_scriptengine.h
+@@ -251,7 +251,7 @@ public:
+ 	int   CallScriptObjectMethod(void *obj, int func);
+ 	int   CallCopyBehaviour(void *dst, void *src, int func);
+ 
+-	void ConstructScriptObjectCopy(void *mem, void *obj, asCObjectType *type);
++	bool ConstructScriptObjectCopy(void *mem, void *obj, asCObjectType *type); // ALTERED: whether the object was constructed
+ 
+ 	void DeleteDiscardedModules();
+ 
