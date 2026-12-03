@@ -439,6 +439,12 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             }
         }
 
+        // A nativeQuit() the activity before left to SDL's thread (see quitNativeOrLeaveToSDLThread()) isn't made any more: this activity
+        // takes SDL's native state over as it is, which nativeQuit() would free under it.
+        synchronized (mNativeQuitLock) {
+            mNativeQuitLeftToSDLThread = false;
+        }
+
         // Set up JNI
         SDL.setupJNI();
 
@@ -734,9 +740,43 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             }
         }
 
-        SDLActivity.nativeQuit();
+        quitNativeOrLeaveToSDLThread();
 
         super.onDestroy();
+    }
+
+    // nativeQuit() frees SDL's activity and lifecycle locks, its lifecycle semaphore and its asset manager, which SDL's thread uses for as long
+    // as it runs: still running when onDestroy() stopped waiting for it (a script taking more than a second to end, its window being destroyed
+    // as it quits, say), it could be holding the activity lock as nativeQuit() destroyed and freed it, and then unlock the freed lock, or wait
+    // on the freed semaphore. Then the thread makes nativeQuit() itself, once SDL's main has returned (sdlMainReturned()), rather than this
+    // thread under it; otherwise it is made here, at once, as before. Under mNativeQuitLock.
+    private static final Object mNativeQuitLock = new Object();
+    private static boolean mSDLMainReturned = false;
+    private static boolean mNativeQuitLeftToSDLThread = false;
+
+    private static void quitNativeOrLeaveToSDLThread() {
+        Thread sdlThread = SDLActivity.mSDLThread;
+        synchronized (mNativeQuitLock) {
+            if (sdlThread != null && sdlThread.isAlive() && !mSDLMainReturned) {
+                Log.v(TAG, "SDLThread still running: native quit left to it");
+                mNativeQuitLeftToSDLThread = true;
+                return;
+            }
+        }
+        SDLActivity.nativeQuit();
+    }
+
+    // Called by SDLMain on SDL's thread as SDL's main returns.
+    static void sdlMainReturned() {
+        boolean quit;
+        synchronized (mNativeQuitLock) {
+            mSDLMainReturned = true;
+            quit = mNativeQuitLeftToSDLThread;
+            mNativeQuitLeftToSDLThread = false;
+        }
+        if (quit) {
+            SDLActivity.nativeQuit();
+        }
     }
 
     /** Answers the dialogs that script threads wait for on this activity as it is destroyed. Android removes a dialog's window together with
@@ -903,6 +943,9 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                     // FIXME: Why aren't we enabling sensor input at start?
 
                     mSDLThread = new Thread(new SDLMain(), "SDLThread");
+                    synchronized (mNativeQuitLock) {
+                        mSDLMainReturned = false; // This thread's, see quitNativeOrLeaveToSDLThread()
+                    }
                     mSurface.enableSensor(Sensor.TYPE_ACCELEROMETER, true);
                     // SDL's thread reads the surface's size as it creates its window: whatever is queued, the size among it (see
                     // SDLSurface.surfaceChanged()), is made first, as it was before the thread started. Nothing is queued then in practice.
@@ -3037,6 +3080,7 @@ class SDLMain implements Runnable {
 
         SDLActivity.nativeInitMainThread();
         SDLActivity.mSingleton.main();
+        SDLActivity.sdlMainReturned(); // Makes the nativeQuit() an activity destroyed meanwhile left to this thread, see there.
         SDLActivity.nativeCleanupMainThread();
 
         if (SDLActivity.mSingleton != null && !SDLActivity.mSingleton.isFinishing()) {
