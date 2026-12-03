@@ -1,0 +1,274 @@
+diff --git a/src/events/SDL_clipboardevents.c b/src/events/SDL_clipboardevents.c
+index eb0e892..ca5f16f 100644
+--- a/src/events/SDL_clipboardevents.c
++++ b/src/events/SDL_clipboardevents.c
+@@ -29,8 +29,11 @@
+ void SDL_SendClipboardUpdate(bool owner, char **mime_types, size_t num_mime_types)
+ {
+     if (!owner) {
++        // As one change of the state, see SDL_LockClipboard(): between the two, a clipboard set on another thread had its mime types replaced
++        SDL_LockClipboard();
+         SDL_CancelClipboardData(0);
+         SDL_SaveClipboardMimeTypes((const char **)mime_types, num_mime_types);
++        SDL_UnlockClipboard();
+     }
+ 
+     if (SDL_EventEnabled(SDL_EVENT_CLIPBOARD_UPDATE)) {
+diff --git a/src/video/SDL_clipboard.c b/src/video/SDL_clipboard.c
+index a9887fd..ce462cf 100644
+--- a/src/video/SDL_clipboard.c
++++ b/src/video/SDL_clipboard.c
+@@ -25,6 +25,50 @@
+ #include "../events/SDL_events_c.h"
+ #include "../events/SDL_clipboardevents_c.h"
+ 
++#ifdef SDL_PLATFORM_ANDROID
++/* Java's UI thread reports a change of the clipboard made by another app (SDLClipboardHandler.onPrimaryClipChanged() ->
++ * onNativeClipboardChanged() -> SDL_SendClipboardUpdate()), and also the change the app itself just made, by cancelling the clipboard
++ * data and replacing the mime types of the video device, while SDL_SetClipboardData() replaces and reads the same state on the thread
++ * that sets the clipboard: both freed the same data and mime types (a double free), or one read what the other had just freed, which
++ * ends the app; SDL_VideoQuit() frees the device under the UI thread the same way. This lock is held around those state changes and
++ * reads only, never across the platform's clipboard calls (Java, over JNI), so the UI thread waits for nothing longer than a state
++ * change. Recursive, as these call each other. Created once and never destroyed, as the UI thread reports changes at any time; without
++ * it (out of memory) nothing is locked, as before. */
++static void *SDL_clipboard_lock; // An SDL_Mutex, used through SDL_GetAtomicPointer()
++
++static SDL_Mutex *GetClipboardLock(void)
++{
++    SDL_Mutex *lock = (SDL_Mutex *)SDL_GetAtomicPointer(&SDL_clipboard_lock);
++    if (!lock) {
++        SDL_Mutex *created = SDL_CreateMutex();
++        if (created && !SDL_CompareAndSwapAtomicPointer(&SDL_clipboard_lock, NULL, created)) {
++            // Somebody else created it before us, just use that one
++            SDL_DestroyMutex(created);
++        }
++        lock = (SDL_Mutex *)SDL_GetAtomicPointer(&SDL_clipboard_lock);
++    }
++    return lock;
++}
++
++void SDL_LockClipboard(void) SDL_NO_THREAD_SAFETY_ANALYSIS
++{
++    SDL_LockMutex(GetClipboardLock());
++}
++
++void SDL_UnlockClipboard(void) SDL_NO_THREAD_SAFETY_ANALYSIS
++{
++    SDL_UnlockMutex(GetClipboardLock());
++}
++#else
++void SDL_LockClipboard(void)
++{
++}
++
++void SDL_UnlockClipboard(void)
++{
++}
++#endif // SDL_PLATFORM_ANDROID
++
+ void SDL_FreeClipboardMimeTypes(SDL_VideoDevice *_this)
+ {
+     if (_this->clipboard_mime_types) {
+@@ -40,14 +84,18 @@ void SDL_FreeClipboardMimeTypes(SDL_VideoDevice *_this)
+ 
+ void SDL_CancelClipboardData(Uint32 sequence)
+ {
++    SDL_LockClipboard();
++
+     SDL_VideoDevice *_this = SDL_GetVideoDevice();
+ 
+     if (!_this) {
++        SDL_UnlockClipboard();
+         return;
+     }
+ 
+     if (sequence && sequence != _this->clipboard_sequence) {
+         // This clipboard data was already canceled
++        SDL_UnlockClipboard();
+         return;
+     }
+ 
+@@ -60,9 +108,21 @@ void SDL_CancelClipboardData(Uint32 sequence)
+     _this->clipboard_callback = NULL;
+     _this->clipboard_cleanup = NULL;
+     _this->clipboard_userdata = NULL;
++
++    SDL_UnlockClipboard();
+ }
+ 
++static bool SDL_SaveClipboardMimeTypesLocked(const char *const *mime_types, size_t num_mime_types);
++
+ bool SDL_SaveClipboardMimeTypes(const char *const *mime_types, size_t num_mime_types)
++{
++    SDL_LockClipboard();
++    const bool result = SDL_SaveClipboardMimeTypesLocked(mime_types, num_mime_types);
++    SDL_UnlockClipboard();
++    return result;
++}
++
++static bool SDL_SaveClipboardMimeTypesLocked(const char *const *mime_types, size_t num_mime_types)
+ {
+     SDL_VideoDevice *_this = SDL_GetVideoDevice();
+ 
+@@ -95,15 +155,20 @@ bool SDL_SaveClipboardMimeTypes(const char *const *mime_types, size_t num_mime_t
+ 
+ bool SDL_SetClipboardData(SDL_ClipboardDataCallback callback, SDL_ClipboardCleanupCallback cleanup, void *userdata, const char *const *mime_types, size_t num_mime_types)
+ {
++    // The state below is changed and read with the clipboard lock held, the platform's clipboard set without it, see SDL_LockClipboard()
++    SDL_LockClipboard();
++
+     SDL_VideoDevice *_this = SDL_GetVideoDevice();
+ 
+     if (!_this) {
++        SDL_UnlockClipboard();
+         return SDL_UninitializedVideo();
+     }
+ 
+     // Parameter validation
+     if (!((callback && mime_types && num_mime_types > 0) ||
+           (!callback && !mime_types && num_mime_types == 0))) {
++        SDL_UnlockClipboard();
+         return SDL_SetError("Invalid parameters");
+     }
+ 
+@@ -119,10 +184,12 @@ bool SDL_SetClipboardData(SDL_ClipboardDataCallback callback, SDL_ClipboardClean
+ 
+     if (!SDL_SaveClipboardMimeTypes(mime_types, num_mime_types)) {
+         SDL_ClearClipboardData();
++        SDL_UnlockClipboard();
+         return false;
+     }
+ 
+     if (_this->SetClipboardData) {
++        SDL_UnlockClipboard();
+         if (!_this->SetClipboardData(_this)) {
+             return false;
+         }
+@@ -130,6 +197,7 @@ bool SDL_SetClipboardData(SDL_ClipboardDataCallback callback, SDL_ClipboardClean
+         char *text = NULL;
+         size_t size;
+ 
++        // The text is taken with the lock held, and set after it is let go of: the first text mime type that gives any, as before
+         for (size_t i = 0; i < num_mime_types; ++i) {
+             const char *mime_type = _this->clipboard_mime_types[i];
+             if (SDL_IsTextMimeType(mime_type)) {
+@@ -138,21 +206,24 @@ bool SDL_SetClipboardData(SDL_ClipboardDataCallback callback, SDL_ClipboardClean
+                     text = (char *)SDL_malloc(size + 1);
+                     SDL_memcpy(text, data, size);
+                     text[size] = '\0';
+-                    if (!_this->SetClipboardText(_this, text)) {
+-                        SDL_free(text);
+-                        return false;
+-                    }
+                     break;
+                 }
+             }
+         }
++        SDL_UnlockClipboard();
+         if (text) {
++            if (!_this->SetClipboardText(_this, text)) {
++                SDL_free(text);
++                return false;
++            }
+             SDL_free(text);
+         } else {
+             if (!_this->SetClipboardText(_this, "")) {
+                 return false;
+             }
+         }
++    } else {
++        SDL_UnlockClipboard();
+     }
+ 
+     char **mime_types_copy = SDL_CopyClipboardMimeTypes(mime_types, num_mime_types, true);
+@@ -172,9 +243,11 @@ void *SDL_GetInternalClipboardData(SDL_VideoDevice *_this, const char *mime_type
+ {
+     void *data = NULL;
+ 
++    SDL_LockClipboard();
+     if (_this->clipboard_callback) {
+         if (!SDL_HasInternalClipboardData(_this, mime_type)) {
+             // The callback hasn't advertised that it can handle this mime type
++            SDL_UnlockClipboard();
+             return NULL;
+         }
+ 
+@@ -190,6 +263,7 @@ void *SDL_GetInternalClipboardData(SDL_VideoDevice *_this, const char *mime_type
+             }
+         }
+     }
++    SDL_UnlockClipboard();
+     return data;
+ }
+ 
+@@ -235,13 +309,17 @@ void *SDL_GetClipboardData(const char *mime_type, size_t *size)
+ bool SDL_HasInternalClipboardData(SDL_VideoDevice *_this, const char *mime_type)
+ {
+     size_t i;
++    bool result = false;
+ 
++    SDL_LockClipboard();
+     for (i = 0; i < _this->num_clipboard_mime_types; ++i) {
+         if (SDL_strcmp(mime_type, _this->clipboard_mime_types[i]) == 0) {
+-            return true;
++            result = true;
++            break;
+         }
+     }
+-    return false;
++    SDL_UnlockClipboard();
++    return result;
+ }
+ 
+ bool SDL_HasClipboardData(const char *mime_type)
+@@ -313,10 +391,13 @@ char **SDL_GetClipboardMimeTypes(size_t *num_mime_types)
+         return NULL;
+     }
+ 
++    SDL_LockClipboard();
+     if (num_mime_types) {
+         *num_mime_types = _this->num_clipboard_mime_types;
+     }
+-    return SDL_CopyClipboardMimeTypes((const char **)_this->clipboard_mime_types, _this->num_clipboard_mime_types, false);
++    char **result = SDL_CopyClipboardMimeTypes((const char **)_this->clipboard_mime_types, _this->num_clipboard_mime_types, false);
++    SDL_UnlockClipboard();
++    return result;
+ }
+ 
+ // Clipboard text
+diff --git a/src/video/SDL_clipboard_c.h b/src/video/SDL_clipboard_c.h
+index d0476d1..5f2b76e 100644
+--- a/src/video/SDL_clipboard_c.h
++++ b/src/video/SDL_clipboard_c.h
+@@ -32,6 +32,10 @@ extern bool SDL_IsTextMimeType(const char *mime_type);
+ // Cancel the clipboard data callback, called internally for cleanup
+ extern void SDL_CancelClipboardData(Uint32 sequence);
+ 
++// Held around changes of the clipboard state on Android, see SDL_clipboard.c; they do nothing on the other platforms
++extern void SDL_LockClipboard(void);
++extern void SDL_UnlockClipboard(void);
++
+ // Call the clipboard callback for application data
+ extern void *SDL_GetInternalClipboardData(SDL_VideoDevice *_this, const char *mime_type, size_t *size);
+ extern bool SDL_HasInternalClipboardData(SDL_VideoDevice *_this, const char *mime_type);
+diff --git a/src/video/SDL_video.c b/src/video/SDL_video.c
+index 8d8002f..7623fda 100644
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -4715,6 +4715,8 @@ void SDL_VideoQuit(void)
+     SDL_free(_this->displays);
+     _this->displays = NULL;
+ 
++    // The device goes with the clipboard lock held, as Android's UI thread can be using its clipboard state, see SDL_LockClipboard()
++    SDL_LockClipboard();
+     SDL_CancelClipboardData(0);
+ 
+     if (_this->primary_selection_text) {
+@@ -4723,6 +4725,7 @@ void SDL_VideoQuit(void)
+     }
+     _this->free(_this);
+     _this = NULL;
++    SDL_UnlockClipboard();
+ 
+     // This needs to happen after the video subsystem has removed pen data
+     SDL_QuitPen();
