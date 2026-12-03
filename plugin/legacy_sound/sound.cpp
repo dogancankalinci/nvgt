@@ -2574,23 +2574,26 @@ unsigned int get_input_device_name(unsigned int device, char* buffer, unsigned i
 	if (!BASS_RecordGetDeviceInfo(device, &i))
 		return 0;
 	DWORD namelen = strlen(i.name);
-	if (bufsize < namelen)
+	if (bufsize <= namelen) // No room for the name and its terminator, which it was copied without: the caller's terminator at buffer[namelen] then wrote past a buffer exactly that long.
 		return namelen;
-	strncpy(buffer, i.name, namelen);
+	memcpy(buffer, i.name, namelen + 1);
 	return namelen;
 }
 // The type of the string arrays the device lists are returned in, looked up once when the plugin registers its functions (see
 // g_pack_string_array_type in pack.cpp: looked up on every call, the lookup ran with no lock while a build on another thread
 // could change the engine's list of template instances it walks).
 static asITypeInfo* g_sound_string_array_type = nullptr;
+// The names of the devices get_input_device_count() counts, enabled and not loopback, in order: named by the raw device index, the list held the wrong names once a disabled or loopback device came before an enabled one. Names of 512 bytes or more overran the buffer they were copied through, and are taken whole now.
 CScriptArray* list_input_devices() {
-	DWORD count = get_input_device_count();
-	CScriptArray* array = CScriptArray::Create(g_sound_string_array_type, count);
-	for (int i = 0; i < count; i++) {
-		char devname[512];
-		int r = get_input_device_name(i, devname, 512);
-		devname[r] = 0;
-		((string*)(array->At(i)))->assign(devname);
+	if (!sound_initialized)
+		init_sound();
+	CScriptArray* array = CScriptArray::Create(g_sound_string_array_type);
+	if (!array) return NULL;
+	BASS_DEVICEINFO inf;
+	for (DWORD i = 0; BASS_RecordGetDeviceInfo(i, &inf); i++) {
+		if (inf.flags & BASS_DEVICE_LOOPBACK || !(inf.flags & BASS_DEVICE_ENABLED)) continue;
+		string name = inf.name? inf.name : "";
+		array->InsertLast(&name);
 	}
 	return array;
 }
@@ -2622,19 +2625,17 @@ unsigned int get_output_device_name(unsigned int device, char* buffer, unsigned 
 	if (!BASS_GetDeviceInfo(device, &i))
 		return 0;
 	DWORD namelen = strlen(i.name);
-	if (bufsize < namelen)
+	if (bufsize <= namelen) // No room for the name and its terminator, which it was copied without: the caller's terminator at buffer[namelen] then wrote past a buffer exactly that long.
 		return namelen;
-	strncpy(buffer, i.name, namelen);
+	memcpy(buffer, i.name, namelen + 1);
 	return namelen;
 }
 CScriptArray* list_output_devices() {
 	DWORD count = get_output_device_count();
 	CScriptArray* array = CScriptArray::Create(g_sound_string_array_type, count);
-	for (int i = 0; i < count; i++) {
-		char devname[512];
-		int r = get_output_device_name(i, devname, 512);
-		devname[r] = 0;
-		((string*)(array->At(i)))->assign(devname);
+	for (DWORD i = 0; array && i < count; i++) {
+		BASS_DEVICEINFO inf;
+		((string*)(array->At(i)))->assign(BASS_GetDeviceInfo(i, &inf) && inf.name? inf.name : ""); // Whole: copied through a 512 byte buffer, a longer name overran it.
 	}
 	return array;
 }
