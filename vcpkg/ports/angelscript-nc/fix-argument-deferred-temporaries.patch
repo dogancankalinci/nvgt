@@ -1,0 +1,42 @@
+diff --git a/sdk/angelscript/source/as_compiler.cpp b/sdk/angelscript/source/as_compiler.cpp
+index cb05908..8b3ec9a 100644
+--- a/sdk/angelscript/source/as_compiler.cpp
++++ b/sdk/angelscript/source/as_compiler.cpp
+@@ -16832,6 +16832,37 @@ int asCCompiler::MakeFunctionCall(asCExprContext *ctx, int funcId, asCObjectType
+ 			args[n]->type.isTemporary = true;
+ 			args[n]->type.isVariable  = true;
+ 		}
++
++		// ALTERED: and the temporaries an argument keeps until after the call (its deferred expressions: the hold on an object whose
++		// get accessor or method it called, a temporary its value came from). The arguments are compiled after the object's
++		// expression but run before it, so such a temporary could be a variable the object's expression uses on its own, which
++		// then overwrote it: a[(f() is null ? 1 : 2)].m(g.prop) put f()'s handle in the variable holding the hold on g's object,
++		// whose reference was never released (a leak of the object, without the bytecode optimizer, which otherwise removes the
++		// hold's copy as dead, losing the hold).
++		for( asUINT m = 0; m < args[n]->deferredParams.GetLength(); m++ )
++		{
++			asCExprValue &deferredType = args[n]->deferredParams[m].argType;
++			if( !deferredType.isTemporary || !objBC.IsVarUsed(deferredType.stackOffset) )
++				continue;
++
++			int oldOffset = deferredType.stackOffset;
++			bool onHeap = IsVariableOnHeap(oldOffset);
++			ReleaseTemporaryVariable(oldOffset, 0);
++
++			asCDataType dt = deferredType.dataType;
++			dt.MakeReference(false);
++
++			int l = int(reservedVariables.GetLength());
++			objBC.GetVarsUsed(reservedVariables);
++			ctx->bc.GetVarsUsed(reservedVariables);
++			int newOffset = AllocateVariable(dt, true, onHeap);
++			reservedVariables.SetLength(l);
++
++			asASSERT( onHeap == IsVariableOnHeap(newOffset) );
++
++			ctx->bc.ExchangeVar(oldOffset, newOffset);
++			deferredType.stackOffset = (short)newOffset;
++		}
+ 	}
+ 
+ 	// Constructors for value types needs to be treated differently
