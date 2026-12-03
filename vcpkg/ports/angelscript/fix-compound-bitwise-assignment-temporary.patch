@@ -1,0 +1,71 @@
+diff --git a/sdk/angelscript/source/as_compiler.cpp b/sdk/angelscript/source/as_compiler.cpp
+index 8349016..f41815d 100644
+--- a/sdk/angelscript/source/as_compiler.cpp
++++ b/sdk/angelscript/source/as_compiler.cpp
+@@ -17499,6 +17499,20 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
+ 	}
+ }
+ 
++// ALTERED: moves what keeps a compound assignment's lvalue alive (the temporary f() returned in f().x |= 1, released as a deferred
++// expression) out of the lvalue's expression, to be released after the assignment as CompileMathOperator does for +=: released by the
++// operator, before the assignment, the assignment wrote to a destroyed object. The &out arguments stay, and are assigned as before.
++static void TakeLvalueTemporaries(asCExprContext *lctx, asCArray<asSDeferredParam> &kept)
++{
++	for( asUINT n = 0; n < lctx->deferredParams.GetLength(); n++ )
++	{
++		if( lctx->deferredParams[n].argInOutFlags == asTM_OUTREF )
++			continue;
++		kept.PushLast(lctx->deferredParams[n]);
++		lctx->deferredParams.RemoveIndex(n--);
++	}
++}
++
+ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lctx, asCExprContext *rctx, asCExprContext *ctx, eTokenType op)
+ {
+ 	// TODO: If a constant is only using 32bits, then a 32bit operation is preferred
+@@ -17607,6 +17621,11 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
+ 			ReleaseTemporaryVariable(lctx->type, &lctx->bc);
+ 			ReleaseTemporaryVariable(rctx->type, &rctx->bc);
+ 
++			// ALTERED: see TakeLvalueTemporaries
++			asCArray<asSDeferredParam> lvalueTemporaries;
++			if( op == ttAndAssign || op == ttOrAssign || op == ttXorAssign )
++				TakeLvalueTemporaries(lctx, lvalueTemporaries);
++
+ 			if( op == ttAndAssign || op == ttOrAssign || op == ttXorAssign )
+ 			{
+ 				// Compound assignments execute the right hand value first
+@@ -17620,6 +17639,10 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
+ 			}
+ 			ProcessDeferredParams(ctx);
+ 
++			// ALTERED: see TakeLvalueTemporaries
++			for( asUINT n = 0; n < lvalueTemporaries.GetLength(); n++ )
++				ctx->deferredParams.PushLast(lvalueTemporaries[n]);
++
+ 			asEBCInstr instruction = asBC_BAND;
+ 			if( lctx->type.dataType.GetSizeInMemoryDWords() == 1 )
+ 			{
+@@ -17755,6 +17778,11 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
+ 			ReleaseTemporaryVariable(lctx->type, &lctx->bc);
+ 			ReleaseTemporaryVariable(rctx->type, &rctx->bc);
+ 
++			// ALTERED: see TakeLvalueTemporaries
++			asCArray<asSDeferredParam> lvalueTemporaries;
++			if( op == ttShiftLeftAssign || op == ttShiftRightLAssign || op == ttShiftRightAAssign )
++				TakeLvalueTemporaries(lctx, lvalueTemporaries);
++
+ 			if( op == ttShiftLeftAssign || op == ttShiftRightLAssign || op == ttShiftRightAAssign )
+ 			{
+ 				// Compound assignments execute the right hand value first
+@@ -17768,6 +17796,10 @@ void asCCompiler::CompileBitwiseOperator(asCScriptNode *node, asCExprContext *lc
+ 			}
+ 			ProcessDeferredParams(ctx);
+ 
++			// ALTERED: see TakeLvalueTemporaries
++			for( asUINT n = 0; n < lvalueTemporaries.GetLength(); n++ )
++				ctx->deferredParams.PushLast(lvalueTemporaries[n]);
++
+ 			asEBCInstr instruction = asBC_BSLL;
+ 			if( lctx->type.dataType.GetSizeInMemoryDWords() == 1 )
+ 			{

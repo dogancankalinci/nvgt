@@ -201,6 +201,7 @@ vcpkg_from_github(
         fix-universal-cast-without-context.patch
         fix-user-data-pair-out-of-memory.patch
         fix-nested-requests-out-of-memory.patch
+        fix-compound-bitwise-assignment-temporary.patch
 )
 
 vcpkg_cmake_configure(
