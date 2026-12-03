@@ -569,6 +569,7 @@ pack_stream* legacy_pack::stream_open(const string& pack_filename, unsigned int 
 	s->item_offset = item->second.offset;
 	s->namelen = item->second.namelen;
 	s->read_pos = -1;
+	s->open_serial = open_serial.load();
 	s->reading = false;
 	s->close = false;
 	if (!mptr) {
@@ -622,7 +623,11 @@ unsigned int legacy_pack::stream_read_fast(pack_stream* stream, unsigned char* b
 	if (!buffer)
 		return bytes_to_read;
 	unsigned int dataread = 0;
-	if (open_mode == PACK_OPEN_MODE_READ && mptr) {
+	if (!stream->reader) { // Made while the pack was in memory.
+		// Under the streams lock, which close() frees mptr under: read without it, a close() or open() on another thread while a member streamed from memory freed mptr under this copy. A memory copy is short, so the audio thread waits on it no longer than on another copy.
+		std::lock_guard<std::mutex> g(streams_mutex);
+		if (open_mode != PACK_OPEN_MODE_READ || !mptr || stream->open_serial != open_serial.load())
+			return 0;
 		uint64_t start = (uint64_t)stream->item_offset + offset; // only what is in memory, as in read_file()
 		if (start >= mptr_size) return 0;
 		if (bytes_to_read > mptr_size - start) bytes_to_read = (unsigned int)(mptr_size - start);
@@ -633,7 +638,7 @@ unsigned int legacy_pack::stream_read_fast(pack_stream* stream, unsigned char* b
 		// read_file_locked() seeks the pack's shared fptr under it, so borrowing that handle
 		// here would let two reads interleave their seeks and return another member's bytes.
 		FILE* reader = stream->reader;
-		if (open_mode != PACK_OPEN_MODE_READ || !reader)
+		if (open_mode != PACK_OPEN_MODE_READ || stream->open_serial != open_serial.load()) // Reopened, file_offset is the new file's.
 			return 0;
 		long want = (long)(file_offset + stream->item_offset + offset);
 		if (stream->read_pos != want)
