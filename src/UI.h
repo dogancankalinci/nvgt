@@ -306,6 +306,7 @@ typedef video_lock pump_lock;
 void system_tray_quit(); // before SDL_Quit(), see UI.cpp
 void game_windows_quit(); // likewise
 bool game_windows_quit_own(); // destroy_window(), see UI.cpp
+void system_tray_sdl_quit_done(); // after SDL_Quit(), see UI.cpp
 bool WindowIsFocused();
 int get_window_width();
 int get_window_height();

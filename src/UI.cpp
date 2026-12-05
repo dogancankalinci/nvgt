@@ -1231,11 +1231,50 @@ static std::unordered_map<SDL_TrayEntry*, system_tray_menu_item*>& system_tray_i
 	static auto* items = new std::unordered_map<SDL_TrayEntry*, system_tray_menu_item*>;
 	return *items;
 }
-// SDL's tray functions are for the thread that made the tray (the main thread); the collector, or a script thread letting go of the last handle, can free the wrapper on another one.
+// SDL's tray functions are for the thread that made the tray (the main thread); the collector, or a script thread letting go of the last handle, can free the wrapper on another one, which hands the tray to the main thread. Handed over with SDL_RunOnMainThread() alone, a tray whose hand-over was still queued when SDL's events quit (destroy_window() quits SDL's video and with it the events, unless joysticks keep them up) was dropped by SDL: it stayed on screen, its menu still answering clicks, and SDL counted it as a tray that keeps the program going when the last window closes, until SDL_Quit() freed every tray at the program's end. Such a tray is now listed here first, under system_tray_gc_mutex() in the same hold of it that takes the tray from its wrapper, and the main thread destroys whatever is listed: when the hand-over runs, as before, and in system_tray_quit(), before SDL's video goes, with the trays still on their wrappers.
+static std::vector<SDL_Tray*>& system_tray_pending() {
+	static auto* trays = new std::vector<SDL_Tray*>;
+	return *trays;
+}
+static void system_tray_destroy_pending() {
+	std::vector<SDL_Tray*> trays;
+	{
+		std::lock_guard<std::recursive_mutex> lock(system_tray_gc_mutex());
+		trays.swap(system_tray_pending());
+	}
+	for (SDL_Tray* tray : trays) SDL_DestroyTray(tray);
+}
+static void SDLCALL system_tray_destroy_pending_on_main_thread(void* unused) { system_tray_destroy_pending(); }
 static void SDLCALL system_tray_destroy_on_main_thread(void* tray) { SDL_DestroyTray(static_cast<SDL_Tray*>(tray)); }
-static void system_tray_destroy(SDL_Tray* tray) {
+// In the hold of system_tray_gc_mutex() that took the tray from its wrapper: lists it for the main thread, unless this is that thread. False also with no memory to list it, which hands it over alone, as before.
+static bool system_tray_list_for_main_thread(SDL_Tray* tray) {
+	if (!tray || SDL_IsMainThread()) return false;
+	try {
+		system_tray_pending().push_back(tray);
+	} catch (...) {
+		return false;
+	}
+	return true;
+}
+// After that hold. A listed tray goes when the main thread runs the hand-over (at its next event processing; at once where it is when SDL's events aren't up, as before); when SDL refuses the hand-over (its events are quitting) or has no memory for it, here at once, as before, unless the main thread has taken it meanwhile.
+static void system_tray_destroy(SDL_Tray* tray, bool listed) {
 	if (!tray) return;
-	if (SDL_IsMainThread() || !SDL_RunOnMainThread(system_tray_destroy_on_main_thread, tray, false)) SDL_DestroyTray(tray);
+	if (!listed) {
+		if (SDL_IsMainThread() || !SDL_RunOnMainThread(system_tray_destroy_on_main_thread, tray, false)) SDL_DestroyTray(tray);
+		return;
+	}
+	if (SDL_RunOnMainThread(system_tray_destroy_pending_on_main_thread, nullptr, false)) return;
+	bool here = false;
+	{
+		std::lock_guard<std::recursive_mutex> lock(system_tray_gc_mutex());
+		std::vector<SDL_Tray*>& pending = system_tray_pending();
+		auto found = std::find(pending.begin(), pending.end(), tray);
+		if (found != pending.end()) {
+			pending.erase(found);
+			here = true;
+		}
+	}
+	if (here) SDL_DestroyTray(tray);
 }
 
 // system_tray_menu_item implementation
@@ -1493,19 +1532,35 @@ SDL_Tray* system_tray::detach_sdl() { // system_tray_gc_mutex() held; lets go of
 	return tray;
 }
 void system_tray_quit() {
+	const bool main = SDL_IsMainThread();
 	std::vector<SDL_Tray*> trays;
+	bool listed = false;
 	{
 		std::lock_guard<std::recursive_mutex> lock(system_tray_gc_mutex());
+		trays.reserve(system_tray_live().size()); // Before any wrapper lets go of its tray: a bad_alloc part way left the trays already taken with nobody to destroy them.
 		for (system_tray* t : system_tray_live()) {
 			if (SDL_Tray* tray = t->detach_sdl()) trays.push_back(tray);
 		}
 		system_tray_live().clear();
+		if (!main && !trays.empty()) {
+			try {
+				system_tray_pending().insert(system_tray_pending().end(), trays.begin(), trays.end());
+				listed = true;
+			} catch (...) {}
+		}
 	}
-	for (SDL_Tray* tray : trays) system_tray_destroy(tray);
+	for (SDL_Tray* tray : trays) system_tray_destroy(tray, listed);
+	if (main) system_tray_destroy_pending(); // And the ones let go of on other threads, still waiting for the main thread: SDL drops their hand-overs should its events quit next.
+}
+// SDL_Quit() has destroyed every tray (SDL_CleanupTrays()): one still listed (its hand-over dropped with SDL's events) is gone, and its address could be a new tray's once SDL is back.
+void system_tray_sdl_quit_done() {
+	std::lock_guard<std::recursive_mutex> lock(system_tray_gc_mutex());
+	system_tray_pending().clear();
 }
 void system_tray::teardown() {
 	Poco::AutoPtr<system_tray_menu> menu;
 	SDL_Tray* tray;
+	bool listed;
 	{
 		std::lock_guard<std::recursive_mutex> lock(system_tray_gc_mutex());
 		system_tray_live().erase(this);
@@ -1514,8 +1569,9 @@ void system_tray::teardown() {
 		_menu = nullptr;
 		tray = _tray;
 		_tray = nullptr;
+		listed = system_tray_list_for_main_thread(tray);
 	}
-	system_tray_destroy(tray);
+	system_tray_destroy(tray, listed);
 }
 system_tray::~system_tray() { teardown(); }
 void system_tray::enum_references(asIScriptEngine* engine) {

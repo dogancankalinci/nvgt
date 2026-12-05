@@ -112,6 +112,7 @@ void InputDestroy() {
 	joysticks_quit(); // and closes every gamepad
 	game_windows_quit(); // and destroys every window
 	SDL_Quit();
+	system_tray_sdl_quit_done();
 	g_sdl_quit_pending = false;
 	g_KeysDown = NULL;
 }
