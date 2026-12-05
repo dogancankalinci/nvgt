@@ -23,6 +23,34 @@ class HIDDeviceUSB implements HIDDevice {
     protected volatile boolean mFrozen;
     protected final Object mFrozenLock = new Object();
     protected volatile boolean mClaimed;
+    // The transfers writeReport() and readReport() are making on mConnection, under mConnectionLock, which also guards mConnection's changes.
+    // They come on SDL's threads (the joystick thread, HIDAPI's rumble thread) without this object's lock, and close() closed the connection
+    // under them as the device was detached (on the thread of the USB broadcasts), shut down (on the main thread, as the activity is destroyed)
+    // or opened again: UsbDeviceConnection's transfers read its native device and use it with no lock of their own, and closing it frees that
+    // device (Android 5 to 16), so a transfer still running used freed memory, and the file descriptor it had closed, which the process could
+    // have given to something else meanwhile. close() now takes the connection from further transfers where it did, and closes it once the
+    // transfers already running have ended, which they do within their timeouts: a transfer takes no lock close() holds.
+    private final Object mConnectionLock = new Object();
+    private int mTransfers = 0;
+
+    /** The connection for a transfer, counted until endTransfer(), or null when there is none (see mConnectionLock). */
+    private UsbDeviceConnection beginTransfer() {
+        synchronized (mConnectionLock) {
+            UsbDeviceConnection connection = mConnection;
+            if (connection != null) {
+                mTransfers++;
+            }
+            return connection;
+        }
+    }
+
+    private void endTransfer() {
+        synchronized (mConnectionLock) {
+            if (--mTransfers == 0) {
+                mConnectionLock.notifyAll();
+            }
+        }
+    }
 
     public HIDDeviceUSB(HIDDeviceManager manager, UsbDevice usbDevice, int interface_index) {
         mManager = manager;
@@ -127,7 +155,10 @@ class HIDDeviceUSB implements HIDDevice {
             }
             close();
         }
-        mConnection = mManager.getUSBManager().openDevice(mDevice);
+        UsbDeviceConnection connection = mManager.getUSBManager().openDevice(mDevice);
+        synchronized (mConnectionLock) {
+            mConnection = connection; // See mConnectionLock
+        }
         if (mConnection == null) {
             Log.w(TAG, "Unable to open USB device " + getDeviceName());
             return false;
@@ -188,10 +219,19 @@ class HIDDeviceUSB implements HIDDevice {
 
     @Override
     public int writeReport(byte[] report, boolean feature) {
-        if (mConnection == null) {
+        UsbDeviceConnection connection = beginTransfer(); // See mConnectionLock
+        if (connection == null) {
             Log.w(TAG, "writeReport() called with no device connection");
             return -1;
         }
+        try {
+            return writeReport(connection, report, feature);
+        } finally {
+            endTransfer();
+        }
+    }
+
+    private int writeReport(UsbDeviceConnection connection, byte[] report, boolean feature) {
 
         if (!mClaimed) {
             Log.w(TAG, "writeReport() called but some other process currently owns the USB device");
@@ -211,7 +251,7 @@ class HIDDeviceUSB implements HIDDevice {
                 skipped_report_id = true;
             }
 
-            res = mConnection.controlTransfer(
+            res = connection.controlTransfer(
                 UsbConstants.USB_TYPE_CLASS | 0x01 /*RECIPIENT_INTERFACE*/ | UsbConstants.USB_DIR_OUT,
                 0x09/*HID set_report*/,
                 (3/*HID feature*/ << 8) | report_number,
@@ -234,7 +274,7 @@ class HIDDeviceUSB implements HIDDevice {
                 Log.e(TAG, "Tried to write an output report to an interface with no output endpoint!");
                 return -1;
             }
-            int res = mConnection.bulkTransfer(mOutputEndpoint, report, report.length, 1000);
+            int res = connection.bulkTransfer(mOutputEndpoint, report, report.length, 1000);
             if (res != report.length) {
                 Log.w(TAG, "writeOutputReport() returned " + res + " on device " + getDeviceName());
             }
@@ -244,16 +284,25 @@ class HIDDeviceUSB implements HIDDevice {
 
     @Override
     public boolean readReport(byte[] report, boolean feature) {
+        UsbDeviceConnection connection = beginTransfer(); // See mConnectionLock
+        if (connection == null) {
+            Log.w(TAG, "readReport() called with no device connection");
+            return false;
+        }
+        try {
+            return readReport(connection, report, feature);
+        } finally {
+            endTransfer();
+        }
+    }
+
+    private boolean readReport(UsbDeviceConnection connection, byte[] report, boolean feature) {
         int res = -1;
         int offset = 0;
         int length = report.length;
         boolean skipped_report_id = false;
         byte report_number = report[0];
 
-        if (mConnection == null) {
-            Log.w(TAG, "readReport() called with no device connection");
-            return false;
-        }
         if (!mClaimed) {
             if (feature) {
                 return false;
@@ -269,7 +318,7 @@ class HIDDeviceUSB implements HIDDevice {
             skipped_report_id = true;
         }
 
-        res = mConnection.controlTransfer(
+        res = connection.controlTransfer(
             UsbConstants.USB_TYPE_CLASS | 0x01 /*RECIPIENT_INTERFACE*/ | UsbConstants.USB_DIR_IN,
             0x01/*HID get_report*/,
             ((feature ? 3/*HID feature*/ : 1/*HID Input*/) << 8) | report_number,
@@ -312,13 +361,29 @@ class HIDDeviceUSB implements HIDDevice {
             }
             mInputThread = null;
         }
-        if (mConnection != null) {
+        // Taken from further transfers, and closed once the ones still running have ended, see mConnectionLock.
+        UsbDeviceConnection connection;
+        synchronized (mConnectionLock) {
+            connection = mConnection;
+            mConnection = null;
+            boolean interrupted = false;
+            while (mTransfers > 0) {
+                try {
+                    mConnectionLock.wait();
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        if (connection != null) {
             if (mClaimed) {
                 UsbInterface iface = mDevice.getInterface(mInterfaceIndex);
-                mConnection.releaseInterface(iface);                
+                connection.releaseInterface(iface);                
             }
-            mConnection.close();
-            mConnection = null;
+            connection.close();
             mClaimed = false;
         }
     }
