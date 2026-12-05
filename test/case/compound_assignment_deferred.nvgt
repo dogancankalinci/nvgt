@@ -1,0 +1,29 @@
+// A bitwise or shift compound assignment to a global, a member or an element writes where it should when its right side passes a global
+// string by reference: the temporary copy made of the string was destroyed between reading the left side and writing it, and the
+// destructor's call left its return value in the register holding the left side's address, so the value was written there (a crash).
+int compound_deferred_global = 1;
+string compound_deferred_text = "abc";
+class compound_deferred_obj {
+	int x = 1;
+	int64 y = 1;
+	uint8 b = 1;
+}
+compound_deferred_obj@ compound_deferred_handle = compound_deferred_obj();
+int compound_deferred_length(const string&in s) {
+	return s.length();
+}
+
+void test_compound_assignment_deferred() {
+	compound_deferred_global = 1; compound_deferred_global |= compound_deferred_length(compound_deferred_text); assert(compound_deferred_global == 3);
+	compound_deferred_global = 7; compound_deferred_global &= compound_deferred_length(compound_deferred_text); assert(compound_deferred_global == 3);
+	compound_deferred_global = 1; compound_deferred_global ^= compound_deferred_length(compound_deferred_text); assert(compound_deferred_global == 2);
+	compound_deferred_global = 1; compound_deferred_global <<= compound_deferred_length(compound_deferred_text); assert(compound_deferred_global == 8);
+	compound_deferred_global = 64; compound_deferred_global >>= compound_deferred_length(compound_deferred_text); assert(compound_deferred_global == 8);
+	compound_deferred_global = -64; compound_deferred_global >>>= compound_deferred_length(compound_deferred_text); assert(compound_deferred_global == -8);
+	compound_deferred_handle.x = 1; compound_deferred_handle.x |= compound_deferred_length(compound_deferred_text); assert(compound_deferred_handle.x == 3);
+	compound_deferred_handle.y = 1; compound_deferred_handle.y |= compound_deferred_length(compound_deferred_text); assert(compound_deferred_handle.y == 3);
+	compound_deferred_handle.b = 1; compound_deferred_handle.b <<= compound_deferred_length(compound_deferred_text); assert(compound_deferred_handle.b == 8);
+	int[] values = {1, 1};
+	values[1] |= compound_deferred_length(compound_deferred_text); assert(values[1] == 3);
+	compound_deferred_global = 1; compound_deferred_global += compound_deferred_length(compound_deferred_text); assert(compound_deferred_global == 4);
+}

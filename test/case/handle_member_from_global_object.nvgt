@@ -1,0 +1,29 @@
+// A handle member initialized from a handle member of a global object (not a handle) reads that member. With the handle safety port patch
+// the read and the copy became one instruction that took the member's offset from the global variable's address instead of the object's,
+// and read the handle from the wrong memory.
+class handle_member_global_item {
+	int value = 0;
+	handle_member_global_item@ next;
+	handle_member_global_item(int value) { this.value = value; }
+}
+class handle_member_global_list {
+	handle_member_global_item@ first;
+	handle_member_global_item inner(0);
+}
+handle_member_global_list handle_member_global;
+class handle_member_global_reader {
+	handle_member_global_item@ copied = handle_member_global.first;
+	handle_member_global_item@ nested = handle_member_global.inner.next;
+	handle_member_global_item@[] listed = {handle_member_global.first, handle_member_global.inner.next};
+}
+
+void test_handle_member_from_global_object() {
+	@handle_member_global.first = handle_member_global_item(42);
+	@handle_member_global.inner.next = handle_member_global_item(43);
+	handle_member_global_reader r;
+	assert(r.copied !is null && r.copied.value == 42);
+	assert(r.nested !is null && r.nested.value == 43);
+	assert(r.listed.length() == 2 && r.listed[0] is r.copied && r.listed[1] is r.nested);
+	@handle_member_global.first = null;
+	@handle_member_global.inner.next = null;
+}

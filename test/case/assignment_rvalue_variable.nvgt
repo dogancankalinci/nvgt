@@ -1,0 +1,37 @@
+// A handle or value assignment to an element whose index uses a temporary of the same type (a handle a function returned and passed on)
+// stores the right side: the right side's copy, made before the element is reached, was put in the variable the index used, which then
+// overwrote it, so the element got null and the copy's reference leaked.
+final class assign_rvalue_item {
+	int id;
+	assign_rvalue_item@ next;
+	assign_rvalue_item(int i) {
+		id = i;
+	}
+	assign_rvalue_item@ follower {
+		get { return next; }
+	}
+}
+assign_rvalue_item@ assign_rvalue_first = assign_rvalue_item(1);
+assign_rvalue_item@ assign_rvalue_second = assign_rvalue_item(2);
+assign_rvalue_item@ assign_rvalue_same(assign_rvalue_item@ x) {
+	return x;
+}
+int assign_rvalue_index(assign_rvalue_item@ x) {
+	return x is null ? -1 : x.id;
+}
+
+void test_assignment_rvalue_variable() {
+	@assign_rvalue_first.next = assign_rvalue_second;
+	assign_rvalue_item@[] slots(3);
+	@slots[assign_rvalue_index(assign_rvalue_same(assign_rvalue_second))] = assign_rvalue_second;
+	assert(slots[2] is assign_rvalue_second);
+	@slots[2] = null;
+	@slots[assign_rvalue_index(assign_rvalue_same(assign_rvalue_second))] = assign_rvalue_first.next;
+	assert(slots[2] is assign_rvalue_second);
+	@slots[2] = null;
+	@slots[assign_rvalue_index(assign_rvalue_same(assign_rvalue_second))] = assign_rvalue_first.follower;
+	assert(slots[2] is assign_rvalue_second);
+	@slots[1] = assign_rvalue_same(assign_rvalue_first);
+	assert(slots[1] is assign_rvalue_first);
+	@assign_rvalue_first.next = null;
+}

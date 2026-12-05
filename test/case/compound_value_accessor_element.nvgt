@@ -1,0 +1,26 @@
+// A compound assignment through a property accessor of a vector (a scoped type, whose address is held between the get and the set) that is
+// an element reached with a computed index adds the right side: the right side's value, computed first, went to the variable the index
+// was then computed in, so the index's bits were added (2.8e-45 for 8).
+final class compound_value_accessor_source {
+	float speed = 8;
+	float spd {
+		get { return speed; }
+	}
+}
+int compound_value_accessor_twice(int v) {
+	return v * 2;
+}
+
+void test_compound_value_accessor_element() {
+	compound_value_accessor_source m;
+	int i = 1;
+	vector[] points(4);
+	points[compound_value_accessor_twice(i)].x += m.spd;
+	assert(points[2].x == 8);
+	points[i + 1].z -= m.spd;
+	assert(points[2].z == -8);
+	points[i * 2 + 1].y += m.speed;
+	assert(points[3].y == 8);
+	points[0].x += m.spd;
+	assert(points[0].x == 8);
+}

@@ -1,0 +1,39 @@
+// The temporaries a property accessor's operand keeps don't share a variable with what the other operand uses: a compound assignment
+// through the accessor of an object a function returned, whose right side compared a function's handle with null, put the null in the
+// variable holding the object, which was then never released (the object leaked), and so did a binary operator with an accessor on the
+// left whose hold on the object went to the variable the right side's function result used.
+int accessor_temp_made = 0, accessor_temp_destroyed = 0;
+final class accessor_temp_obj {
+	int x = 1;
+	accessor_temp_obj() {
+		accessor_temp_made++;
+	}
+	~accessor_temp_obj() {
+		accessor_temp_destroyed++;
+	}
+	int prop {
+		get { return x; }
+		set { x = value; }
+	}
+}
+accessor_temp_obj@ accessor_temp_make() {
+	return accessor_temp_obj();
+}
+accessor_temp_obj@ accessor_temp_null() {
+	return null;
+}
+
+void test_accessor_operand_temporaries() {
+	accessor_temp_made = 0;
+	accessor_temp_destroyed = 0;
+	for (int i = 0; i < 10; i++) accessor_temp_make().prop += (accessor_temp_null() is null ? 1 : 2);
+	for (int i = 0; i < 10; i++) accessor_temp_make().prop |= (accessor_temp_null() is null ? 1 : 2);
+	accessor_temp_obj@ kept = accessor_temp_obj();
+	for (int i = 0; i < 10; i++) {
+		int v = kept.prop + (accessor_temp_null() is null ? 1 : 2);
+		assert(v == 2);
+	}
+	@kept = null;
+	assert(accessor_temp_made == 21);
+	assert(accessor_temp_destroyed == 21);
+}

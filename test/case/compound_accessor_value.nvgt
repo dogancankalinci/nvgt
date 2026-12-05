@@ -1,0 +1,25 @@
+// A compound assignment whose right side is a property get accessor adds the accessor's value when the left side computes something on
+// the way (an index, a condition): the left side's temporary went to the variable holding the value, and its value was added instead.
+final class compound_accessor_value_obj {
+	int v = 8;
+	int prop {
+		get { return v; }
+	}
+}
+
+void test_compound_accessor_value() {
+	compound_accessor_value_obj o;
+	int[] values = {100, 100, 100, 100};
+	int i = 1;
+	values[i + 1] += o.prop;
+	assert(values[2] == 108);
+	values[i * 2 + 1] |= o.prop;
+	assert(values[3] == 108);
+	values[i] -= o.prop;
+	assert(values[1] == 92);
+	int a = 10, b = 10;
+	(i == 1 ? a : b) += o.prop;
+	assert(a == 18 && b == 10);
+	values[0] += o.prop;
+	assert(values[0] == 108);
+}
