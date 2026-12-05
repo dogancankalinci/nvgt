@@ -17,7 +17,6 @@
 #include <dlfcn.h>
 #endif
 #include <condition_variable>
-#include <deque>
 #include <mutex>
 #include <thread>
 #include <string>
@@ -321,18 +320,19 @@ static void android_permission_request_run(void* raw_data) {
 }
 static void android_permission_request_run_on_own_thread(android_permission_request_callback_data* data);
 static void android_permission_request_deliver(android_permission_request_callback_data* data);
-// Callbacks are handed to the main thread from a thread of their own, which waits until the main thread has run each. Handed over from the UI
-// thread without waiting, as they were, a callback still queued when SDL's events quit (destroy_window(), which quits SDL's video and with it
-// its events, or SDL_Quit()) was dropped by SDL without being run: the script never got the answer, and the request's data with its
-// callback's string stayed allocated for good. Waiting tells this thread SDL cancelled it, and it then gets a thread of its own, as one SDL
-// refuses because its events are quitting or gone does. A single thread takes them all, in the order the answers came, so they still reach the
-// main thread in that order. Under the mutex.
+// Callbacks are listed for the main thread, and each answer's own thread hands the main thread the list's callbacks and waits until it has run
+// them. Handed over from the UI thread without waiting, as they were, a callback still queued when SDL's events quit (destroy_window(), which
+// quits SDL's video and with it its events, or SDL_Quit()) was dropped by SDL without being run: the script never got the answer, and the
+// request's data with its callback's string stayed allocated for good. Waiting tells the thread SDL cancelled its hand-over, and the callbacks
+// still listed then get threads of their own, as callbacks SDL refuses because its events are quitting or gone do. The main thread takes the
+// callbacks listed when a hand-over runs and runs them in the order the answers came, as SDL runs what it has queued for that thread when it
+// gets to them; one that comes meanwhile is run by its own hand-over (by the event processing of a loop with wait() in a callback, as before).
+// A single thread that handed each over and waited for it to end kept every later answer from the script for as long as a callback ran.
+// Under the mutex.
 struct android_permission_request_hand_over {
 	std::mutex mutex;
-	std::condition_variable wake;
-	std::deque<android_permission_request_callback_data*> queue;
-	bool started = false; // The thread never ends once started.
-	int retrying = 0; // Left to the retry timer because the thread couldn't start; later ones wait behind them, to keep the order.
+	std::vector<android_permission_request_callback_data*> listed; // Oldest first.
+	int retrying = 0; // Left to the retry timer because their hand-over thread couldn't start; later ones wait behind them, to keep the order.
 };
 static android_permission_request_hand_over& android_permission_hand_over() {
 	static auto* hand_over = new android_permission_request_hand_over; // Never destroyed, as the requests' state isn't.
@@ -343,8 +343,8 @@ static android_permission_request_hand_over& android_permission_hand_over() {
 // thread instead: script code that held its input and drawing up for as long as it ran, long enough to be reported as not responding (what
 // running them on a thread of their own avoids), and for good with an alert() in it, whose dialog only that thread can answer. The timer is
 // made on the first such failure and stays on that looper, so that its file descriptor number never goes back to the process while the
-// looper may still watch it. Callbacks the hand-over thread couldn't take (see android_permission_request_deliver()) wait for the same timer,
-// to be handed to the main thread then. Under the mutex.
+// looper may still watch it. Callbacks whose hand-over thread couldn't start (see android_permission_request_deliver()) wait for the same
+// timer, to be handed to the main thread then. Under the mutex.
 struct android_permission_request_retries {
 	std::mutex mutex;
 	std::vector<android_permission_request_callback_data*> waiting;
@@ -415,55 +415,58 @@ static void android_permission_request_run_on_own_thread(android_permission_requ
 	}
 }
 static thread_local bool android_permission_hand_over_thread = false;
-struct android_permission_request_main_thread_call {
-	android_permission_request_callback_data* data;
-	bool declined;
-};
-static void android_permission_request_run_on_main_thread(void* raw_call) {
-	android_permission_request_main_thread_call* call = reinterpret_cast<android_permission_request_main_thread_call*>(raw_call);
-	// SDL_RunOnMainThread() runs it here at once when SDL's events have quit meanwhile: left to a thread of its own, as below.
+static void android_permission_request_run_on_main_thread(void* raw_declined) {
+	// SDL_RunOnMainThread() runs it here at once when SDL's events have quit meanwhile: left to the hand-over thread, see there.
 	if (android_permission_hand_over_thread) {
-		call->declined = true;
+		*reinterpret_cast<bool*>(raw_declined) = true;
 		return;
 	}
-	android_permission_request_run(call->data); // Frees the data; call stays, as the hand-over thread waits for this.
-}
-static void android_permission_request_hand_over_loop() {
-	android_permission_hand_over_thread = true;
 	android_permission_request_hand_over& hand_over = android_permission_hand_over();
-	for (;;) {
-		android_permission_request_main_thread_call call = {nullptr, false};
-		{
-			std::unique_lock<std::mutex> lock(hand_over.mutex);
-			hand_over.wake.wait(lock, [&hand_over] { return !hand_over.queue.empty(); });
-			call.data = hand_over.queue.front();
-			hand_over.queue.pop_front();
+	std::vector<android_permission_request_callback_data*> due;
+	{
+		std::lock_guard<std::mutex> lock(hand_over.mutex);
+		due.swap(hand_over.listed);
+	}
+	for (android_permission_request_callback_data* data : due) android_permission_request_run(data); // Each frees its data.
+}
+static void android_permission_request_hand_over_run() {
+	android_permission_hand_over_thread = true;
+	bool declined = false;
+	if (SDL_RunOnMainThread(android_permission_request_run_on_main_thread, &declined, true) && !declined) return;
+	// Cancelled, refused or run here (see above): the callbacks still listed, this one's among them unless the main thread took it with an
+	// earlier one's, get threads of their own.
+	android_permission_request_hand_over& hand_over = android_permission_hand_over();
+	std::vector<android_permission_request_callback_data*> left;
+	{
+		std::lock_guard<std::mutex> lock(hand_over.mutex);
+		left.swap(hand_over.listed);
+	}
+	for (android_permission_request_callback_data* data : left) {
+		data->own_thread = true;
+		try {
+			std::thread([data] { android_permission_request_run(data); }).detach();
+		} catch (...) {
+			android_permission_request_run(data); // This thread is as much its own, and goes once done (own_thread: execute() cleans up after it).
 		}
-		if (!SDL_RunOnMainThread(android_permission_request_run_on_main_thread, &call, true) || call.declined) android_permission_request_run_on_own_thread(call.data);
 	}
 }
-// Returns false when the callback can't be left to the hand-over thread now: it couldn't be started, there was no memory to queue the callback,
+// Returns false when the callback can't be left to a hand-over thread now: none could be started, there was no memory to list the callback,
 // or callbacks that came before it wait for the retry timer.
 static bool android_permission_request_hand_over_to_main_thread(android_permission_request_callback_data* data) {
 	android_permission_request_hand_over& hand_over = android_permission_hand_over();
-	{
-		std::lock_guard<std::mutex> lock(hand_over.mutex);
-		if (hand_over.retrying > 0) return false;
-		if (!hand_over.started) {
-			try {
-				std::thread(android_permission_request_hand_over_loop).detach();
-			} catch (...) {
-				return false;
-			}
-			hand_over.started = true;
-		}
-		try {
-			hand_over.queue.push_back(data);
-		} catch (...) {
-			return false;
-		}
+	std::lock_guard<std::mutex> lock(hand_over.mutex);
+	if (hand_over.retrying > 0) return false;
+	try {
+		hand_over.listed.push_back(data);
+	} catch (...) {
+		return false;
 	}
-	hand_over.wake.notify_one();
+	try {
+		std::thread(android_permission_request_hand_over_run).detach();
+	} catch (...) {
+		hand_over.listed.pop_back(); // Still last: listed under this lock.
+		return false;
+	}
 	return true;
 }
 // SDL_RunOnMainThread() runs the callback at once, on the calling thread, when SDL's events aren't initialized or SDL takes that thread for its
