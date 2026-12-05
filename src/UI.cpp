@@ -45,6 +45,7 @@
 #include <string>
 #include <unordered_set>
 #include <unordered_map>
+#include <atomic>
 #include <mutex>
 #include <condition_variable>
 #include <thread>
@@ -457,6 +458,12 @@ static std::unordered_set<game_window*>& game_windows() {
 	static auto* s = new std::unordered_set<game_window*>;
 	return *s;
 }
+// How many window objects have a window open, kept with game_windows() under its lock and read without it: whether a thread with a window
+// processes SDL's events (wait(), refresh_window()), where SDL runs what is handed to its main thread, see game_window_open().
+static std::atomic<size_t> g_game_windows_open{0};
+bool game_window_open() {
+	return g_game_windows_open.load() > 0;
+}
 // Window objects let go of last on a thread other than the one that made them, with their window still open, kept for that thread to destroy (see game_window::on_thread()): SDL destroys a window, renderer or texture only on its own thread (on Windows, DestroyWindow() fails on any other one and the window stays on screen). game_windows_collect() destroys them at that thread's next wait() or refresh_window(), game_windows_quit() at the latest.
 static std::vector<game_window*>& game_windows_deferred() {
 	static auto* v = new std::vector<game_window*>;
@@ -495,6 +502,7 @@ void game_windows_quit() {
 		std::vector<game_window*> open(game_windows().begin(), game_windows().end());
 		for (game_window* w : open) w->close();
 		game_windows().clear();
+		g_game_windows_open.store(0);
 		gone.swap(game_windows_deferred()); // closed now
 	}
 	for (game_window* w : gone) delete w;
@@ -575,6 +583,7 @@ game_window::game_window(const std::string& title, unsigned int w, unsigned int 
 	{
 		std::lock_guard<std::recursive_mutex> lock(game_windows_mutex());
 		game_windows().insert(this);
+		g_game_windows_open.store(game_windows().size());
 	}
 	// The renderer is created lazily on first graphics use (see ensure_renderer). Creating it here
 	// would make refresh_window present an empty frame every tick, which on Android holds the
@@ -722,6 +731,7 @@ void game_window::close() {
 	video_lock vlock; // SDL's list of windows, see the constructor; taken before game_windows_mutex() wherever both are
 	std::lock_guard<std::recursive_mutex> lock(game_windows_mutex());
 	game_windows().erase(this);
+	g_game_windows_open.store(game_windows().size());
 	_font = nullptr;
 	_renderer = nullptr;
 	if (_owns_window && _window) {

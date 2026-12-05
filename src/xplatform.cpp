@@ -472,9 +472,20 @@ static bool android_permission_request_hand_over_to_main_thread(android_permissi
 // SDL_RunOnMainThread() runs the callback at once, on the calling thread, when SDL's events aren't initialized or SDL takes that thread for its
 // main one, which is so on the UI thread while no window is open: SDL_SetMainReady() ran in onCreate, there, and the thread that starts video
 // takes the part over only while video is up. The callback then ran on the UI thread after all, before the script showed a window or after it
-// closed the last one, so it gets a thread of its own then, as it does if SDL couldn't queue it. On the UI thread (also from the retry timer).
+// closed the last one, so it gets a thread of its own then, as it does if SDL couldn't queue it. So it does too while SDL's events are up with
+// no window open (SDL's video started by a clipboard call before show_window(), its events kept by joysticks after destroy_window()): the
+// thread SDL takes for its main one then processes no events (wait() doesn't without a window), and the callback waited, for good if no window
+// was shown again, which a script waiting for the answer before it shows one never did. One that comes while callbacks that came before it wait
+// for the retry timer to be handed to the main thread waits behind them all the same, to keep the order. On the UI thread (also from the
+// retry timer).
+bool game_window_open(); // UI.cpp
+static bool android_permission_hand_overs_retrying() {
+	android_permission_request_hand_over& hand_over = android_permission_hand_over();
+	std::lock_guard<std::mutex> lock(hand_over.mutex);
+	return hand_over.retrying > 0;
+}
 static void android_permission_request_deliver(android_permission_request_callback_data* data) {
-	if (SDL_WasInit(SDL_INIT_EVENTS) && !SDL_IsMainThread()) {
+	if (SDL_WasInit(SDL_INIT_EVENTS) && !SDL_IsMainThread() && (game_window_open() || android_permission_hand_overs_retrying())) {
 		if (android_permission_request_hand_over_to_main_thread(data)) return;
 		// Handed over a second later, still to the main thread then; when no timer can be had either, from here without a wait, as before
 		// (SDL then drops it should its events quit before the main thread runs it).
