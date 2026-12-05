@@ -450,24 +450,59 @@ static void android_permission_request_hand_over_run() {
 		}
 	}
 }
-// Returns false when the callback can't be left to a hand-over thread now: none could be started, there was no memory to list the callback,
-// or callbacks that came before it wait for the retry timer.
-static bool android_permission_request_hand_over_to_main_thread(android_permission_request_callback_data* data) {
+bool game_window_open(); // UI.cpp
+enum android_permission_hand_over_result {
+	ANDROID_PERMISSION_HANDED_OVER,
+	ANDROID_PERMISSION_NO_WINDOW, // No window is open: the callback gets a thread of its own, see android_permission_request_deliver().
+	ANDROID_PERMISSION_HAND_OVER_LATER // It can't be left to a hand-over thread now, see below.
+};
+// ANDROID_PERMISSION_HAND_OVER_LATER when the callback can't be left to a hand-over thread now: none could be started, there was no memory to
+// list the callback, or callbacks that came before it wait for the retry timer (whether a window is open or not, to keep the order). Whether a
+// window is open is asked under the mutex, which android_permission_hand_overs_windowless() takes once the last window has closed: asked
+// before, a window that closed between the answer and the listing (or after the listing, before the thread SDL takes for its main one processed
+// events again) left the callback listed for a thread that processes no events any more.
+static android_permission_hand_over_result android_permission_request_hand_over_to_main_thread(android_permission_request_callback_data* data) {
 	android_permission_request_hand_over& hand_over = android_permission_hand_over();
 	std::lock_guard<std::mutex> lock(hand_over.mutex);
-	if (hand_over.retrying > 0) return false;
+	if (hand_over.retrying > 0) return ANDROID_PERMISSION_HAND_OVER_LATER;
+	if (!game_window_open()) return ANDROID_PERMISSION_NO_WINDOW;
 	try {
 		hand_over.listed.push_back(data);
 	} catch (...) {
-		return false;
+		return ANDROID_PERMISSION_HAND_OVER_LATER;
 	}
 	try {
 		std::thread(android_permission_request_hand_over_run).detach();
 	} catch (...) {
 		hand_over.listed.pop_back(); // Still last: listed under this lock.
-		return false;
+		return ANDROID_PERMISSION_HAND_OVER_LATER;
 	}
-	return true;
+	return ANDROID_PERMISSION_HANDED_OVER;
+}
+// Called by UI.cpp as the last window closes (game_window::close(), game_windows_quit()), after the count game_window_open() reads went to
+// none: the callbacks listed for the main thread and not taken by it yet get threads of their own, as one answered with no window open does.
+// Each was listed while a window was open, for the thread SDL takes for its main one, which processes events (where SDL runs what is handed to
+// it) only while a window is: when the window closed before that thread processed events again (destroy_window() right after a wait(), with
+// joysticks keeping SDL's events up), the callback waited for the next window, for good for a script waiting for the answer before it shows
+// one. Their hand-overs stay queued in SDL, and find nothing listed when the main thread runs them, or SDL cancels them as its events quit. One
+// whose thread can't start stays listed, for its hand-over, as before. No callback runs here, under the caller's locks.
+void android_permission_hand_overs_windowless() {
+	android_permission_request_hand_over& hand_over = android_permission_hand_over();
+	std::lock_guard<std::mutex> lock(hand_over.mutex);
+	std::vector<android_permission_request_callback_data*>& listed = hand_over.listed;
+	size_t kept = 0;
+	for (size_t i = 0; i < listed.size(); i++) {
+		android_permission_request_callback_data* data = listed[i];
+		data->own_thread = true;
+		try {
+			std::thread([data] { android_permission_request_run(data); }).detach();
+			continue;
+		} catch (...) {
+			data->own_thread = false;
+		}
+		listed[kept++] = data; // In the order they came.
+	}
+	listed.resize(kept); // Smaller: allocates nothing.
 }
 // SDL_RunOnMainThread() runs the callback at once, on the calling thread, when SDL's events aren't initialized or SDL takes that thread for its
 // main one, which is so on the UI thread while no window is open: SDL_SetMainReady() ran in onCreate, there, and the thread that starts video
@@ -478,30 +513,27 @@ static bool android_permission_request_hand_over_to_main_thread(android_permissi
 // was shown again, which a script waiting for the answer before it shows one never did. One that comes while callbacks that came before it wait
 // for the retry timer to be handed to the main thread waits behind them all the same, to keep the order. On the UI thread (also from the
 // retry timer).
-bool game_window_open(); // UI.cpp
-static bool android_permission_hand_overs_retrying() {
-	android_permission_request_hand_over& hand_over = android_permission_hand_over();
-	std::lock_guard<std::mutex> lock(hand_over.mutex);
-	return hand_over.retrying > 0;
-}
 static void android_permission_request_deliver(android_permission_request_callback_data* data) {
-	if (SDL_WasInit(SDL_INIT_EVENTS) && !SDL_IsMainThread() && (game_window_open() || android_permission_hand_overs_retrying())) {
-		if (android_permission_request_hand_over_to_main_thread(data)) return;
-		// Handed over a second later, still to the main thread then; when no timer can be had either, from here without a wait, as before
-		// (SDL then drops it should its events quit before the main thread runs it).
-		android_permission_request_hand_over& hand_over = android_permission_hand_over();
-		data->retry_hand_over = true;
-		{
-			std::lock_guard<std::mutex> lock(hand_over.mutex);
-			hand_over.retrying++; // Before the timer can see it, so that the count never drops below zero.
+	if (SDL_WasInit(SDL_INIT_EVENTS) && !SDL_IsMainThread()) {
+		android_permission_hand_over_result handed = android_permission_request_hand_over_to_main_thread(data); // Asks whether a window is open.
+		if (handed == ANDROID_PERMISSION_HANDED_OVER) return;
+		if (handed == ANDROID_PERMISSION_HAND_OVER_LATER) {
+			// Handed over a second later, still to the main thread then; when no timer can be had either, from here without a wait, as before
+			// (SDL then drops it should its events quit before the main thread runs it).
+			android_permission_request_hand_over& hand_over = android_permission_hand_over();
+			data->retry_hand_over = true;
+			{
+				std::lock_guard<std::mutex> lock(hand_over.mutex);
+				hand_over.retrying++; // Before the timer can see it, so that the count never drops below zero.
+			}
+			if (android_permission_retry_later(data)) return;
+			data->retry_hand_over = false;
+			{
+				std::lock_guard<std::mutex> lock(hand_over.mutex);
+				hand_over.retrying--;
+			}
+			if (SDL_RunOnMainThread(android_permission_request_run, data, false)) return;
 		}
-		if (android_permission_retry_later(data)) return;
-		data->retry_hand_over = false;
-		{
-			std::lock_guard<std::mutex> lock(hand_over.mutex);
-			hand_over.retrying--;
-		}
-		if (SDL_RunOnMainThread(android_permission_request_run, data, false)) return;
 	}
 	android_permission_request_run_on_own_thread(data);
 }

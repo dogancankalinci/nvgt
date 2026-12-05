@@ -464,6 +464,16 @@ static std::atomic<size_t> g_game_windows_open{0};
 bool game_window_open() {
 	return g_game_windows_open.load() > 0;
 }
+#ifdef __ANDROID__
+void android_permission_hand_overs_windowless(); // xplatform.cpp
+#endif
+// As the last window closes, after the count went to none, with the window lock held (game_window::close()): what was handed to the main thread
+// for a window's event processing, which may not come any more, goes elsewhere, see android_permission_hand_overs_windowless().
+static void game_windows_none_open() {
+	#ifdef __ANDROID__
+	android_permission_hand_overs_windowless();
+	#endif
+}
 // Window objects let go of last on a thread other than the one that made them, with their window still open, kept for that thread to destroy (see game_window::on_thread()): SDL destroys a window, renderer or texture only on its own thread (on Windows, DestroyWindow() fails on any other one and the window stays on screen). game_windows_collect() destroys them at that thread's next wait() or refresh_window(), game_windows_quit() at the latest.
 static std::vector<game_window*>& game_windows_deferred() {
 	static auto* v = new std::vector<game_window*>;
@@ -730,8 +740,9 @@ game_window::~game_window() {
 void game_window::close() {
 	video_lock vlock; // SDL's list of windows, see the constructor; taken before game_windows_mutex() wherever both are
 	std::lock_guard<std::recursive_mutex> lock(game_windows_mutex());
-	game_windows().erase(this);
+	const bool was_open = game_windows().erase(this) != 0;
 	g_game_windows_open.store(game_windows().size());
+	if (was_open && game_windows().empty()) game_windows_none_open(); // game_windows_quit() closes each, the last one here
 	_font = nullptr;
 	_renderer = nullptr;
 	if (_owns_window && _window) {
