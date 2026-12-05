@@ -130,6 +130,7 @@ bool set_garbage_collect_mode(int m) {
 			g_GCThread = nullptr;
 		}
 		Poco::Thread* thread = new Poco::Thread;
+		asSetScriptHandleSafety(true); // Its collections run script destructors beside the script, see script_threads_begin() in threading.cpp.
 		try {
 			thread->start(garbage_collect_thread);
 		} catch (...) {

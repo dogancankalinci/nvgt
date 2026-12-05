@@ -162,6 +162,18 @@ static void async_arg_failed(asIScriptContext* aCtx, const std::string& text) {
 		aCtx->SetException(text.c_str());
 }
 
+// From the first thread the script starts on, its threads can read and replace the same handles at once: AngelScript's handle
+// safety (asSetScriptHandleSafety, port patch fix-handle-use-across-threads) makes each handle copy one step against a
+// replacement on another thread, and holds the object a method or property is used through for that use. Without it, a thread
+// calling a method through a handle (an array element, a global, a member) that another thread replaced at that moment used or
+// added a reference to an object the replacement had just freed (crashes in CallInterfaceMethod), and two threads replacing the
+// same handle both released the old object (a thread object destroyed twice). It is turned on by the thread starting the other
+// one, before that one runs, and stays on; AngelScript also turns it on when a thread nothing announced (a plugin's) runs script
+// while another does. A script that never starts a thread runs without it, as before.
+static void script_threads_begin() {
+	asSetScriptHandleSafety(true);
+}
+
 // The thread objects NVGT makes for the script: a script's thread objects, and the thread an async call gets when it isn't given a pool. script_thread_current tells them from the Thread object Poco keeps for any other thread by this list. It told them apart by angelscript_refcounted_get's magic word, read 8 bytes before the object: memory belonging to whatever holds Poco's object (in a pool's thread, the end of its name string, which libstdc++ never writes for a name of 16 or more characters), so a 0x1234abcd left there by freed memory made thread_current hand Poco's object to the script as one it could hold and release.
 static std::mutex& script_threads_mutex() {
 	static auto* m = new std::mutex; // Never destroyed, like pool_links_mutex below.
@@ -629,6 +641,7 @@ public:
 		unwind.armed = false; // A failed start gives back what it took itself, below.
 		// Finally our context is actually prepared for execution, which will take place in the thread we're about to spin up.
 		duplicate(); // Insure that this object won't get destroyed while the function is executing encase the user chose not to keep a handle to the async_result.
+		script_threads_begin();
 		try {
 			if (pool) pool->start(*this);
 			else {
@@ -966,6 +979,7 @@ void thread_begin(Thread* thread, asIScriptFunction* func, CScriptDictionary* ar
 	}
 	angelscript_refcounted_duplicate<Thread>(thread); // The run's, which it (or discard()) lets go of.
 	life->finished.reset();
+	script_threads_begin();
 	try {
 		thread->start(*runnable);
 	} catch (...) {
@@ -1141,6 +1155,7 @@ template <class F> void pooled_thread_start(ThreadPool* pool, asIScriptFunction*
 			std::lock_guard<std::mutex> runs_lock(runs.mutex);
 			runs.started[pool].insert(runnable); // See pool_tasks_begin().
 		}
+		script_threads_begin();
 		start(*runnable);
 	} catch (...) {
 		{
