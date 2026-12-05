@@ -1557,6 +1557,15 @@ void system_tray_sdl_quit_done() {
 	std::lock_guard<std::recursive_mutex> lock(system_tray_gc_mutex());
 	system_tray_pending().clear();
 }
+// After destroy_window() quit SDL's video, and with it its events unless joysticks keep them up: SDL dropped the hand-overs still queued for
+// the main thread unrun, those of the trays system_tray_quit() listed when destroy_window() came on another thread (which holds the video lock
+// the main thread pumps events with, so none could run before), and those of trays let go of on other threads meanwhile. They stayed on screen,
+// with a menu, until SDL_Quit() at the program's end. With SDL's events gone, SDL runs a hand-over at once where it is asked, so the listed trays
+// go here; with the events still up, their hand-overs are still queued for the main thread, as before.
+void system_tray_video_quit_done() {
+	if (SDL_WasInit(SDL_INIT_EVENTS)) return;
+	system_tray_destroy_pending();
+}
 void system_tray::teardown() {
 	Poco::AutoPtr<system_tray_menu> menu;
 	SDL_Tray* tray;

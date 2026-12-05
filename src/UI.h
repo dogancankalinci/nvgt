@@ -307,6 +307,7 @@ void system_tray_quit(); // before SDL_Quit(), see UI.cpp
 void game_windows_quit(); // likewise
 bool game_windows_quit_own(); // destroy_window(), see UI.cpp
 void system_tray_sdl_quit_done(); // after SDL_Quit(), see UI.cpp
+void system_tray_video_quit_done(); // after destroy_window()'s SDL_QuitSubSystem(SDL_INIT_VIDEO), see UI.cpp
 bool WindowIsFocused();
 int get_window_width();
 int get_window_height();

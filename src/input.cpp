@@ -130,6 +130,7 @@ void InputQuitVideo() {
 	#endif
 	system_tray_quit();
 	if (game_windows_quit_own()) SDL_QuitSubSystem(SDL_INIT_VIDEO); // else another script thread's window keeps it up, see there
+	system_tray_video_quit_done(); // the trays whose hand-over to the main thread went with SDL's events, see there
 	g_MouseButtonsDown = 0;
 	g_sdl_quit_pending = true;
 	if (!(SDL_WasInit(0) & SDL_INIT_VIDEO)) g_KeysDown = NULL; // InputInit() fetches it again once it starts the video subsystem again
