@@ -66,7 +66,7 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         setOnTouchListener(this);
 
         mDisplay = ((WindowManager)context.getSystemService(Context.WINDOW_SERVICE)).getDefaultDisplay();
-        mSensorManager = (SensorManager)context.getSystemService(Context.SENSOR_SERVICE);
+        // mSensorManager is fetched by enableSensor(), as it is first needed: see there.
 
         setOnGenericMotionListener(SDLActivity.getMotionListener());
 
@@ -438,6 +438,13 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     // Sensor events
     protected void enableSensor(int sensortype, boolean enabled) {
         // TODO: This uses getDefaultSensor - what if we have >1 accels?
+        // The sensor service is fetched as it is first needed, rather than by the constructor on the main thread in onCreate: the first
+        // SensorManager of a process connects to the sensor service and reads its list of sensors over binder (SystemSensorManager on
+        // Android 5 to 16), calls that wait for the service, and NVGT's surface never registers a sensor (NVGTSurface), so they were made
+        // for nothing as the app started. The same context gives the same SensorManager.
+        if (mSensorManager == null) {
+            mSensorManager = (SensorManager)getContext().getSystemService(Context.SENSOR_SERVICE);
+        }
         if (enabled) {
             SDLSensorManager.registerListener(mSensorManager, this,
                             mSensorManager.getDefaultSensor(sensortype),
