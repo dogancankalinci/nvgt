@@ -807,7 +807,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         // If we do, the normal hardware back button will no longer work and people have to use home,
         // but the mouse right click will work.
         //
-        boolean trapBack = SDLActivity.nativeGetHintBoolean("SDL_ANDROID_TRAP_BACK_BUTTON", false);
+        // Not asked when SDL's library didn't load: its native methods aren't there, and the call ended the app with a back press that reached
+        // the activity once the error dialog onCreate() shows had gone (its Exit button finishes the activity), as onWindowFocusChanged() did.
+        // With no library there is no hint to trap the button with, and the system's behavior follows, as for an unset hint.
+        boolean trapBack = !SDLActivity.mBrokenLibraries && SDLActivity.nativeGetHintBoolean("SDL_ANDROID_TRAP_BACK_BUTTON", false);
         if (trapBack) {
             // Exit and let the mouse handler handle this button (if appropriate)
             return;
