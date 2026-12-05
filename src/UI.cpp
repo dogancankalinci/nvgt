@@ -879,6 +879,7 @@ void game_window::draw_menu(CScriptArray* items, float x, float y) {
 
 Poco::AutoPtr<game_window> g_window; // set and cleared under game_windows_mutex(), see window_here()
 static bool system_tray_on_this_thread(); // Whether a live system_tray was made by the calling thread: wait() keeps pumping events for its menu even with no window shown.
+static void system_tray_collect(); // Trays let go of on other threads, destroyed by wait() on a main thread that doesn't pump events, see there.
 
 static std::vector<SDL_Event> post_events; // holds events that should be processed after the next wait() call.
 bool set_application_name(const std::string& name) {
@@ -1133,6 +1134,7 @@ void wait(int ms) {
 	// open, pumping is that thread's, see pump_lock.
 	if (!mine && (have_window || !system_tray_on_this_thread())) {
 		game_windows_collect(); // window objects this thread made and another let go of, see there
+		system_tray_collect();
 		// Mode 2 collects every wait() cycle on the main thread, as the documentation has it, with or without a window: without one
 		// wait() only slept, so a console script (or one before show_window()) waiting in a loop never had NVGT's steps run, and
 		// cyclic garbage made before the loop stayed until AngelScript's own steps ran as more objects were made.
@@ -1141,6 +1143,7 @@ void wait(int ms) {
 				if (g_GCMode == 2)
 					garbage_collect_action();
 				Poco::Thread::sleep(slice());
+				system_tray_collect(); // one let go of meanwhile
 			} while (slice() > 0 && script_exit_count() == exits);
 			return;
 		}
@@ -1578,11 +1581,26 @@ void system_tray_sdl_quit_done() {
 	std::lock_guard<std::recursive_mutex> lock(system_tray_gc_mutex());
 	system_tray_pending().clear();
 }
+// A tray let go of on another thread (the collector's, a script thread letting go of the last handle) is listed for the main thread, which destroys
+// it when it processes events, where the hand-over runs. Its wait() processes events only with a window of its own shown or a live tray of its
+// own, and it has neither once that was its last tray: the hand-over never ran, and the tray stayed on screen, SDL counting it as a tray that
+// keeps the program going when the last window closes, until SDL_Quit() at the program's end. So a wait() that doesn't process events destroys
+// the listed trays when it runs on SDL's main thread, the thread the hand-over is for, as the hand-over would have.
+static void system_tray_collect() {
+	if (!SDL_IsMainThread()) return;
+	bool listed;
+	{
+		std::lock_guard<std::recursive_mutex> lock(system_tray_gc_mutex());
+		listed = !system_tray_pending().empty();
+	}
+	if (listed) system_tray_destroy_pending();
+}
 // After destroy_window() quit SDL's video, and with it its events unless joysticks keep them up: SDL dropped the hand-overs still queued for
 // the main thread unrun, those of the trays system_tray_quit() listed when destroy_window() came on another thread (which holds the video lock
 // the main thread pumps events with, so none could run before), and those of trays let go of on other threads meanwhile. They stayed on screen,
 // with a menu, until SDL_Quit() at the program's end. With SDL's events gone, SDL runs a hand-over at once where it is asked, so the listed trays
-// go here; with the events still up, their hand-overs are still queued for the main thread, as before.
+// go here; with the events still up, their hand-overs are still queued for the main thread, which runs them as it processes events, and destroys
+// the listed trays in a wait() that doesn't (see system_tray_collect()), as it does with no window shown.
 void system_tray_video_quit_done() {
 	if (SDL_WasInit(SDL_INIT_EVENTS)) return;
 	system_tray_destroy_pending();
