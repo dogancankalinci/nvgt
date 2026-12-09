@@ -82,6 +82,7 @@
 #include "sound.h"
 #include "nvgt_plugin.h"
 #include "nvgt_angelscript.h"
+#include "scriptstuff.h" // execute_nested(), pop_nested_state(), script_callbacks_stopped()
 #include "UI.h" // temp alert
 
 using namespace JPH;
@@ -655,6 +656,9 @@ static jolt_physics_world* jolt_world_factory(uint max_bodies, uint max_body_pai
 }
 
 // -- Dispatch a queued contact event to script --
+// The callback is usually a nested call of the context that called update(), run and ended as NVGT's other callback sites do
+// (execute_nested(), pop_nested_state()): popped with PopState(), the nested state dropped the abort that exit() in the callback
+// left, and the script went on running after exit().
 static void dispatch_contact_event(asIScriptFunction* cb, const jolt_contact_event& ev) {
 	if (!cb) return;
 	asIScriptContext* ctx = asGetActiveContext();
@@ -669,8 +673,8 @@ static void dispatch_contact_event(asIScriptFunction* cb, const jolt_contact_eve
 		ctx->SetArgObject(2, &normal);
 		ctx->SetArgFloat(3, ev.penetration_depth);
 	}
-	ctx->Execute();
-	if (new_ctx) g_ScriptEngine->ReturnContext(ctx); else ctx->PopState();
+	execute_nested(ctx);
+	if (new_ctx) g_ScriptEngine->ReturnContext(ctx); else pop_nested_state(ctx);
 }
 
 static void jolt_characters_post_simulation(jolt_physics_world* w);
@@ -680,7 +684,9 @@ static void jolt_world_update(jolt_physics_world* w, float delta_time, int steps
 	// Dispatch queued contact events on the main thread
 	vector<jolt_contact_event> events;
 	{ lock_guard<mutex> lk(w->contact_listener.events_mutex); events.swap(w->contact_listener.pending); }
+	asIScriptContext* caller = asGetActiveContext();
 	for (const auto& ev : events) {
+		if (script_callbacks_stopped(caller)) break; // exit() was called, by an earlier callback or elsewhere: the rest of the events aren't dispatched, as the script is ending.
 		if (ev.type == jolt_contact_event::Added) dispatch_contact_event(w->cb_contact_added, ev);
 		else if (ev.type == jolt_contact_event::Persisted) dispatch_contact_event(w->cb_contact_persisted, ev);
 		else dispatch_contact_event(w->cb_contact_removed, ev);
