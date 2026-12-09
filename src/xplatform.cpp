@@ -255,11 +255,10 @@ struct android_permission_request_callback_data {
 	Event completed;
 	bool was_granted;
 	std::string permission; // The answer kept for the main thread, see android_permission_request_callback.
-	const std::thread::id requester; // The thread that asked.
 	bool own_thread = false; // Run on a thread started for it, whose AngelScript data execute() frees.
 	bool abandoned = false; // Without a callback, not waited for (see request_android_permission()): the answer only frees the data. UI thread only.
 	bool retry_hand_over = false; // Left to the retry timer to be handed to the main thread, see android_permission_request_deliver(); set before it is left there.
-	android_permission_request_callback_data(asIScriptFunction* func, const std::string& callback_data) : func(func), with_callback(func != nullptr), callback_data(callback_data), was_granted(false), requester(std::this_thread::get_id()) {}
+	android_permission_request_callback_data(asIScriptFunction* func, const std::string& callback_data) : func(func), with_callback(func != nullptr), callback_data(callback_data), was_granted(false) {}
 	void execute(std::string permission, bool granted) {
 		was_granted = granted;
 		if (!with_callback) {
@@ -537,6 +536,9 @@ static void android_permission_request_deliver(android_permission_request_callba
 	}
 	android_permission_request_run_on_own_thread(data);
 }
+// The request the calling thread is submitting to SDL (SDL_RequestAndroidPermission() in request_android_permission()), whose answer, when
+// SDL gives it before it returns, is that thread's to run, see android_permission_request_callback().
+static thread_local android_permission_request_callback_data* android_permission_request_submitting = nullptr;
 void android_permission_request_callback(void* raw_data, const char* permission, bool granted) {
 	android_permission_request_callback_data* data = reinterpret_cast<android_permission_request_callback_data*>(raw_data);
 	// Without a callback, request_android_permission waits for the answer and frees the data, unless it couldn't wait for it.
@@ -553,10 +555,12 @@ void android_permission_request_callback(void* raw_data, const char* permission,
 	// made, and held up the UI thread, which handles the application's input and drawing, for as long as it ran (long enough, and Android
 	// reports the application as not responding). It is run on the main thread instead, at its next event processing (wait(),
 	// refresh_window()), as SDL runs what other threads hand to that thread. An answer SDL gives at once, before SDL_RequestAndroidPermission()
-	// returns (the permission was granted already), still runs on the thread that asked, as it did.
+	// returns (the permission was granted already), still runs on the thread that asked, as it did. Only then: the thread that asked was
+	// told apart from the others alone, and a request made on the UI thread itself (by a callback NVGT could start no thread for, see
+	// android_permission_request_run_on_own_thread()) has its later answer come on that same thread too, which then ran the callback there.
 	data->permission = permission ? permission : "";
 	data->was_granted = granted;
-	if (data->requester == std::this_thread::get_id()) {
+	if (android_permission_request_submitting == data) {
 		android_permission_request_run(data);
 		return;
 	}
@@ -583,7 +587,9 @@ bool request_android_permission(const std::string& permission, asIScriptFunction
 			return false;
 		}
 	}
+	android_permission_request_submitting = data; // See there: the answer SDL gives before it returns
 	bool result = SDL_RequestAndroidPermission(permission.c_str(), android_permission_request_callback, data);
+	android_permission_request_submitting = nullptr; // A request with a callback can have been answered and its data freed by now: not read again
 	// A request SDL couldn't submit never gets an answer (SDL calls no callback then): the call without a callback waited for one for good, and with one the data and the callback's reference were never let go of.
 	if (!result) {
 		if (callback) {
