@@ -1,0 +1,79 @@
+// The lifetime of a physics_world and what it holds: the references its functions are given, contact callbacks that let go of the world
+// or hold it in a cycle, and its user data. A delegate of a marker object, given as the removed-contact callback, tells when the world
+// has been freed (the world lets go of its callbacks then).
+bool physics_world_lifetime_freed = false;
+class physics_world_lifetime_marker {
+	~physics_world_lifetime_marker() { physics_world_lifetime_freed = true; }
+	void on_removed(const physics_body_id&in a, const physics_body_id&in b) {}
+}
+physics_world@ physics_world_lifetime_make() {
+	physics_world@ w = physics_world();
+	physics_world_lifetime_marker@ m = physics_world_lifetime_marker();
+	w.set_contact_listener(null, null, physics_contact_removed_callback(m.on_removed));
+	physics_world_lifetime_freed = false;
+	return w;
+}
+void physics_world_lifetime_collect() {
+	garbage_collect();
+	garbage_collect();
+}
+
+void test_physics_world_given_to_a_character_is_freed() {
+	physics_world@ w = physics_world_lifetime_make();
+	physics_character@ c = physics_character(w, 1.8, 0.3, vector(0, 0, 1));
+	@c = null;
+	@w = null;
+	physics_world_lifetime_collect();
+	assert(physics_world_lifetime_freed, "a world given to a physics_character was never freed");
+}
+
+// A contact callback that is a delegate of an object holding the world makes a cycle the garbage collector must see.
+class physics_world_lifetime_owner {
+	physics_world@ world;
+	physics_world_lifetime_owner() { @world = physics_world_lifetime_make(); world.set_contact_listener(null, null, physics_contact_removed_callback(this.on_removed)); }
+	void on_removed(const physics_body_id&in a, const physics_body_id&in b) {}
+}
+void test_physics_world_listener_cycle_is_collected() {
+	physics_world_lifetime_owner@ o = physics_world_lifetime_owner();
+	weakref<physics_world_lifetime_owner> w(o);
+	@o = null;
+	physics_world_lifetime_collect();
+	assert(w.get() is null, "a world whose contact listener is a delegate of its owner was never freed, nor the owner");
+}
+
+void test_physics_world_user_data_is_released() {
+	physics_world@ w = physics_world();
+	physics_body_id floor = w.create_and_add_body(physics_box_shape_create(vector(30, 30, 0.5)), vector(0, 0, 0), IDENTITY_QUATERNION, PHYSICS_BODY_STATIC, PHYSICS_LAYER_NON_MOVING);
+	physics_world_lifetime_marker@ m = physics_world_lifetime_marker();
+	physics_world_lifetime_freed = false;
+	w.set_user_data(floor, any(@m));
+	@m = null;
+	any@ back = w.get_user_data(floor);
+	assert(back !is null, "the user data wasn't stored");
+	@back = null;
+	w.set_user_data(floor, null);
+	physics_world_lifetime_collect();
+	assert(physics_world_lifetime_freed, "user data replaced with null was never released");
+}
+
+// A callback dropping the last reference to the world being updated: the update goes on with the rest of its events.
+physics_world@ physics_world_lifetime_updated;
+int physics_world_lifetime_contacts = 0;
+void physics_world_lifetime_on_added(const physics_body_id&in a, const physics_body_id&in b, const vector&in normal, float depth) {
+	physics_world_lifetime_contacts++;
+	if (physics_world_lifetime_contacts == 1) {
+		@physics_world_lifetime_updated = null;
+		physics_world_lifetime_collect();
+	}
+}
+void test_physics_world_dropped_by_a_contact_callback() {
+	@physics_world_lifetime_updated = physics_world_lifetime_make();
+	physics_world@ w = physics_world_lifetime_updated;
+	w.create_and_add_body(physics_box_shape_create(vector(30, 30, 0.5)), vector(0, 0, 0), IDENTITY_QUATERNION, PHYSICS_BODY_STATIC, PHYSICS_LAYER_NON_MOVING);
+	for (int i = 0; i < 5; i++) w.create_and_add_body(physics_sphere_shape_create(0.5), vector(i * 3, 0, 0.9), IDENTITY_QUATERNION, PHYSICS_BODY_DYNAMIC);
+	w.set_contact_listener(physics_world_lifetime_on_added, null, physics_contact_removed_callback(physics_world_lifetime_marker().on_removed));
+	@w = null;
+	physics_world_lifetime_contacts = 0;
+	physics_world_lifetime_updated.update(1.0 / 60);
+	assert(physics_world_lifetime_contacts == 5, "contact callbacks after the world's last handle was dropped: " + physics_world_lifetime_contacts + " of 5");
+}
