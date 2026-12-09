@@ -1261,12 +1261,23 @@ void sound_environment::release() {
 		delete this;
 }
 bool sound_environment::add_material(const std::string& name, float absorption_low, float absorption_mid, float absorption_high, float scattering, float transmission_low, float transmission_mid, float transmission_high, bool replace_if_existing) {
+	std::lock_guard<std::mutex> g(lock); // As add_box() reads the map: added to on another script thread, it rehashed under that read.
 	if (!replace_if_existing && materials.find(name) != materials.end()) return false;
 	materials[name] = IPLMaterial{{absorption_low, absorption_mid, absorption_high}, scattering, {transmission_low, transmission_mid, transmission_high}};
 	return true;
 }
 bool sound_environment::add_box(const std::string& material, float minx, float maxx, float miny, float maxy, float minz, float maxz) {
-	if (materials.find(material) == materials.end()) return false;
+	// Refused, as set_position() refuses them: geometry Steam Audio can't use was accepted as true.
+	const float coords[] = {minx, maxx, miny, maxy, minz, maxz};
+	for (float c : coords)
+		if (!std::isfinite(c)) return false;
+	IPLMaterial mat;
+	{
+		std::lock_guard<std::mutex> g(lock); // A copy, made under the lock add_material() changes the map under, before the mesh is made with it.
+		auto it = materials.find(material);
+		if (it == materials.end()) return false;
+		mat = it->second;
+	}
 	IPLVector3 vertices[8] = {
 		{minx, miny, minz},
 		{maxx, miny, minz},
@@ -1298,7 +1309,7 @@ bool sound_environment::add_box(const std::string& material, float minx, float m
 		{4, 6, 7},
 	};
 	IPLint32 material_indexes[12] = {0};
-	IPLStaticMeshSettings mesh_settings{8, 12, 1, vertices, triangles, material_indexes, & materials[material]};
+	IPLStaticMeshSettings mesh_settings{8, 12, 1, vertices, triangles, material_indexes, &mat};
 	IPLStaticMesh mesh = NULL;
 	{
 		std::lock_guard<std::mutex> g(sim_mutex); // Not alongside the environment's thread committing the scene, which applies its pending changes.
