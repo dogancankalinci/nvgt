@@ -1180,6 +1180,11 @@ static bool jolt_character_set_shape(jolt_character* c, jolt_shape_ref* shape, f
 static jolt_physics_world* jolt_character_get_world(const jolt_character* c) { c->world->AddRef(); return c->world; }
 
 // -- Registration --
+// A handle a registered function takes by value is the function's to let go of, unless it is declared with @+, after which
+// AngelScript lets go of it after the call. The functions below take one to use or keep a reference of their own (a Jolt Ref,
+// AddRef()), so their handle parameters are declared with @+: declared with @ alone, each call leaked a reference to the shape,
+// material, world or any it was given (a world given to a physics_character was never freed, nor a shape given to a body).
+// set_contact_listener() keeps the references it is given, and its parameters stay @.
 
 static void RegisterJoltMaterial(asIScriptEngine* engine) {
 	engine->RegisterObjectType("physics_material", 0, asOBJ_REF);
@@ -1205,7 +1210,7 @@ static void RegisterJoltMaterial(asIScriptEngine* engine) {
 	engine->RegisterGlobalFunction("physics_material@ physics_material_create(float friction = 0.2f, float restitution = 0.0f, const string&in name = \"\")", asFUNCTION(physics_material_create), asCALL_CDECL);
 	engine->RegisterGlobalFunction("void physics_material_define_acoustics(const string&in name, float abs_low, float abs_mid, float abs_high, float scattering, float trans_low, float trans_mid, float trans_high)", asFUNCTION(physics_material_define_acoustics), asCALL_CDECL);
 	engine->RegisterGlobalFunction("physics_material@ physics_material_get(const string&in name)", asFUNCTION(physics_material_get), asCALL_CDECL);
-	engine->RegisterGlobalFunction("bool physics_material_register(physics_material@ material)", asFUNCTION(physics_material_register), asCALL_CDECL);
+	engine->RegisterGlobalFunction("bool physics_material_register(physics_material@+ material)", asFUNCTION(physics_material_register), asCALL_CDECL);
 	engine->RegisterGlobalFunction("string[]@ physics_material_list()", asFUNCTION(physics_material_list), asCALL_CDECL);
 }
 
@@ -1533,13 +1538,13 @@ static void RegisterJoltShape(asIScriptEngine* engine) {
 	engine->RegisterObjectMethod("physics_plane_shape", "physics_material@ get_material() const property", asFUNCTION(jolt_shape_get_material), asCALL_CDECL_OBJFIRST);
 
 	// Factory functions return specific typed shapes
-	engine->RegisterGlobalFunction("physics_sphere_shape@ physics_sphere_shape_create(float radius, physics_material@ mat = null)", asFUNCTION(jolt_sphere_shape_create), asCALL_CDECL);
-	engine->RegisterGlobalFunction("physics_box_shape@ physics_box_shape_create(const vector&in half_extents, float convex_radius = 0.05f, physics_material@ mat = null)", asFUNCTION(jolt_box_shape_create), asCALL_CDECL);
-	engine->RegisterGlobalFunction("physics_capsule_shape@ physics_capsule_shape_create(float half_height, float radius, physics_material@ mat = null)", asFUNCTION(jolt_capsule_shape_create), asCALL_CDECL);
-	engine->RegisterGlobalFunction("physics_cylinder_shape@ physics_cylinder_shape_create(float half_height, float radius, float convex_radius = 0.05f, physics_material@ mat = null)", asFUNCTION(jolt_cylinder_shape_create), asCALL_CDECL);
-	engine->RegisterGlobalFunction("physics_tapered_capsule_shape@ physics_tapered_capsule_shape_create(float half_height, float top_radius, float bottom_radius, physics_material@ mat = null)", asFUNCTION(jolt_tapered_capsule_shape_create), asCALL_CDECL);
-	engine->RegisterGlobalFunction("physics_tapered_cylinder_shape@ physics_tapered_cylinder_shape_create(float half_height, float top_radius, float bottom_radius, float convex_radius = 0.05f, physics_material@ mat = null)", asFUNCTION(jolt_tapered_cylinder_shape_create), asCALL_CDECL);
-	engine->RegisterGlobalFunction("physics_plane_shape@ physics_plane_shape_create(const plane&in plane, float half_extent = 1000.0f, physics_material@ mat = null)", asFUNCTION(jolt_plane_shape_create), asCALL_CDECL);
+	engine->RegisterGlobalFunction("physics_sphere_shape@ physics_sphere_shape_create(float radius, physics_material@+ mat = null)", asFUNCTION(jolt_sphere_shape_create), asCALL_CDECL);
+	engine->RegisterGlobalFunction("physics_box_shape@ physics_box_shape_create(const vector&in half_extents, float convex_radius = 0.05f, physics_material@+ mat = null)", asFUNCTION(jolt_box_shape_create), asCALL_CDECL);
+	engine->RegisterGlobalFunction("physics_capsule_shape@ physics_capsule_shape_create(float half_height, float radius, physics_material@+ mat = null)", asFUNCTION(jolt_capsule_shape_create), asCALL_CDECL);
+	engine->RegisterGlobalFunction("physics_cylinder_shape@ physics_cylinder_shape_create(float half_height, float radius, float convex_radius = 0.05f, physics_material@+ mat = null)", asFUNCTION(jolt_cylinder_shape_create), asCALL_CDECL);
+	engine->RegisterGlobalFunction("physics_tapered_capsule_shape@ physics_tapered_capsule_shape_create(float half_height, float top_radius, float bottom_radius, physics_material@+ mat = null)", asFUNCTION(jolt_tapered_capsule_shape_create), asCALL_CDECL);
+	engine->RegisterGlobalFunction("physics_tapered_cylinder_shape@ physics_tapered_cylinder_shape_create(float half_height, float top_radius, float bottom_radius, float convex_radius = 0.05f, physics_material@+ mat = null)", asFUNCTION(jolt_tapered_cylinder_shape_create), asCALL_CDECL);
+	engine->RegisterGlobalFunction("physics_plane_shape@ physics_plane_shape_create(const plane&in plane, float half_extent = 1000.0f, physics_material@+ mat = null)", asFUNCTION(jolt_plane_shape_create), asCALL_CDECL);
 }
 
 // A physics_shape given to mixer::set_shape, which the mixer then fills, being heard from the point of the shape closest to the listener. The shape is placed at the mixer's position, unrotated, with points relative to its origin as in physics_shape::contains_point.
@@ -1566,8 +1571,8 @@ static void RegisterJoltCharacter(asIScriptEngine* engine) {
 	engine->RegisterEnumValue("physics_ground_state", "PHYSICS_GROUND_STATE_NOT_SUPPORTED", (int)CharacterBase::EGroundState::NotSupported);
 	engine->RegisterEnumValue("physics_ground_state", "PHYSICS_GROUND_STATE_IN_AIR", (int)CharacterBase::EGroundState::InAir);
 	engine->RegisterObjectType("physics_character", 0, asOBJ_REF);
-	engine->RegisterObjectBehaviour("physics_character", asBEHAVE_FACTORY, "physics_character@ f(physics_world@ world, physics_shape@ shape, const vector&in position, const quaternion&in rotation = IDENTITY_QUATERNION, float mass = 80.0f, float friction = 0.2f, uint16 layer = PHYSICS_LAYER_MOVING)", asFUNCTION(jolt_character_create), asCALL_CDECL);
-	engine->RegisterObjectBehaviour("physics_character", asBEHAVE_FACTORY, "physics_character@ f(physics_world@ world, float height, float radius, const vector&in position, float mass = 80.0f, float friction = 0.2f, uint16 layer = PHYSICS_LAYER_MOVING)", asFUNCTION(jolt_character_create_capsule), asCALL_CDECL);
+	engine->RegisterObjectBehaviour("physics_character", asBEHAVE_FACTORY, "physics_character@ f(physics_world@+ world, physics_shape@+ shape, const vector&in position, const quaternion&in rotation = IDENTITY_QUATERNION, float mass = 80.0f, float friction = 0.2f, uint16 layer = PHYSICS_LAYER_MOVING)", asFUNCTION(jolt_character_create), asCALL_CDECL);
+	engine->RegisterObjectBehaviour("physics_character", asBEHAVE_FACTORY, "physics_character@ f(physics_world@+ world, float height, float radius, const vector&in position, float mass = 80.0f, float friction = 0.2f, uint16 layer = PHYSICS_LAYER_MOVING)", asFUNCTION(jolt_character_create_capsule), asCALL_CDECL);
 	engine->RegisterObjectBehaviour("physics_character", asBEHAVE_ADDREF, "void f()", asMETHOD(jolt_character, AddRef), asCALL_THISCALL);
 	engine->RegisterObjectBehaviour("physics_character", asBEHAVE_RELEASE, "void f()", asMETHOD(jolt_character, Release), asCALL_THISCALL);
 	jolt_register_character_base<jolt_character>(engine, "physics_character");
@@ -1587,7 +1592,7 @@ static void RegisterJoltCharacter(asIScriptEngine* engine) {
 	engine->RegisterObjectMethod("physics_character", "void set_acoustically_transparent(bool transparent) property", asFUNCTION(jolt_character_set_acoustically_transparent), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectMethod("physics_character", "uint16 get_layer() const property", asFUNCTION(jolt_character_get_layer), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectMethod("physics_character", "void set_layer(uint16 layer) property", asFUNCTION(jolt_character_set_layer), asCALL_CDECL_OBJFIRST);
-	engine->RegisterObjectMethod("physics_character", "bool set_shape(physics_shape@ shape, float max_penetration_depth = FLOAT_MAX)", asFUNCTION(jolt_character_set_shape), asCALL_CDECL_OBJFIRST);
+	engine->RegisterObjectMethod("physics_character", "bool set_shape(physics_shape@+ shape, float max_penetration_depth = FLOAT_MAX)", asFUNCTION(jolt_character_set_shape), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectProperty("physics_character", "float max_separation_distance", asOFFSET(jolt_character, max_separation_distance));
 }
 
@@ -1614,7 +1619,7 @@ static void RegisterJoltWorld(asIScriptEngine* engine) {
 	engine->RegisterObjectMethod("physics_world", "uint get_num_active_bodies() const property", asFUNCTION(jolt_world_get_num_active_bodies), asCALL_CDECL_OBJFIRST);
 
 	// Body lifecycle
-	engine->RegisterObjectMethod("physics_world", "physics_body_id create_and_add_body(physics_shape@ shape, const vector&in position, const quaternion&in rotation, physics_body_type motion_type, uint16 layer = PHYSICS_LAYER_MOVING, physics_activation activation = PHYSICS_ACTIVATE)", asFUNCTION(jolt_world_create_and_add_body), asCALL_CDECL_OBJFIRST);
+	engine->RegisterObjectMethod("physics_world", "physics_body_id create_and_add_body(physics_shape@+ shape, const vector&in position, const quaternion&in rotation, physics_body_type motion_type, uint16 layer = PHYSICS_LAYER_MOVING, physics_activation activation = PHYSICS_ACTIVATE)", asFUNCTION(jolt_world_create_and_add_body), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectMethod("physics_world", "void remove_body(const physics_body_id&in id)", asFUNCTION(jolt_world_remove_body), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectMethod("physics_world", "void destroy_body(const physics_body_id&in id)", asFUNCTION(jolt_world_destroy_body), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectMethod("physics_world", "void remove_and_destroy_body(const physics_body_id&in id)", asFUNCTION(jolt_world_remove_and_destroy_body), asCALL_CDECL_OBJFIRST);
@@ -1654,7 +1659,7 @@ static void RegisterJoltWorld(asIScriptEngine* engine) {
 	engine->RegisterObjectMethod("physics_world", "physics_body_type get_motion_type(const physics_body_id&in id) const", asFUNCTION(jolt_world_get_motion_type), asCALL_CDECL_OBJFIRST);
 
 	// Shape
-	engine->RegisterObjectMethod("physics_world", "void set_shape(const physics_body_id&in id, physics_shape@ shape, bool update_mass = true, physics_activation activation = PHYSICS_ACTIVATE)", asFUNCTION(jolt_world_set_shape), asCALL_CDECL_OBJFIRST);
+	engine->RegisterObjectMethod("physics_world", "void set_shape(const physics_body_id&in id, physics_shape@+ shape, bool update_mass = true, physics_activation activation = PHYSICS_ACTIVATE)", asFUNCTION(jolt_world_set_shape), asCALL_CDECL_OBJFIRST);
 
 	// Material properties
 	engine->RegisterObjectMethod("physics_world", "float get_friction(const physics_body_id&in id) const", asFUNCTION(jolt_world_get_friction), asCALL_CDECL_OBJFIRST);
@@ -1687,7 +1692,7 @@ static void RegisterJoltWorld(asIScriptEngine* engine) {
 	engine->RegisterObjectMethod("physics_world", "bool cast_ray(const vector&in origin, const vector&in direction, physics_body_id&out hit_body, float&out hit_fraction) const", asFUNCTION(jolt_world_cast_ray), asCALL_CDECL_OBJFIRST);
 
 	// User data
-	engine->RegisterObjectMethod("physics_world", "void set_user_data(const physics_body_id&in id, any@ data)", asFUNCTION(jolt_world_set_user_data), asCALL_CDECL_OBJFIRST);
+	engine->RegisterObjectMethod("physics_world", "void set_user_data(const physics_body_id&in id, any@+ data)", asFUNCTION(jolt_world_set_user_data), asCALL_CDECL_OBJFIRST);
 	engine->RegisterObjectMethod("physics_world", "any@ get_user_data(const physics_body_id&in id) const", asFUNCTION(jolt_world_get_user_data), asCALL_CDECL_OBJFIRST);
 
 	// Contact listener
