@@ -1796,21 +1796,23 @@ BOOL legacy_sound::push_memory(unsigned char* buffer, unsigned int length, BOOL 
 			channel = BASS_StreamCreate(pcm_rate, pcm_chans, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT, STREAMPROC_PUSH, NULL);
 		if (!postload())
 			return FALSE;
-		if (pcm_rate) { // PCM goes straight to the stream once it is made.
-			BASS_StreamPutData(channel, buffer, length);
+		if (pcm_rate) { // PCM goes straight to the stream once it is made; refused (a partial frame), it is reported, the stream kept.
+			const bool put = BASS_StreamPutData(channel, buffer, length) != (DWORD)-1;
 			if (stream_end)
 				BASS_StreamPutData(channel, NULL, BASS_STREAMPROC_END);
+			return put ? TRUE : FALSE;
 		}
 		return TRUE;
 	}
 	bool ret = true;
 	if (!pcm_rate) {
-		if (push_buf) { // Under its lock, which BASS's buffering thread reads it under. Another kind of stream reads none of it, and keeps none (it gathered there, never read).
+		if (push_buf) { // Under its lock, which BASS's buffering thread reads it under.
 			std::lock_guard<std::mutex> g(push_buf->lock);
 			push_buf->bytes.insert(push_buf->bytes.end(), buffer, buffer + length);
-		}
+		} else
+			ret = false; // Another kind of stream (a PCM one) reads none of it: the bytes were dropped while it returned true.
 	} else {
-			ret = BASS_StreamPutData(channel, buffer, length) > 0;
+			ret = BASS_StreamPutData(channel, buffer, length) != (DWORD)-1; // BASS's DWORD error, -1, compared above 0, which reported a refused push (after the end, into a stream that takes none) as queued.
 			if (stream_end)
 				BASS_StreamPutData(channel, NULL, BASS_STREAMPROC_END);
 	}
