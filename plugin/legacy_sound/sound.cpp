@@ -1625,7 +1625,7 @@ BOOL legacy_sound::load(const string& filename, legacy_pack* containing_pack, BO
 		unsigned int stamp_size = 0;
 		unsigned long long stamp_mtime = 0;
 		if (sound_file_stamp(filename, stamp_mtime, stamp_size) && stamp_size > SOUND_PRELOAD_SYNC_MAX && stamp_size <= SOUND_PRELOAD_MAX_ITEM)
-			sound_preload_fill_later(filename, preload_key, NULL);
+			sound_preload_fill_later(preload_key.substr(2), preload_key, NULL); // The absolute path the key holds after its "d|": the name as given was read later relative to the directory then, possibly another file under this file's key.
 		unsigned int size = 0;
 		unsigned long long mtime = 0;
 		unsigned char* data = sound_read_disk_file(filename, size, mtime, SOUND_PRELOAD_SYNC_MAX);
