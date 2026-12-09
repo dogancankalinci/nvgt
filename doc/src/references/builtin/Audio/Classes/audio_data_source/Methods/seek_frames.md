@@ -8,3 +8,6 @@ Move to a frame in the source.
 
 ## Returns:
 bool: true if the source was moved.
+
+## Remarks:
+A frame past the end of a source whose length is known moves it to its end.

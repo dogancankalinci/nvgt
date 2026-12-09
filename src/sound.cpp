@@ -1790,7 +1790,9 @@ public:
 		unsigned long long length = get_length_frames(); // 0 when unknown, as for a ring buffer or a stream that can't seek.
 		ma_uint64 range_begin = 0;
 		ma_data_source_get_range_in_pcm_frames(src->pDataSource, &range_begin, nullptr);
-		if (length && frame_index > length || frame_index > ~(ma_uint64)0 - range_begin) { // As sound.seek(): MiniAudio's decoders take such a seek and then read nothing. The second, of unknown length, wrapped when MiniAudio adds the range's start, landing before the range and reported as made.
+		if (length && frame_index > length) // To the end, as sound.seek() and as WAV and FLAC decoders always took it, rather than refused; the cursor now reads where it is rather than the target.
+			frame_index = length;
+		if (frame_index > ~(ma_uint64)0 - range_begin) { // Of unknown length: it wrapped when MiniAudio adds the range's start, landing before the range and reported as made.
 			g_soundsystem_last_error = MA_INVALID_ARGS;
 			return false;
 		}
