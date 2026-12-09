@@ -864,6 +864,7 @@ class sound_pool {
 
 	int reserve_slot() {
 		// This finds the first available sound slot and prepares it for use.
+		// A slot played with an empty filename, whose handle the script feeds with push_memory(), is reused as any other slot is: before its first push and whenever its stream has run dry it isn't playing, so the next sound played takes it unless it was played persistent (or looping), which keeps it until destroy_sound().
 
 		clean_frequency -= 1;
 		if (clean_frequency == 0) {
