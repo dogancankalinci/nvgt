@@ -10,4 +10,4 @@ Set a source to continue with when this one reaches its end.
 bool: true if it was set.
 
 ## Remarks:
-Sources can be chained like this to play one after another without a gap, such as the parts of a piece of music. The sources must have the same format.
+Sources can be chained like this to play one after another without a gap, such as the parts of a piece of music. The sources must have the same sample format and channel count; one of another sample rate is chained too, and plays at the rate the sound plays the chain at, so faster or slower than it would alone.

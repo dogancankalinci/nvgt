@@ -1933,9 +1933,9 @@ public:
 		if (auto impl = dynamic_cast<audio_data_source_impl*>(other); impl && impl->is_live_queue()) return false;
 		ma_data_source *theirs = other->get_ma_data_source();
 		ma_format format, their_format;
-		ma_uint32 channels, their_channels, sample_rate, their_sample_rate;
-		if (!theirs || ma_data_source_get_data_format(src->pDataSource, &format, &channels, &sample_rate, nullptr, 0) != MA_SUCCESS || ma_data_source_get_data_format(theirs, &their_format, &their_channels, &their_sample_rate, nullptr, 0) != MA_SUCCESS) return false;
-		return format == their_format && channels == their_channels && sample_rate == their_sample_rate;
+		ma_uint32 channels, their_channels;
+		if (!theirs || ma_data_source_get_data_format(src->pDataSource, &format, &channels, nullptr, nullptr, 0) != MA_SUCCESS || ma_data_source_get_data_format(theirs, &their_format, &their_channels, nullptr, nullptr, 0) != MA_SUCCESS) return false;
+		return format == their_format && channels == their_channels; // Another sample rate is chained, as MiniAudio chains it, playing at the rate the sound plays the chain at: only another format or channel count overran the buffers sized for the head.
 	}
 	bool set_current(audio_data_source* new_current) override {
 		auto guard = lock_sources_with(new_current); // Theirs too: what is checked of it below, and taken, can't be changed by its close() or open() on another thread meanwhile.
