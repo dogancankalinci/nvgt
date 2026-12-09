@@ -1780,8 +1780,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         // Asking for an orientation is a binder call into the window manager that waits for its answer, and SDL asks with its
         // activity lock held (Android_CreateWindow), which every key, touch and surface callback on the main thread also takes,
         // so a window manager slow to answer held all of those up. Activity.setRequestedOrientation needs no particular thread
-        // (on Android 5 to 16 it is only that binder call, with the activity's token), so it is made on a thread of its own, in
-        // the order SDL asked; the orientation changes later than the call in any case.
+        // (on Android 5 to 14 it is only that binder call, with the activity's token; 15 and 16 also keep the orientation last asked
+        // for in a field of the activity, which only setRequestedOrientation(), to skip asking again for the same one, and
+        // getRequestedOrientation() use, and every request is made on this one thread, one after the other), so it is made on a
+        // thread of its own, in the order SDL asked; the orientation changes later than the call in any case.
         final Activity activity = mSingleton;
         final int requested = req;
         mOrientationSet = req;
