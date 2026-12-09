@@ -12,7 +12,6 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
 import java.io.StringWriter;
 import java.io.PrintWriter;
 import android.os.Build;
@@ -39,6 +38,33 @@ import java.util.concurrent.locks.ReentrantLock;
 import org.libsdl.app.SDLActivity;
 
 public final class DialogUtils {
+	/**
+	 * The answer an input or info box gives the script thread waiting for it (inputBoxSync(), infoBoxSync()): the first one given is
+	 * kept, and get() waits until there is one. These were java.util.concurrent.CompletableFutures, which Android has only from 7.0 (API
+	 * level 24) on, and NVGT runs from Android 5.0 (minSdkVersion 21) without library desugaring: on Android 5 and 6 every input and info
+	 * box ended in a NoClassDefFoundError, an Error the callers' catch (Exception) let through, so the script got a JNI exception instead
+	 * of the box. complete() and get() answer as CompletableFuture's did.
+	 */
+	public static final class BoxAnswer<T> {
+		private boolean done = false;
+		private T value;
+
+		/** Gives the answer unless one was given already; returns whether this one was taken. */
+		public synchronized boolean complete(T answer) {
+			if (done) return false;
+			value = answer;
+			done = true;
+			notifyAll();
+			return true;
+		}
+
+		/** Waits for the answer and returns it. */
+		public synchronized T get() throws InterruptedException {
+			while (!done) wait();
+			return value;
+		}
+	}
+
 	public static String getExceptionInfo(Throwable t) {
 		if (t == null) return "Unknown Error";
 		StringWriter sw = new StringWriter();
@@ -240,12 +266,12 @@ public final class DialogUtils {
 		return minSpanStart >= coverStart && maxSpanEnd <= coverEnd;
 	}
 
-	public static CompletableFuture<String> inputBox(Activity activity, String caption, String prompt, String defaultText) {
+	public static BoxAnswer<String> inputBox(Activity activity, String caption, String prompt, String defaultText) {
 		Objects.requireNonNull(activity, "activity");
 		Objects.requireNonNull(caption, "caption");
 		Objects.requireNonNull(prompt, "prompt");
 		final String initial = defaultText != null ? defaultText : "";
-		final CompletableFuture<String> result = new CompletableFuture<>();
+		final BoxAnswer<String> result = new BoxAnswer<>();
 		activity.runOnUiThread(() -> {
 			// Building the dialog runs framework code that can throw, for example when a widget cannot load one of the
 			// system's own resources or the activity's window is already gone. Uncaught on the UI thread that ends the
@@ -352,7 +378,7 @@ public final class DialogUtils {
 		});
 		return result;
 	}
-	private static void showInputBox(Activity activity, AlertDialog dialog, EditText edit, CompletableFuture<String> result) {
+	private static void showInputBox(Activity activity, AlertDialog dialog, EditText edit, BoxAnswer<String> result) {
 		if (!showWaitedFor(activity, dialog, () -> result.complete("\u00FF"))) return;
 		// OK answers as it is clicked, as the activity can go before the message AlertDialog posts for its listener, whose text would then
 		// come after the cancel the activity's end gives (see showWaitedFor()). The rest as AlertDialog does it: the dialog goes after.
@@ -376,12 +402,12 @@ public final class DialogUtils {
 	 * Resolves when the user taps "Close".
 	 */
 
-	public static CompletableFuture<Void> infoBox(Activity activity, String caption, String prompt, String text) {
+	public static BoxAnswer<Void> infoBox(Activity activity, String caption, String prompt, String text) {
 		Objects.requireNonNull(activity, "activity");
 		Objects.requireNonNull(caption, "caption");
 		Objects.requireNonNull(prompt, "prompt");
 		Objects.requireNonNull(text, "text");
-		final CompletableFuture<Void> done = new CompletableFuture<>();
+		final BoxAnswer<Void> done = new BoxAnswer<>();
 		activity.runOnUiThread(() -> {
 			// Same reasoning as inputBox: a framework failure while building the dialog must resolve the future.
 			try {
@@ -440,7 +466,7 @@ public final class DialogUtils {
 	}
 	private static final int MEASURED_OFF_UI_THREAD_LENGTH = 65536;
 	// shownPrompt is the prompt for lbl when it was left to be set here (a long one), otherwise null.
-	private static void showInfoBox(Activity activity, String caption, LinearLayout container, TextView lbl, CharSequence shownPrompt, String prompt, ScrollView scroller, TextView tv, CharSequence shown, String text, CompletableFuture<Void> done) {
+	private static void showInfoBox(Activity activity, String caption, LinearLayout container, TextView lbl, CharSequence shownPrompt, String prompt, ScrollView scroller, TextView tv, CharSequence shown, String text, BoxAnswer<Void> done) {
 		try {
 			if (shownPrompt != null) {
 				try {
