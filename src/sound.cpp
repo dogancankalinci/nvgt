@@ -6689,10 +6689,8 @@ public:
 			g_soundsystem_last_error = MA_INVALID_OPERATION; // A stream without a length, which left no error.
 			return false;
 		}
-		if (length && position > length) { // MiniAudio takes such a seek and then ignores it on the audio thread, while the position reads as the target.
-			g_soundsystem_last_error = MA_INVALID_ARGS;
-			return false;
-		}
+		if (length && position > length) // To the end, where a streamed sound's decoder always took it, rather than refused: MiniAudio ignored such a seek on a buffered sound while its position read the target.
+			position = length;
 		if (!snd->pDataSource) { // As ma_sound_seek_to_pcm_frame() refuses it.
 			g_soundsystem_last_error = MA_INVALID_OPERATION;
 			return false;

@@ -10,6 +10,8 @@ Move the sound to a position.
 bool: true if the seeking was successful, false otherwise, as for a seek past the start of a stream without a length, or any seek of one whose source can't seek, as a URL's.
 
 ## Remarks:
+A position past the end of a sound whose length is known moves it to its end, where it stops, or starts again if it loops.
+
 A sound at its end makes the seek when it is played again; one whose source can't go back to its start can't be played again (see play_looped()), and the seek is dropped when play() or play_looped() fails, its position reading the end again.
 
 A sound playing an audio_decoder of a datastream that can't seek, opened with open(), can go back only within what the decoder kept of what it read, and only when the decoder knows its length, as for a WAV or a FLAC that gives its total. Then its seek returns true, but one past what was kept is dropped when the sound is next mixed, and the sound plays on from where it was; so does stop(), which seeks to the start, the position reading 0 while the sound is stopped. A decoder that doesn't know its length, as of an Ogg file, refuses the seek, and stop() leaves the position where the sound stopped.
