@@ -1042,7 +1042,6 @@ typedef struct {
 static std::mutex g_fill_mutex;
 static std::vector<preload_fill_job> g_fill_queue;
 static thread_signal_t g_fill_signal;
-static std::atomic<bool> g_fill_started{false};
 #define SOUND_PRELOAD_FILL_QUEUE_MAX 64
 static int sound_fill_thread(void*) {
 	while (true) {
@@ -1075,8 +1074,18 @@ static int sound_fill_thread(void*) {
 	}
 	return 0;
 }
+// Started once, its signal set up before any thread can raise it: a flag set before the set-up, as there was, let a second thread raise an uninitialised signal (a zeroed critical section on Windows, an uninitialised mutex on Apple) and then the set-up run over the one in use. A filler that couldn't be started leaves nothing queued for it: no read ahead, as when it is stopped.
+static std::once_flag g_fill_once;
+static std::atomic<bool> g_fill_running{false};
+static bool sound_fill_start() {
+	std::call_once(g_fill_once, [] {
+		thread_signal_init(&g_fill_signal);
+		g_fill_running = thread_create(sound_fill_thread, NULL, THREAD_STACK_SIZE_DEFAULT) != NULL;
+	});
+	return g_fill_running.load();
+}
 static void sound_preload_fill_later(const std::string& filename, const std::string& key, legacy_pack* p) {
-	if (g_fill_stopped.load()) return;
+	if (g_fill_stopped.load() || !sound_fill_start()) return;
 	{
 		std::lock_guard<std::mutex> g(g_fill_mutex);
 		if (g_fill_queue.size() >= SOUND_PRELOAD_FILL_QUEUE_MAX) return; // a backlog this deep means the cache is not the bottleneck
@@ -1088,10 +1097,6 @@ static void sound_preload_fill_later(const std::string& filename, const std::str
 		job.key = key;
 		job.p = p;
 		g_fill_queue.push_back(job);
-	}
-	if (!g_fill_started.exchange(true)) {
-		thread_signal_init(&g_fill_signal);
-		thread_create(sound_fill_thread, NULL, THREAD_STACK_SIZE_DEFAULT);
 	}
 	thread_signal_raise(&g_fill_signal);
 }
@@ -1135,7 +1140,6 @@ static std::mutex g_reaper_mutex;
 struct reaper_item { HSTREAM h; sound_preload* pre; };
 static std::vector<reaper_item> g_reaper_queue;
 static thread_signal_t g_reaper_signal;
-static std::atomic<bool> g_reaper_started{false};
 static int sound_reaper_thread(void*) {
 	std::vector<reaper_item> batch;
 	while (true) {
@@ -1167,16 +1171,22 @@ static void sound_reaper_drain() {
 		if (it.pre) sound_preload_release(it.pre);
 	}
 }
+// Started once, as the filler is (see sound_fill_start()). A reaper that couldn't be started frees on the caller's thread, as a stopped one does: what was queued for it, as it was, was never freed.
+static std::once_flag g_reaper_once;
+static std::atomic<bool> g_reaper_running{false};
+static bool sound_reaper_start() {
+	std::call_once(g_reaper_once, [] {
+		thread_signal_init(&g_reaper_signal);
+		g_reaper_running = thread_create(sound_reaper_thread, NULL, THREAD_STACK_SIZE_DEFAULT) != NULL;
+	});
+	return g_reaper_running.load();
+}
 static void sound_reaper_push(HSTREAM h, sound_preload* pre = NULL) {
 	if (!h && !pre) return;
-	if (g_reaper_stopped.load()) {
+	if (g_reaper_stopped.load() || !sound_reaper_start()) {
 		if (h) BASS_StreamFree(h);
 		if (pre) sound_preload_release(pre);
 		return;
-	}
-	if (!g_reaper_started.exchange(true)) {
-		thread_signal_init(&g_reaper_signal);
-		thread_create(sound_reaper_thread, NULL, THREAD_STACK_SIZE_DEFAULT);
 	}
 	{
 		std::lock_guard<std::mutex> g(g_reaper_mutex);
