@@ -11,6 +11,7 @@ class sound_pool_item {
 	sound@ handle;
 	string filename;
 	pack_interface@ packfile = null;
+	bool hrtf = true; // The pool's choice when the sound was played, given again when a looping sound out of earshot is loaded anew: close() lets go of the sound's panner, after which it followed sound_global_hrtf instead.
 	string owner;
 	bool y_is_elevation;
 	int priority;
@@ -175,6 +176,7 @@ class sound_pool_item {
 				return;
 			}
 			if (total_distance <= max_distance and handle.active == false) {
+				handle.set_hrtf(hrtf); // Kept for the load, as a setting made on a closed sound is.
 				handle.load(filename, @packfile != null ? @packfile : @sound_default_pack);
 				invalidate_applied();
 				if (handle.active == true) {
@@ -359,6 +361,7 @@ class sound_pool {
 		items[slot].persistent = persistent;
 		items[slot].theta = theta;
 		items[slot].handle.set_hrtf(hrtf);
+		items[slot].hrtf = hrtf;
 		if (@mix != null)
 			items[slot].handle.set_mixer(mix);
 		else if (@mixer != null)
