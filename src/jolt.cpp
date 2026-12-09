@@ -632,6 +632,11 @@ struct jolt_physics_world : public nvgt_raycast_provider {
 	mutex user_data_mutex; // Also guards the three callbacks above, which the garbage collector reads on its own thread (enum_references()) and set_contact_listener() can replace on another script thread while update() dispatches. Never held while script code runs.
 	unordered_map<uint32, CScriptAny*> user_data; // keyed by BodyID raw value
 	vector<jolt_character*> characters; // Non-owning, characters hold a reference to their world and remove themselves from this list when destroyed. PostSimulation is called on each after every update.
+	// Held by update() for the simulation and the characters' PostSimulation, and by a character as it adds itself to the world and as it
+	// removes itself: the last reference to a character can be let go of on another thread (the garbage collector's in garbage_collect_mode
+	// 3, freeing cyclic script garbage that held it), which erased it from characters while update() walked them and removed its body from
+	// the system during Update(). Never held while script code runs.
+	mutex simulation_mutex;
 
 	jolt_physics_world(uint max_bodies, uint max_body_pairs, uint max_contact_constraints) {
 		const uint temp_alloc_size = 10 * 1024 * 1024;
@@ -710,8 +715,11 @@ static void dispatch_contact_event(asIScriptFunction* cb, const jolt_contact_eve
 
 static void jolt_characters_post_simulation(jolt_physics_world* w);
 static void jolt_world_update(jolt_physics_world* w, float delta_time, int steps) {
-	w->system.Update(delta_time, steps, w->temp_alloc, w->job_system);
-	jolt_characters_post_simulation(w);
+	{
+		lock_guard<mutex> lock(w->simulation_mutex); // See jolt_physics_world::simulation_mutex.
+		w->system.Update(delta_time, steps, w->temp_alloc, w->job_system);
+		jolt_characters_post_simulation(w);
+	}
 	// Dispatch queued contact events on the main thread
 	vector<jolt_contact_event> events;
 	{ lock_guard<mutex> lk(w->contact_listener.events_mutex); events.swap(w->contact_listener.pending); }
@@ -1144,16 +1152,20 @@ struct jolt_character {
 		settings.mMass = mass;
 		settings.mFriction = friction;
 		settings.mLayer = layer;
+		lock_guard<mutex> lock(world->simulation_mutex); // See jolt_physics_world::simulation_mutex.
 		character = new Character(&settings, position, rotation, 0, &world->system);
 		character->AddToPhysicsSystem(EActivation::Activate);
 		jolt_body_set_acoustically_transparent(world, character->GetBodyID(), true); // The listener and the character's own sounds are usually inside its shape.
 		world->characters.push_back(this);
 	}
 	~jolt_character() {
-		character->RemoveFromPhysicsSystem();
-		character = nullptr;
-		world->characters.erase(std::find(world->characters.begin(), world->characters.end(), this));
-		world->Release();
+		{
+			lock_guard<mutex> lock(world->simulation_mutex); // See jolt_physics_world::simulation_mutex.
+			character->RemoveFromPhysicsSystem();
+			character = nullptr;
+			world->characters.erase(std::find(world->characters.begin(), world->characters.end(), this));
+		}
+		world->Release(); // After the lock, which is the world's.
 	}
 	CharacterBase* base() const { return character.GetPtr(); }
 	void AddRef() { refcount++; }
