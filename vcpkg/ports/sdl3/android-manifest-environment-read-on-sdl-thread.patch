@@ -35,10 +35,10 @@ index 77345b0..2390a99 100644
      if (SDL_strcmp(utfname, SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY) == 0) {
          // Special handling for this hint, which needs to persist outside the normal application flow
 diff --git a/src/stdlib/SDL_getenv.c b/src/stdlib/SDL_getenv.c
-index 6f3e04e..c8d43d8 100644
+index 6f3e04e..f23b523 100644
 --- a/src/stdlib/SDL_getenv.c
 +++ b/src/stdlib/SDL_getenv.c
-@@ -105,6 +105,26 @@ void SDL_QuitEnvironment(void)
+@@ -105,6 +105,29 @@ void SDL_QuitEnvironment(void)
      }
  }
  
@@ -49,14 +49,17 @@ index 6f3e04e..c8d43d8 100644
 + * the activity, and SDL first makes its environment as the activity is created, before SDLActivity has given its activity
 + * (SDL_InitEvents() in checkJNIReady(), Java's UI thread, the first launch of the process): that copy, which SDL_getenv() and so
 + * SDL_GetHint() read, then never had the manifest's variables (NVGT's SDL_ANDROID_TRAP_BACK_BUTTON among them), set in the process
-+ * environment only later. Not over a variable SDL's environment has: one made after the manifest was read has its variables, as one made
-+ * from the process environment does. Nothing is done while SDL has no environment, which it makes from the process environment. */
++ * environment only later. Over the value SDL's environment has, as setenv() puts it over the process environment's and as SDL's environment
++ * made after the manifest was read has it: a variable the process environment had as well kept that value in SDL's environment, which
++ * SDL_getenv() and SDL_GetHint() then answered while getenv() and SDL_getenv_unsafe() answered the manifest's. The manifest is read as
++ * SDL's main is about to run (nativeInitMainThread()), and no more once a read succeeded, so no value the app set is gone over. Nothing is
++ * done while SDL has no environment, which it makes from the process environment. */
 +void SDL_AddManifestEnvironmentVariable(const char *name, const char *value)
 +{
 +    (void)SDL_AtomicIncRef(&SDL_environment_readers); // Before the environment is looked for, see SDL_environment_readers
 +    SDL_Environment *env = (SDL_Environment *)SDL_GetAtomicPointer((void **)&SDL_environment);
 +    if (env) {
-+        SDL_SetEnvironmentVariable(env, name, value, false);
++        SDL_SetEnvironmentVariable(env, name, value, true);
 +    }
 +    (void)SDL_AtomicDecRef(&SDL_environment_readers);
 +}
