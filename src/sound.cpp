@@ -5252,15 +5252,16 @@ public:
 	float get_max_gain() const override {
 		return snd ? max_gain.load() : NAN;
 	}
+	// Infinite distances are taken as they always were, an infinite maximum as no limit, but for a minimum of minus infinity, which made the distance's volume NaN; NaN is refused.
 	void set_min_distance(float distance) override {
-		if (snd && finite_values({distance}))
+		if (snd && !std::isnan(distance) && distance != -INFINITY)
 			ma_sound_set_min_distance(&*snd, distance);
 	}
 	float get_min_distance() const override {
 		return snd ? ma_sound_get_min_distance(&*snd) : NAN;
 	}
 	void set_max_distance(float distance) override {
-		if (snd && finite_values({distance}))
+		if (snd && !std::isnan(distance))
 			ma_sound_set_max_distance(&*snd, distance);
 	}
 	float get_max_distance() const override {
