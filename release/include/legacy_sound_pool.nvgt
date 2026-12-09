@@ -658,8 +658,14 @@ class sound_pool {
 		items[slot].update(last_listener_x, last_listener_y, last_listener_z, last_listener_rotation, max_distance);
 		return true;
 	}
-	bool update_sound_3d(int slot, vector coordinate) {
-		return update_sound_3d(slot, coordinate.x, coordinate.y, coordinate.z);
+	bool update_sound_3d(int slot, vector coordinate) { // The vector's own coordinates: passed on to the int overload, as they were, a fractional position was cut to whole units, while play_3d() keeps it.
+		if (verify_slot(slot) == false)
+			return false;
+		items[slot].x = coordinate.x;
+		items[slot].y = coordinate.y;
+		items[slot].z = coordinate.z;
+		items[slot].update(last_listener_x, last_listener_y, last_listener_z, last_listener_rotation, max_distance);
+		return true;
 	}
 	bool update_sounds_3d(string owner, int x, int y, int z, double rotation = -1) {
 		for (uint slot = 0; slot <= highest_slot; slot++) {
@@ -674,8 +680,18 @@ class sound_pool {
 		}
 		return true;
 	}
-	bool update_sounds_3d(string owner, vector coordinate, double rotation = -1) {
-		return update_sounds_3d(owner, coordinate.x, coordinate.y, coordinate.z, rotation);
+	bool update_sounds_3d(string owner, vector coordinate, double rotation = -1) { // As update_sound_3d(int, vector).
+		for (uint slot = 0; slot <= highest_slot; slot++) {
+			if (items[slot].stationary or items[slot].owner.substr(0, owner.length()) != owner)
+				continue;
+			items[slot].x = coordinate.x;
+			items[slot].y = coordinate.y;
+			items[slot].z = coordinate.z;
+			if (rotation >= 0)
+				items[slot].theta = calculate_theta(rotation);
+			items[slot].update(last_listener_x, last_listener_y, last_listener_z, last_listener_rotation, max_distance);
+		}
+		return true;
 	}
 	bool set_sound_rotation(int slot, double rotation, vector pivit) {
 		if (verify_slot(slot) == false)
