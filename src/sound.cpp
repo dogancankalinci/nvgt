@@ -628,6 +628,34 @@ ma_format ma_format_from_angelscript_type(int type_id) {
 		return ma_format_unknown;
 }
 
+// A cone's three values, set together and read together. The audio thread reads them for every block without a lock and never sees part of one setting with part of another: kept as three separate atomics, as they were, a block could take a new inner angle with the old outer angle and gain, a one-block jump in the gain. A sequence count (odd while a setting is written) tells the reader to read again; writers take turns under their own lock, which the reader never takes.
+struct cone_snapshot {
+	std::atomic<unsigned int> version{0};
+	std::atomic<float> inner, outer, outer_gain;
+	std::mutex writer;
+	cone_snapshot() : inner(6.283185f), outer(6.283185f), outer_gain(0) {} // MiniAudio's defaults: no cone.
+	void set(float i, float o, float g) {
+		std::lock_guard<std::mutex> lock(writer);
+		const unsigned int v = version.load(std::memory_order_relaxed);
+		version.store(v + 1, std::memory_order_relaxed);
+		std::atomic_thread_fence(std::memory_order_release);
+		inner.store(i, std::memory_order_relaxed);
+		outer.store(o, std::memory_order_relaxed);
+		outer_gain.store(g, std::memory_order_relaxed);
+		version.store(v + 2, std::memory_order_release);
+	}
+	void get(float& i, float& o, float& g) const {
+		for (;;) {
+			const unsigned int v = version.load(std::memory_order_acquire);
+			if (v & 1) continue; // A setting half written: read again once it is done.
+			i = inner.load(std::memory_order_relaxed);
+			o = outer.load(std::memory_order_relaxed);
+			g = outer_gain.load(std::memory_order_relaxed);
+			std::atomic_thread_fence(std::memory_order_acquire);
+			if (version.load(std::memory_order_relaxed) == v) return;
+		}
+	}
+};
 // The following function based on ma_sound_get_direction_to_listener.
 // A sound's position relative to its listener, as MiniAudio's ma_spatializer_get_relative_position_and_direction() works it out, but in double: in float the listener's transform overflowed for positions about 1e19 or more apart, giving an infinite position with no direction to pan by, and a NaN one for positions near the float's limit. False without an engine.
 // With facing, the sound's direction in the same frame, as MiniAudio's function gives it: turned by the same axes, so that a cone compares it with the position in one frame, which MiniAudio's own axes and these differ from when the listener looks along the world's up.
@@ -1328,22 +1356,20 @@ public:
 	}
 	vector3 get_listener_velocity(unsigned int index) const override { return has_listener(index) ? ma_vec3_to_vector3(ma_engine_listener_get_velocity(&*engine, index)) : missing_listener_vector(); }
 	// A listener's cone, which NVGT's attenuators apply (see mixer_impl::get_cone_volume()), MiniAudio's own left at its default, which applies nothing.
-	struct listener_cone {
-		std::atomic<float> inner{6.283185f}, outer{6.283185f}, outer_gain{0};
-	} listener_cones[MA_ENGINE_MAX_LISTENERS];
+	cone_snapshot listener_cones[MA_ENGINE_MAX_LISTENERS];
 	void set_listener_cone(unsigned int index, float inner_radians, float outer_radians, float outer_gain) override {
 		if (has_listener(index) && finite_values({inner_radians, outer_radians}) && playable_volumes({outer_gain})) { // As a sound's cone's gain (6568163b).
-			listener_cones[index].inner = inner_radians;
-			listener_cones[index].outer = outer_radians;
-			listener_cones[index].outer_gain = outer_gain;
+			listener_cones[index].set(inner_radians, outer_radians, outer_gain);
 		}
 	}
 	void get_listener_cone(unsigned int index, float *inner_radians, float *outer_radians, float *outer_gain) const override {
 		const bool listening = has_listener(index); // MiniAudio gave 0 for a listener it doesn't have, a cone of no width; every out value is written, NaN for one it doesn't have, as the other getters give.
 		const float missing = std::numeric_limits<float>::quiet_NaN();
-		if (inner_radians) *inner_radians = listening? listener_cones[index].inner.load() : missing;
-		if (outer_radians) *outer_radians = listening? listener_cones[index].outer.load() : missing;
-		if (outer_gain) *outer_gain = listening? listener_cones[index].outer_gain.load() : missing;
+		float inner = missing, outer = missing, gain = missing;
+		if (listening) listener_cones[index].get(inner, outer, gain);
+		if (inner_radians) *inner_radians = inner;
+		if (outer_radians) *outer_radians = outer;
+		if (outer_gain) *outer_gain = gain;
 	}
 	void set_listener_world_up(unsigned int index, float x, float y, float z) override {
 		if (has_listener(index) && finite_values({x, y, z}) && has_length(x, y, z))
@@ -4860,8 +4886,9 @@ public:
 	}
 	audio_node_chain* get_internal_node_chain() override { return node_chain; }
 	// The cone and the gain range the script set, which NVGT's attenuators apply with the distance's volume, clamping the two together once (see get_cone_volume()). MiniAudio's own are left at their defaults, which apply nothing: it applied the cone's volume clamped to the gain range, smoothed, and the attenuators clamping again applied max_gain twice, while dividing MiniAudio's part back out couldn't follow its smoothing.
-	std::atomic<float> cone_inner{6.283185f}, cone_outer{6.283185f}, cone_outer_gain{0}, min_gain{0}, max_gain{1};
-	void reset_cone_and_gain_range() { cone_inner = 6.283185f; cone_outer = 6.283185f; cone_outer_gain = 0; min_gain = 0; max_gain = 1; } // MiniAudio's defaults, which a newly made sound had.
+	cone_snapshot cone;
+	std::atomic<float> min_gain{0}, max_gain{1};
+	void reset_cone_and_gain_range() { cone.set(6.283185f, 6.283185f, 0); min_gain = 0; max_gain = 1; } // MiniAudio's defaults, which a newly made sound had.
 	bool last_parameters_valid = false; // What get_spatialization_parameters() last answered; only the audio thread reads and writes it.
 	bool get_spatialization_parameters(audio_spatialization_parameters& params) override {
 		// The audio thread mustn't wait for the lock, which a script thread holds briefly, as set_position_3d() does at each call. While it is busy the spatializer keeps the parameters it was last given, which params still holds, rather than playing that block unattenuated and unpanned, as answering that there were none did.
@@ -4916,7 +4943,9 @@ public:
 		double distance = sqrt(position[0] * position[0] + position[1] * position[1] + position[2] * position[2]);
 		if (!(distance > 0.001)) return 1; // As MiniAudio, which has no direction to the listener then.
 		ma_vec3f to_sound{(float)(position[0] / distance), (float)(position[1] / distance), (float)(position[2] / distance)}, from_sound{-to_sound.x, -to_sound.y, -to_sound.z};
-		float gain = angular_gain(direction, from_sound, cone_inner.load(std::memory_order_relaxed), cone_outer.load(std::memory_order_relaxed), cone_outer_gain.load(std::memory_order_relaxed));
+		float cone_inner, cone_outer, cone_outer_gain;
+		cone.get(cone_inner, cone_outer, cone_outer_gain);
+		float gain = angular_gain(direction, from_sound, cone_inner, cone_outer, cone_outer_gain);
 		if (listener_inner < 6.283185f) gain *= angular_gain(l->config.handedness == ma_handedness_right? ma_vec3f{0, 0, -1} : ma_vec3f{0, 0, 1}, to_sound, listener_inner, listener_outer, listener_outer_gain);
 		return gain;
 	}
@@ -5228,16 +5257,16 @@ public:
 	}
 	void set_cone(float inner_radians, float outer_radians, float outer_gain) override {
 		if (snd && finite_values({inner_radians, outer_radians}) && playable_volumes({outer_gain})) { // A gain as volumes are, no louder and not negative, which the attenuators apply.
-			cone_inner = inner_radians;
-			cone_outer = outer_radians;
-			cone_outer_gain = outer_gain;
+			cone.set(inner_radians, outer_radians, outer_gain);
 		}
 	}
 	void get_cone(float *inner_radians, float *outer_radians, float *outer_gain) const override {
 		if (snd) {
-			if (inner_radians) *inner_radians = cone_inner;
-			if (outer_radians) *outer_radians = cone_outer;
-			if (outer_gain) *outer_gain = cone_outer_gain;
+			float inner, outer, gain;
+			cone.get(inner, outer, gain);
+			if (inner_radians) *inner_radians = inner;
+			if (outer_radians) *outer_radians = outer;
+			if (outer_gain) *outer_gain = gain;
 		} else {
 			if (inner_radians)
 				*inner_radians = NAN;
