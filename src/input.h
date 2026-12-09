@@ -192,6 +192,7 @@ public:
 void InputInit();
 void InputDestroy();
 void InputQuitVideo(); // destroy_window(); InputDestroy() quits the rest of SDL at the program's end
+unsigned sdl_events_quits_here(); // how many times the calling thread quit SDL's events, see input.cpp
 bool InputEvent(SDL_Event* evt);
 void ApplyMouseRelativeMode();
 void lost_window_focus();

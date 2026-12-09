@@ -1046,12 +1046,22 @@ void handle_sdl_event(SDL_Event* evt) {
 	else if (evt->type == SDL_EVENT_WINDOW_FOCUS_GAINED) regained_window_focus();
 }
 static bool system_tray_deferred_pending(); // see system_tray_deferred()
+// SDL_PollEvent() pumps events as it begins a poll cycle (no sentinel event of its own in SDL's queue), queueing a sentinel behind what the
+// pump queued, and answers false once it reaches the sentinel, which ends the cycle. The cycles this thread's refresh_window() loops have
+// ended (each polls until SDL answers false): a loop's next poll begins a new cycle once a loop in an event's handling or in a tray menu
+// callback (wait() in it) has ended the one it was in, see refresh_window().
+static thread_local unsigned poll_cycles_ended = 0;
 // The event SDL_PollEvent() gave refresh_window() as the tray menu callbacks of the event processing it made wait to run (see
-// system_tray_deferred()): kept here while they run, for the next refresh_window() of this thread to handle first. A callback that runs an
-// event loop of its own (wait()) so handles it, and the events after it, as it did when it ran inside that processing, before
-// SDL_PollEvent() gave the event; otherwise the refresh_window() that polled it takes it back and handles it after them, as before.
+// system_tray_deferred()), when a poll pumped events that refresh_window() didn't foresee (see there): kept here while they run, for the
+// next refresh_window() of this thread to handle first. A callback that runs an event loop of its own (wait()) so handles it, and the events
+// after it, as it did when it ran inside that processing, before SDL_PollEvent() gave the event; otherwise the refresh_window() that polled
+// it takes it back and handles it after them, as before.
 static thread_local bool polled_event_kept = false;
 static thread_local SDL_Event polled_event;
+// sdl_events_quits_here() as the event was kept. A callback that quits SDL's events (destroy_window() with no other subsystem using them)
+// had the event, still in SDL's queue while the callback ran inside SDL's processing, emptied out with the rest (SDL_StopEventLoop()), so
+// it was never handled; one kept here through such a quit goes the same way, unhandled.
+static thread_local unsigned polled_event_quits = 0;
 void refresh_window() {
 	anticheat_check();
 	// Only the thread that showed the window handles its events and draws to it, as wait() already has it. Called on another thread (a
@@ -1105,28 +1115,61 @@ void refresh_window() {
 	}
 	SDL_Event evt;
 	std::unordered_set<int> keys_pressed_this_frame;
+	// Whether the next poll begins a poll cycle, and so pumps events (see poll_cycles_ended), while this thread has a tray, whose menu callbacks
+	// SDL calls in that pump: the loop's first poll does, as nothing on this thread leaves a cycle open, and so does one after a loop of an
+	// event's handling or of a callback ended the cycle, or SDL's events quit. Should a poll pump that isn't foreseen so (a tray made meanwhile),
+	// polled_event_kept takes over.
+	bool cycle_start = system_tray_on_this_thread();
 	for (;;) {
 		bool polled;
+		const unsigned cycles_ended = poll_cycles_ended, quits = sdl_events_quits_here();
+		auto cycle_ended = [&]() { return poll_cycles_ended != cycles_ended || sdl_events_quits_here() != quits; }; // since this iteration began
 		if (polled_event_kept) { // see there
-			evt = polled_event;
 			polled_event_kept = false;
+			if (quits != polled_event_quits) { // gone with SDL's queue, see polled_event_quits
+				cycle_start = system_tray_on_this_thread();
+				continue;
+			}
+			evt = polled_event;
 			polled = true;
+		} else if (cycle_start) {
+			// The poll that pumps events, in which SDL calls the tray menu callbacks that wait to run (see system_tray_deferred()): it only asks
+			// whether there is an event, and leaves it in SDL's queue while they run before it is handled, as it was while they ran inside that
+			// processing, so that what they do to the queue reaches it as it did (SDL empties the queue as its events quit, drops queued mouse
+			// motion as relative mouse mode changes, and a window's older moves and resizes as a newer one comes). The next poll takes it.
+			{
+				pump_lock lock; // see ClipboardGetText()
+				polled = SDL_PollEvent(nullptr);
+			}
+			if (!polled) poll_cycles_ended++;
+			system_tray_run_deferred_callbacks(); // tray menu callbacks of this pump, see there
+			if (!polled) break;
+			cycle_start = cycle_ended() && system_tray_on_this_thread(); // a callback's loop, or quit, ended it: see cycle_start
+			continue;
 		} else {
 			{
-				pump_lock lock; // see ClipboardGetText(); SDL_PollEvent() pumps events when it has none
+				pump_lock lock; // see ClipboardGetText(); SDL_PollEvent() pumps events when it begins a poll cycle
 				polled = SDL_PollEvent(&evt);
 			}
 			if (system_tray_deferred_pending()) {
-				// The tray menu callbacks of the event processing SDL_PollEvent() made (see system_tray_deferred()) run before its event is
+				// The tray menu callbacks of event processing SDL_PollEvent() made unforeseen (see cycle_start) run before its event is
 				// handled, as they did; one that handles events itself (wait() in it) handles it first, see polled_event_kept.
 				polled_event_kept = polled;
-				if (polled) polled_event = evt;
+				if (polled) {
+					polled_event = evt;
+					polled_event_quits = sdl_events_quits_here();
+				}
 				system_tray_run_deferred_callbacks();
+				cycle_start = cycle_ended() && system_tray_on_this_thread();
 				if (polled && !polled_event_kept) continue; // handled by such a callback
 				polled_event_kept = false;
+				if (polled && sdl_events_quits_here() != polled_event_quits) continue; // gone with SDL's queue, see polled_event_quits
 			}
 		}
-		if (!polled) break;
+		if (!polled) {
+			poll_cycles_ended++;
+			break;
+		}
 		bool evt_handled = false;
 		// If a key_down and then a key_up from the same key gets received in one frame, we need to move the key_up to the next frame to make sure that nvgt code can detect the keydown between calls to wait.
 		if (evt.type == SDL_EVENT_KEY_DOWN) keys_pressed_this_frame.insert(evt.key.scancode);
@@ -1135,6 +1178,7 @@ void refresh_window() {
 			post_events.push_back(evt);
 		}
 		if (!evt_handled) handle_sdl_event(&evt);
+		if (cycle_ended()) cycle_start = system_tray_on_this_thread(); // see there
 	}
 	if (post_events.size() > 0) {
 		for (SDL_Event& e : post_events)

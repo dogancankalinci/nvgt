@@ -102,9 +102,15 @@ void InputInit() {
 }
 static void joysticks_quit();
 static bool g_sdl_quit_pending = false; // InputQuitVideo() left SDL itself up, with no subsystem perhaps: InputDestroy() still quits it.
+// How many times the calling thread has quit SDL's events (the last subsystem using them going), which empties SDL's event queue as they go
+// (SDL_StopEventLoop()): an event refresh_window() keeps out of the queue for this thread while tray menu callbacks run goes the same way
+// when one of them quits the events, see polled_event_quits in UI.cpp.
+static thread_local unsigned g_sdl_events_quits_here = 0;
+unsigned sdl_events_quits_here() { return g_sdl_events_quits_here; }
 void InputDestroy() {
 	video_lock lock; // see ClipboardGetText() in UI.cpp; before game_windows_quit()'s lock, as everywhere
 	if (SDL_WasInit(0) == 0 && !g_sdl_quit_pending) return;
+	const bool events_up = SDL_WasInit(SDL_INIT_EVENTS) != 0;
 	#ifdef _WIN32
 	uninstall_keyhook();
 	#endif
@@ -112,6 +118,7 @@ void InputDestroy() {
 	joysticks_quit(); // and closes every gamepad
 	game_windows_quit(); // and destroys every window
 	SDL_Quit();
+	if (events_up) g_sdl_events_quits_here++; // see there
 	system_tray_sdl_quit_done();
 	g_sdl_quit_pending = false;
 	g_KeysDown = NULL;
@@ -129,7 +136,9 @@ void InputQuitVideo() {
 	uninstall_keyhook();
 	#endif
 	system_tray_quit();
+	const bool events_up = SDL_WasInit(SDL_INIT_EVENTS) != 0;
 	if (game_windows_quit_own()) SDL_QuitSubSystem(SDL_INIT_VIDEO); // else another script thread's window keeps it up, see there
+	if (events_up && !SDL_WasInit(SDL_INIT_EVENTS)) g_sdl_events_quits_here++; // the video subsystem was the last to use them, see there
 	system_tray_video_quit_done(); // the trays whose hand-over to the main thread went with SDL's events, see there
 	g_MouseButtonsDown = 0;
 	g_sdl_quit_pending = true;
