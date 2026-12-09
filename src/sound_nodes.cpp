@@ -2499,6 +2499,7 @@ class hrtf_attenuator_impl : public curve_attenuator_impl<hrtf_attenuator, dista
 	microsynthiser::air_absorption_effect air;
 	static constexpr float meters_per_unit = 0.3f;
 	silent_input_rest silence;
+	float air_distance = -1; // The distance last given to the air, which designs its filters again and crossfades to them on every change: given on every block, as it was, it did so on every block for a distance that hadn't moved.
 public:
 	hrtf_attenuator_impl(audio_spatializer* spatializer, audio_engine* e) : curve_attenuator_impl(spatializer, e), air(e->get_sample_rate(), e->get_channels()), silence(e->get_sample_rate()) {
 		air.set_keep_level(true); // The distance curve makes the sound quieter, the air only duller: with the air's own overall loss on top, a sound fell below its min_gain far away, to silence past about 1.7 million units of distance.
@@ -2507,13 +2508,18 @@ public:
 	void process(const float** frames_in, unsigned int* frame_count_in, float** frames_out, unsigned int* frame_count_out) override {
 		if (silence.rest(frames_in[0], frames_out[0], min(*frame_count_in, *frame_count_out), get_engine()->get_channels(), [this] {
 			air.reset();
+			air_distance = -1;
 			ramp.started = false; // The volume taken at once when audio comes again, as for a sound starting: ramped from the one it rested at, a sound that moved away meanwhile began a few milliseconds at its old volume.
 		})) return;
 		curve_attenuator_impl::process(frames_in, frame_count_in, frames_out, frame_count_out);
 		audio_spatialization_parameters params;
 		if (!spatializer || !spatializer->get_parameters(params)) return;
 		const float farthest = params.max_distance > params.min_distance ? params.max_distance : params.min_distance; // Past which the distance attenuates no more, rather than darkening on for good where min_gain keeps the sound heard.
-		air.set_distance((params.listener_distance < farthest ? params.listener_distance : farthest) * meters_per_unit);
+		const float distance = (params.listener_distance < farthest ? params.listener_distance : farthest) * meters_per_unit;
+		if (distance != air_distance) {
+			air_distance = distance;
+			air.set_distance(distance);
+		}
 		air.process(frames_out[0], frames_out[0], min(*frame_count_in, *frame_count_out));
 	}
 };
