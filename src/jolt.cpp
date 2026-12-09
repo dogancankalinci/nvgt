@@ -625,7 +625,7 @@ struct jolt_physics_world : public nvgt_raycast_provider {
 	asIScriptFunction* cb_contact_added = nullptr;
 	asIScriptFunction* cb_contact_persisted = nullptr;
 	asIScriptFunction* cb_contact_removed = nullptr;
-	mutex user_data_mutex; // Also guards the three callbacks above, which the garbage collector reads on its own thread (enum_references()). Never held while script code runs.
+	mutex user_data_mutex; // Also guards the three callbacks above, which the garbage collector reads on its own thread (enum_references()) and set_contact_listener() can replace on another script thread while update() dispatches. Never held while script code runs.
 	unordered_map<uint32, CScriptAny*> user_data; // keyed by BodyID raw value
 	vector<jolt_character*> characters; // Non-owning, characters hold a reference to their world and remove themselves from this list when destroyed. PostSimulation is called on each after every update.
 
@@ -718,9 +718,16 @@ static void jolt_world_update(jolt_physics_world* w, float delta_time, int steps
 	asIScriptContext* caller = asGetActiveContext();
 	for (const auto& ev : events) {
 		if (script_callbacks_stopped(caller)) break; // exit() was called, by an earlier callback or elsewhere: the rest of the events aren't dispatched, as the script is ending.
-		if (ev.type == jolt_contact_event::Added) dispatch_contact_event(w->cb_contact_added, ev);
-		else if (ev.type == jolt_contact_event::Persisted) dispatch_contact_event(w->cb_contact_persisted, ev);
-		else dispatch_contact_event(w->cb_contact_removed, ev);
+		// The callback is taken under the world's lock and held while it runs: set_contact_listener() on another script thread let go of
+		// the callback this thread had just read, and the dispatch then prepared a freed function.
+		asIScriptFunction* cb;
+		{
+			lock_guard<mutex> lk(w->user_data_mutex);
+			cb = ev.type == jolt_contact_event::Added ? w->cb_contact_added : ev.type == jolt_contact_event::Persisted ? w->cb_contact_persisted : w->cb_contact_removed;
+			if (cb) cb->AddRef();
+		}
+		dispatch_contact_event(cb, ev);
+		if (cb) cb->Release();
 	}
 }
 
