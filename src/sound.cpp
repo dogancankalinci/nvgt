@@ -628,31 +628,32 @@ ma_format ma_format_from_angelscript_type(int type_id) {
 		return ma_format_unknown;
 }
 
-// A cone's three values, set together and read together. The audio thread reads them for every block without a lock and never sees part of one setting with part of another: kept as three separate atomics, as they were, a block could take a new inner angle with the old outer angle and gain, a one-block jump in the gain. A sequence count (odd while a setting is written) tells the reader to read again; writers take turns under their own lock, which the reader never takes.
+// A cone's three values, set together and read together. The audio thread reads them for every block without a lock and never sees part of one setting with part of another: kept as three separate atomics, as they were, a block could take a new inner angle with the old outer angle and gain, a one-block jump in the gain. Two slots: a writer, under its own lock, fills the one not published and then publishes it with a new count; the reader reads the published slot and checks the count is unchanged, trying a few times at most, so it never waits on a writer the scheduler has paused (a sequence count, as there was, made it spin until that writer ran again). Only two settings landing within one read could mix values, and then only for that block.
 struct cone_snapshot {
-	std::atomic<unsigned int> version{0};
-	std::atomic<float> inner, outer, outer_gain;
+	struct slot { std::atomic<float> inner, outer, outer_gain; };
+	slot slots[2];
+	std::atomic<unsigned int> published{0}; // The count of settings times two, plus the slot published.
 	std::mutex writer;
-	cone_snapshot() : inner(6.283185f), outer(6.283185f), outer_gain(0) {} // MiniAudio's defaults: no cone.
+	cone_snapshot() {
+		for (slot& s : slots) { s.inner = 6.283185f; s.outer = 6.283185f; s.outer_gain = 0; } // MiniAudio's defaults: no cone.
+	}
 	void set(float i, float o, float g) {
 		std::lock_guard<std::mutex> lock(writer);
-		const unsigned int v = version.load(std::memory_order_relaxed);
-		version.store(v + 1, std::memory_order_relaxed);
-		std::atomic_thread_fence(std::memory_order_release);
-		inner.store(i, std::memory_order_relaxed);
-		outer.store(o, std::memory_order_relaxed);
-		outer_gain.store(g, std::memory_order_relaxed);
-		version.store(v + 2, std::memory_order_release);
+		const unsigned int p = published.load(std::memory_order_relaxed), next = (p & 1) ^ 1;
+		slots[next].inner.store(i, std::memory_order_relaxed);
+		slots[next].outer.store(o, std::memory_order_relaxed);
+		slots[next].outer_gain.store(g, std::memory_order_relaxed);
+		published.store((((p >> 1) + 1) << 1) | next, std::memory_order_release);
 	}
 	void get(float& i, float& o, float& g) const {
-		for (;;) {
-			const unsigned int v = version.load(std::memory_order_acquire);
-			if (v & 1) continue; // A setting half written: read again once it is done.
-			i = inner.load(std::memory_order_relaxed);
-			o = outer.load(std::memory_order_relaxed);
-			g = outer_gain.load(std::memory_order_relaxed);
+		for (int tries = 0; ; tries++) {
+			const unsigned int p = published.load(std::memory_order_acquire);
+			const slot& s = slots[p & 1];
+			i = s.inner.load(std::memory_order_relaxed);
+			o = s.outer.load(std::memory_order_relaxed);
+			g = s.outer_gain.load(std::memory_order_relaxed);
 			std::atomic_thread_fence(std::memory_order_acquire);
-			if (version.load(std::memory_order_relaxed) == v) return;
+			if (published.load(std::memory_order_relaxed) == p || tries == 3) return;
 		}
 	}
 };
