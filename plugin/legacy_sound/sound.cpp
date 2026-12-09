@@ -2965,7 +2965,7 @@ void RegisterScriptSound(asIScriptEngine* engine) {
 	engine->RegisterObjectMethod("sound", "bool slide_volume(float, uint)", asMETHOD(legacy_sound, slide_volume_alt), asCALL_THISCALL);
 	engine->RegisterObjectMethod("sound", "double get_pitch_lower_limit() const property", asMETHOD(legacy_sound, pitch_lower_limit), asCALL_THISCALL);
 	engine->RegisterObjectMethod("mixer", "bool set_fx(const string &in, int = -1)", asFUNCTION(legacy_mixer_set_fx_script), asCALL_CDECL_OBJFIRST);
-	engine->RegisterObjectMethod("mixer", "bool set_position(float, float, float, float, float, float, float, float, float)", asMETHOD(legacy_mixer, set_position), asCALL_THISCALL);
+	engine->RegisterObjectMethod("mixer", "bool set_position(float listener_x, float listener_y, float listener_z, float sound_x, float sound_y, float sound_z, float rotation = 0.0, float pan_step = 1.0, float volume_step = 1.0)", asMETHOD(legacy_mixer, set_position), asCALL_THISCALL); // The sound's defaults: a call of six arguments, as on a sound, didn't compile.
 	engine->RegisterObjectMethod("mixer", "bool set_mixer(mixer@+ = null)", asMETHOD(legacy_mixer, set_mixer), asCALL_THISCALL);
 	engine->RegisterObjectMethod("mixer", "void set_hrtf(bool = true)", asMETHOD(legacy_mixer, set_hrtf), asCALL_THISCALL);
 	engine->RegisterObjectMethod("mixer", "bool get_sliding() const property", asMETHOD(legacy_mixer, is_sliding), asCALL_THISCALL);
