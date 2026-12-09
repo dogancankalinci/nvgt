@@ -6540,10 +6540,11 @@ public:
 	void set_timed_fade(float start_volume, float end_volume, unsigned long long length, unsigned long long absolute_time) override {
 		return (get_engine()->get_flags() & audio_engine::DURATIONS_IN_FRAMES) ? set_timed_fade_in_frames(start_volume, end_volume, length, absolute_time) : set_timed_fade_in_milliseconds(start_volume, end_volume, length, absolute_time);
 	}
-	// The volumes are decibels on an engine with PERCENTAGE_ATTRIBUTES, as set_fade() takes them.
+	// The volumes are linear gains on every engine, as MiniAudio takes them and as these always took them; only FLT_MAX, the current volume, is MiniAudio's -1. Converted from decibels on an engine with PERCENTAGE_ATTRIBUTES, as set_fade()'s are, a script's set_timed_fade(0, 1, ...) no longer faded in from silence.
+	static void timed_fade_start(float &start_volume) { if (start_volume == FLT_MAX) start_volume = -1; }
 	void set_timed_fade_in_frames(float start_volume, float end_volume, unsigned long long frames, unsigned long long absolute_time_in_frames) override {
 		if (!snd) return;
-		fade_volumes_to_linear(start_volume, end_volume);
+		timed_fade_start(start_volume);
 		if (!playable_fade(start_volume, end_volume)) return;
 		reset_stop_fade(); // It replaces a stop's fade, as in MiniAudio's only fader.
 		if (absolute_time_in_frames == ~(ma_uint64)0) return set_timed_fade_now(start_volume, end_volume, frames);
@@ -6556,7 +6557,7 @@ public:
 	}
 	void set_timed_fade_in_milliseconds(float start_volume, float end_volume, unsigned long long frames, unsigned long long absolute_time_in_frames) override {
 		if (!snd) return;
-		fade_volumes_to_linear(start_volume, end_volume);
+		timed_fade_start(start_volume);
 		if (!playable_fade(start_volume, end_volume)) return;
 		ma_uint32 rate = ma_engine_get_sample_rate(ma_sound_get_engine(&*snd));
 		const bool now = absolute_time_in_frames == ~(ma_uint64)0; // Now, as in frames, rather than refused for its size.
