@@ -1,0 +1,135 @@
+diff --git a/src/core/android/SDL_android.c b/src/core/android/SDL_android.c
+index 2390a99..f53a7a9 100644
+--- a/src/core/android/SDL_android.c
++++ b/src/core/android/SDL_android.c
+@@ -662,7 +662,7 @@ void checkJNIReady(void)
+     }
+ 
+     SDL_SetMainReady();
+-    SDL_InitEvents();
++    SDL_InitEventsBeforeMain();
+ }
+ 
+ // Get SDL version -- called before SDL_main() to verify JNI bindings
+diff --git a/src/events/SDL_events.c b/src/events/SDL_events.c
+index 3ff2906..f4f562e 100644
+--- a/src/events/SDL_events.c
++++ b/src/events/SDL_events.c
+@@ -2034,10 +2034,12 @@ void SDL_SendSystemThemeChangedEvent(void)
+     SDL_SendAppEvent(SDL_EVENT_SYSTEM_THEME_CHANGED);
+ }
+ 
+-bool SDL_InitEvents(void)
++static bool SDL_InitEventsInternal(bool sdl_init)
+ {
+ #ifdef SDL_PLATFORM_ANDROID
+-    Android_InitEvents();
++    Android_InitEvents(sdl_init);
++#else
++    (void)sdl_init;
+ #endif
+ #ifndef SDL_JOYSTICK_DISABLED
+     SDL_AddHintCallback(SDL_HINT_AUTO_UPDATE_JOYSTICKS, SDL_AutoUpdateJoysticksChanged, NULL);
+@@ -2054,10 +2056,33 @@ bool SDL_InitEvents(void)
+     }
+ 
+     SDL_InitQuit();
++#ifdef SDL_PLATFORM_ANDROID
++    if (sdl_init && SDL_GetHintBoolean(SDL_HINT_NO_SIGNAL_HANDLERS, false)) {
++        // The handlers the start before SDL's main put in (SDL_InitEventsBeforeMain()), when the hint wasn't set yet
++        SDL_QuitQuit();
++    }
++#endif
+ 
+     return true;
+ }
+ 
++bool SDL_InitEvents(void)
++{
++    return SDL_InitEventsInternal(true);
++}
++
++#ifdef SDL_PLATFORM_ANDROID
++/* The events started as the activity is created (checkJNIReady(), on Java's UI thread), so that what Java sends before SDL's main has
++ * initialized SDL is queued (the file the app was opened with, among others). What SDL_InitEvents() reads from the hints is read again by
++ * SDL_Init() as it starts the events, as stock SDL reads it there, after the manifest's environment has been read (nativeInitMainThread())
++ * and the app has had the chance to set it: SDL_HINT_ANDROID_BLOCK_ON_PAUSE (see Android_InitEvents()), and SDL_HINT_NO_SIGNAL_HANDLERS,
++ * the signal handlers this start put in taken out again when it is set by then. Otherwise unchanged: what this start sets up stays. */
++bool SDL_InitEventsBeforeMain(void)
++{
++    return SDL_InitEventsInternal(false);
++}
++#endif
++
+ void SDL_QuitEvents(void)
+ {
+     SDL_QuitQuit();
+diff --git a/src/events/SDL_events_c.h b/src/events/SDL_events_c.h
+index 377b04e..6d038e5 100644
+--- a/src/events/SDL_events_c.h
++++ b/src/events/SDL_events_c.h
+@@ -56,6 +56,9 @@ extern void SDL_PumpEventMaintenance(void);
+ extern void SDL_SendQuit(void);
+ 
+ extern bool SDL_InitEvents(void);
++#ifdef SDL_PLATFORM_ANDROID
++extern bool SDL_InitEventsBeforeMain(void);
++#endif
+ extern void SDL_QuitEvents(void);
+ 
+ extern void SDL_SendPendingSignalEvents(void);
+diff --git a/src/stdlib/SDL_getenv.c b/src/stdlib/SDL_getenv.c
+index f23b523..a2e43dd 100644
+--- a/src/stdlib/SDL_getenv.c
++++ b/src/stdlib/SDL_getenv.c
+@@ -110,8 +110,8 @@ void SDL_QuitEnvironment(void)
+  * environment, put into SDL's environment too when SDL made that before the manifest could be read: SDL's environment is a copy of the
+  * process environment taken when it is made (SDL_CreateEnvironment()), which reads the manifest first, but the manifest is read through
+  * the activity, and SDL first makes its environment as the activity is created, before SDLActivity has given its activity
+- * (SDL_InitEvents() in checkJNIReady(), Java's UI thread, the first launch of the process): that copy, which SDL_getenv() and so
+- * SDL_GetHint() read, then never had the manifest's variables (NVGT's SDL_ANDROID_TRAP_BACK_BUTTON among them), set in the process
++ * (SDL_InitEventsBeforeMain() in checkJNIReady(), Java's UI thread, the first launch of the process): that copy, which SDL_getenv() and
++ * so SDL_GetHint() read, then never had the manifest's variables (NVGT's SDL_ANDROID_TRAP_BACK_BUTTON among them), set in the process
+  * environment only later. Over the value SDL's environment has, as setenv() puts it over the process environment's and as SDL's environment
+  * made after the manifest was read has it: a variable the process environment had as well kept that value in SDL's environment, which
+  * SDL_getenv() and SDL_GetHint() then answered while getenv() and SDL_getenv_unsafe() answered the manifest's. The manifest is read as
+diff --git a/src/video/android/SDL_androidevents.c b/src/video/android/SDL_androidevents.c
+index 4bdd717..543e940 100644
+--- a/src/video/android/SDL_androidevents.c
++++ b/src/video/android/SDL_androidevents.c
+@@ -84,13 +84,21 @@ static bool Android_Paused;
+ static bool Android_PausedAudio;
+ static bool Android_Destroyed;
+ 
+-void Android_InitEvents(void)
++/* sdl_init: called by SDL_Init() as it starts the events, not by SDL_InitEventsBeforeMain() as the activity is created (checkJNIReady(),
++ * Java's UI thread). That earlier start sets Android_EventsInitialized, and SDL_Init() then found it set and read nothing: the hint stayed
++ * as read on the UI thread as the activity was created, before the manifest's environment is read (nativeInitMainThread(), as SDL's main
++ * is about to run) and before the app could set it, so neither was honoured (only an SDL_Init() after SDL_Quit() read it again). SDL_Init()
++ * reads it again, on its own thread, as stock SDL reads it there ("should be set before SDL is initialized"); the rest of what the earlier
++ * start set up stays as it is. */
++void Android_InitEvents(bool sdl_init)
+ {
+     if (!Android_EventsInitialized) {
+         Android_BlockOnPause = SDL_GetHintBoolean(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, true);
+         Android_Paused = false;
+         Android_Destroyed = false;
+         Android_EventsInitialized = true;
++    } else if (sdl_init) {
++        Android_BlockOnPause = SDL_GetHintBoolean(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, true);
+     }
+ }
+ 
+diff --git a/src/video/android/SDL_androidevents.h b/src/video/android/SDL_androidevents.h
+index 7328f2c..c0323aa 100644
+--- a/src/video/android/SDL_androidevents.h
++++ b/src/video/android/SDL_androidevents.h
+@@ -20,7 +20,7 @@
+ */
+ #include "SDL_internal.h"
+ 
+-extern void Android_InitEvents(void);
++extern void Android_InitEvents(bool sdl_init);
+ extern void Android_PumpEvents(Sint64 timeoutNS);
+ extern bool Android_WaitActiveAndLockActivity(void);
+ extern void Android_QuitEvents(void);
