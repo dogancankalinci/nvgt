@@ -1,0 +1,43 @@
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -6835,7 +6835,7 @@
+ 	if( (unsigned)callConv == asCALL_GENERIC || (unsigned)callConv == asCALL_THISCALL_OBJFIRST || (unsigned)callConv == asCALL_THISCALL_OBJLAST )
+ 	{
+ 		DoProcessSuspend() = m_doSuspend.load();
+-		if( m_doSuspend ) DoProcessSuspend() = true; // ALTERED: see ClearLineCallback
++		if( m_doSuspend || m_status.load(std::memory_order_relaxed) == asEXECUTION_EXCEPTION ) DoProcessSuspend() = true; // ALTERED: see ClearLineCallback
+ 		return asNOT_SUPPORTED;
+ 	}
+ 	if( (unsigned)callConv >= asCALL_THISCALL )
+@@ -6844,7 +6844,7 @@
+ 		if( obj == 0 )
+ 		{
+ 			DoProcessSuspend() = m_doSuspend.load();
+-			if( m_doSuspend ) DoProcessSuspend() = true; // ALTERED: see ClearLineCallback
++			if( m_doSuspend || m_status.load(std::memory_order_relaxed) == asEXECUTION_EXCEPTION ) DoProcessSuspend() = true; // ALTERED: see ClearLineCallback
+ 			return asINVALID_ARG;
+ 		}
+ 	}
+@@ -6857,7 +6857,7 @@
+ 	// The BC_SUSPEND instruction should be processed if either line
+ 	// callback is set or if the application has requested a suspension
+ 	DoProcessSuspend() = m_doSuspend || m_lineCallback;
+-	if( m_doSuspend ) DoProcessSuspend() = true; // ALTERED: see ClearLineCallback
++	if( m_doSuspend || m_status.load(std::memory_order_relaxed) == asEXECUTION_EXCEPTION ) DoProcessSuspend() = true; // ALTERED: see ClearLineCallback
+ 
+ 	return r;
+ }
+@@ -6933,6 +6933,12 @@
+ 	// ALTERED: read again after the write: a Suspend() or Abort() on another thread between the read of m_doSuspend and the
+ 	// write cleared the flag it had just set, and the execution never acted on the request.
+ 	if( m_doSuspend ) DoProcessSuspend() = true;
++	// ALTERED: an exception raised while a registered function runs (SetException, or a nested call's) is seen by the call
++	// instruction through this flag, which SetInternalException set. A registered function that then cleared or set the
++	// line callback of the same context cleared it: the execution went on past the exception, the call instructions after
++	// it took their arguments' clean up for an exception of their own (a string passed on was destroyed before the next
++	// function read it), and the function's return turned the exception into asEXECUTION_FINISHED.
++	if( m_status.load(std::memory_order_relaxed) == asEXECUTION_EXCEPTION ) DoProcessSuspend() = true;
+ }
+ 
+ // interface
