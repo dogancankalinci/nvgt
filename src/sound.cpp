@@ -1155,9 +1155,18 @@ public:
 	CScriptArray *read_script(unsigned long long frame_count) override {
 		if (!engine)
 			return nullptr;
-		if ((flags & NO_DEVICE) == 0) { // Its device reads it on its own thread, and MiniAudio's engine can't be read from two at once.
-			g_soundsystem_last_error = MA_INVALID_OPERATION;
-			return CScriptArray::Create(float_array_type());
+		// An engine with a device is read only while that device doesn't run: its device reads it on its own thread, and MiniAudio's engine can't be read from two at once. One made not to start, or that the script stopped, is read as an engine without one is, as it always could be; its device lock is held for the read, so start(), stop() and set_device() can't start the device meanwhile. From a device's callback it is only tried, as get_device() does, since waiting there could be for a set_device() that waits for that callback.
+		std::unique_lock<std::mutex> device_lock(device_mutex, std::defer_lock);
+		if ((flags & NO_DEVICE) == 0) {
+			if (processing ? !device_lock.try_lock() : (device_lock.lock(), false)) {
+				g_soundsystem_last_error = MA_INVALID_OPERATION;
+				return CScriptArray::Create(float_array_type());
+			}
+			ma_device* dev = ma_engine_get_device(&*engine);
+			if (started || (dev && ma_device_is_started(dev))) {
+				g_soundsystem_last_error = MA_INVALID_OPERATION;
+				return CScriptArray::Create(float_array_type());
+			}
 		}
 		std::lock_guard<std::mutex> reading(script_read_mutex);
 		{
