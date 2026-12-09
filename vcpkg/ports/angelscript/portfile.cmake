@@ -214,6 +214,7 @@ vcpkg_from_github(
         fix-x86-argument-buffer.patch
         fix-handle-read-before-argument-move.patch
         fix-member-call-handle-hold.patch
+        fix-config-macro-typos.patch
 )
 
 vcpkg_cmake_configure(

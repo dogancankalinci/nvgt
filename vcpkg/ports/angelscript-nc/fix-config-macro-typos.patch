@@ -1,0 +1,28 @@
+diff --git a/sdk/angelscript/source/as_config.h b/sdk/angelscript/source/as_config.h
+index d314b01..c72c684 100644
+--- a/sdk/angelscript/source/as_config.h
++++ b/sdk/angelscript/source/as_config.h
+@@ -600,7 +600,10 @@
+ 
+ // SN Systems ProDG
+ #if defined(__SNC__) || defined(SNSYS)
+-	#define MULTI_BASE_OFFSET(x) (*(const asDWORD*)(&x)+1))
++	// ALTERED: the macro had one closing parenthesis too many (a compile error in DetectCallingConvention), and without the
++	// parenthesis around the cast it would have added 1 to the first dword instead of reading the second, as the other
++	// compilers' definitions do
++	#define MULTI_BASE_OFFSET(x) (*((const asDWORD*)(&x)+1))
+ 	#define CALLEE_POPS_HIDDEN_RETURN_POINTER
+ 	#define COMPLEX_OBJS_PASSED_BY_REF
+ 
+@@ -929,7 +932,10 @@
+ 				#define AS_MINGW47
+ 			#endif
+ 		
+-			#if (__clang_major__ == 3 && __clang_minor__ > 4) || __clang_major > 3
++			// ALTERED: __clang_major__, not the undefined __clang_major (always 0 in #if), so clang 4 and newer use the MinGW 4.7
++			// thiscall convention it follows (object pointer in ECX, callee pops the arguments). Every native method call
++			// built with them passed the object pointer on the stack as an extra first argument.
++			#if (__clang_major__ == 3 && __clang_minor__ > 4) || __clang_major__ > 3
+ 				#define AS_MINGW47
+ 			#endif
+ 
