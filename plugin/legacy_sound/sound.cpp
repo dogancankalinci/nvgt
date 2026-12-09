@@ -1964,6 +1964,7 @@ BOOL legacy_sound::set_mixer(legacy_mixer* m) {
 }
 
 void sound_base::set_hrtf(BOOL enable) {
+	LOCK_MIXER_GRAPH(); // As postload() makes the binaural effect, and close() releases it, under it: two threads at once made two and leaked one.
 	use_hrtf = enable;
 	// The binaural effect must exist before the audio thread wants it (creating it there meant a
 	// malloc inside the callback), so make it here, on the caller's thread, if it is being enabled
@@ -1988,6 +1989,8 @@ BOOL sound_base::set_position(float listener_x, float listener_y, float listener
 	this->rotation = rotation;
 	this->pan_step = pan_step;
 	this->volume_step = volume_step;
+	{
+	LOCK_MIXER_GRAPH(); // close() deletes output_mixer under it, and two threads seeing no pos_effect at once added two DSPs, positioning the sound twice.
 	if (x == listener_x && y == listener_y && z == listener_z && !env) {
 		if (pos_effect) {
 			BASS_ChannelRemoveDSP(output_mixer ? output_mixer->channel : channel, pos_effect);
@@ -1997,6 +2000,7 @@ BOOL sound_base::set_position(float listener_x, float listener_y, float listener
 		}
 	} else if (!pos_effect)
 		pos_effect = BASS_ChannelSetDSP(output_mixer ? output_mixer->channel : channel, positioning_dsp, this, 0);
+	}
 	if (source && env) { // env is cleared as a detach starts, before the environment's thread lets go of the source.
 		IPLSimulationInputs inputs{};
 		inputs.flags = IPLSimulationFlags(IPL_SIMULATIONFLAGS_DIRECT | IPL_SIMULATIONFLAGS_REFLECTIONS);
