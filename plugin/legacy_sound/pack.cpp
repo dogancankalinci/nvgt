@@ -136,6 +136,8 @@ void legacy_pack::Release() {
 // Sets the 8 byte header used when loading and saving packs.
 bool legacy_pack::set_pack_identifier(const std::string& ident) {
 	if (ident == "") return false;
+	std::lock_guard<std::recursive_mutex> sg(script_streams_mutex); // As every call that changes the pack or its handle: see open().
+
 	pack_ident = ident;
 	if (pack_ident.size() > 8) pack_ident.resize(8);
 	while (pack_ident.size() < 8) pack_ident += '\0';
@@ -143,6 +145,8 @@ bool legacy_pack::set_pack_identifier(const std::string& ident) {
 }
 // Loads or creates the given pack file based on mode.
 bool legacy_pack::open(const string& filename_in, pack_open_mode mode, bool memload) {
+	// The calls that change the pack (open, close, add, delete, raw_seek, set_pack_identifier) hold the script streams lock, close() taking it as before: on one pack from two script threads, an add wrote through the handle close() had just freed, two adds wrote over each other, and a raw_seek moved the handle under another's read. The readers on the sound threads take the streams lock, which the fields they read are set under.
+	std::lock_guard<std::recursive_mutex> sg(script_streams_mutex);
 	if (fptr || mptr) {
 			if (!close()) return false; // A pack file is already opened and was unable to close, maybe some sounds are actively playing from it.
 		}
@@ -164,8 +168,10 @@ bool legacy_pack::open(const string& filename_in, pack_open_mode mode, bool meml
 	};
 	string filename = filename_in;
 	uint64_t pack_size;
-	file_offset = 0;
-	if (find_embedded_pack(filename, file_offset, pack_size) && mode != PACK_OPEN_MODE_READ) return fail();
+	uint64_t embedded_offset = 0;
+	const bool embedded = find_embedded_pack(filename, embedded_offset, pack_size);
+	file_offset = embedded_offset;
+	if (embedded && mode != PACK_OPEN_MODE_READ) return fail();
 	if (mode == PACK_OPEN_MODE_APPEND && !NVGTFileExists(filename))
 		mode = PACK_OPEN_MODE_CREATE;
 	if (mode == PACK_OPEN_MODE_CREATE) {
@@ -181,6 +187,7 @@ bool legacy_pack::open(const string& filename_in, pack_open_mode mode, bool meml
 		h.filecount = 0;
 		if (fwrite(&h, sizeof(pack_header), 1, fptr) != 1)
 			return fail();
+		std::lock_guard<std::mutex> g(streams_mutex);
 		current_filename = filename;
 		open_mode = mode;
 		return true;
@@ -231,20 +238,25 @@ bool legacy_pack::open(const string& filename_in, pack_open_mode mode, bool meml
 		}
 		// Perform any extra read/append initialization
 		if (mode == PACK_OPEN_MODE_READ && memload) {
-			mptr = (unsigned char*)malloc(total_size);
+			unsigned char* mem = (unsigned char*)malloc(total_size);
+			uint64_t mem_size = 0;
 			// Read only ("rb+" left a read-only pack out of memory), and only what was read counts: the reads from memory stop there
 			// as the reads from the file stop at its end.
-			FILE* mtmp = mptr ? pack_fopen(filename, "rb") : NULL;
+			FILE* mtmp = mem ? pack_fopen(filename, "rb") : NULL;
 			if (mtmp) {
 				pack_fseek(mtmp, file_offset, SEEK_SET);
-				mptr_size = fread(mptr, 1, total_size, mtmp);
+				mem_size = fread(mem, 1, total_size, mtmp);
 				fclose(mtmp);
 			} else {
-				free(mptr);
-				mptr = NULL;
+				free(mem);
+				mem = NULL;
 			}
+			std::lock_guard<std::mutex> g(streams_mutex);
+			mptr = mem;
+			mptr_size = mem_size;
 		}
 	}
+	std::lock_guard<std::mutex> g(streams_mutex);
 	current_filename = filename;
 	open_mode = mode;
 	return true;
@@ -313,6 +325,7 @@ bool legacy_pack::fits_after_replace(const string& pack_filename, uint64_t size)
 }
 // Adds a file from disk to the pack. Returns false if disk filename doesn't exist or can't be read, pack_filename is already an item in the pack and allow_replace is false, or this object is not opened in append/create mode.
 bool legacy_pack::add_file(const string& disk_filename, const string& pack_filename, bool allow_replace) {
+	std::lock_guard<std::recursive_mutex> sg(script_streams_mutex); // As every call that changes the pack or its handle: see open().
 	if (!fptr || file_offset > 0)
 		return false;
 	if (open_mode != PACK_OPEN_MODE_APPEND && open_mode != PACK_OPEN_MODE_CREATE)
@@ -394,6 +407,7 @@ bool legacy_pack::add_file(const string& disk_filename, const string& pack_filen
 }
 
 bool legacy_pack::add_memory(const string& pack_filename, unsigned char* data, unsigned int size, bool allow_replace) {
+	std::lock_guard<std::recursive_mutex> sg(script_streams_mutex); // As every call that changes the pack or its handle: see open().
 	if ((open_mode != PACK_OPEN_MODE_APPEND && open_mode != PACK_OPEN_MODE_CREATE) || !fptr || file_offset > 0)
 		return false;
 	if (!fits_after_replace(pack_filename, size)) // Before a replaced item is deleted (see add_file()).
@@ -446,6 +460,7 @@ bool legacy_pack::add_memory(const string& pack_filename, const string& data, bo
 
 // Deletes a file from the pack if it exists, and returns true on success. This operation is usually highly intensive, and if you must do it over and over again, it's best to just recompile your pack. If this function returns false, and you are sure your arguments are correct, you can consider that your pack file is now probably corrupt. This should only happen if the pack contains invalid headers or incomplete file data in the first place.
 bool legacy_pack::delete_file(const string& pack_filename) {
+	std::lock_guard<std::recursive_mutex> sg(script_streams_mutex); // As every call that changes the pack or its handle: see open().
 	if (open_mode != PACK_OPEN_MODE_APPEND && open_mode != PACK_OPEN_MODE_CREATE || !fptr || file_offset > 0)
 		return false;
 	std::lock_guard<std::mutex> g(streams_mutex); // The items change below (see open()).
@@ -595,6 +610,8 @@ std::string legacy_pack::read_file_string(const string& pack_filename, unsigned 
 
 // Function to force the file pointer for the open pack to seek by a relative position either from the beginning or the end of the file. This function should only be used if you are absolutely sure you know what you are doing, incorrect usage will lead to corrupt packs. If offset is negative, seek from the end, else from the beginning.
 bool legacy_pack::raw_seek(int offset) {
+	std::lock_guard<std::recursive_mutex> sg(script_streams_mutex); // As every call that changes the pack or its handle: see open().
+	std::lock_guard<std::mutex> g(streams_mutex); // Not between the seek and read of read_file_locked() on a sound thread.
 	if (!fptr)
 		return false;
 	if (offset < 0)

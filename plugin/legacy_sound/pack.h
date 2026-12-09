@@ -59,9 +59,9 @@ class legacy_pack {
 	std::vector<std::string> pack_filenames;
 	std::unordered_map<unsigned int, pack_stream*>pack_streams;
 	std::string current_filename;
-	pack_open_mode open_mode;
+	std::atomic<pack_open_mode> open_mode{PACK_OPEN_MODE_NONE}; // Atomic, as file_offset: a stream's read from its own file checks them without a lock, while open() and close() change them.
 	std::string pack_ident;
-	uint64_t file_offset; // Offset into opened file where pack is contained, used for embedding packs into executables.
+	std::atomic<uint64_t> file_offset{0}; // Offset into opened file where pack is contained, used for embedding packs into executables.
 	std::atomic<uint64_t> open_serial{0}; // Which opening of a pack this is, a new number for every open() of any pack: the sound cache keys a member by it, so that a member of another pack, or of the same pack reopened on another file, never plays the bytes cached for this one.
 	uint64_t mptr_size; // How much of the pack mptr holds (what could be read of it, which a damaged pack's items can claim more than).
 	int RefCount;
