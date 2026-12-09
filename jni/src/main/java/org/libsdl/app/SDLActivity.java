@@ -776,6 +776,26 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         SDLActivity.nativeQuit();
     }
 
+    // Whether SDL's main has returned in this activity, whose finish() SDLMain then asks for: see sdlMainEnded(). Under mNativeQuitLock.
+    private boolean mSDLMainEnded = false;
+
+    /** Called by SDLMain on SDL's thread once SDL's main has returned, around its finish() of the activity: with ended true before finish(), as
+     *  there is no SDL thread any more (mSDLThread null), and false again should the activity have refused to finish (lock task mode keeps the
+     *  root activity of the locked task: Activity.isFinishing() stays false, Android 5 to 16). A resume that came while the activity was
+     *  finishing found no SDL thread and started SDL's main again, in the finishing activity: on Android 5 and 6, where a focus loss pauses SDL,
+     *  the focus coming back after SDL's main returned (as the dialog that had it goes, the alert() a script shows before it ends among them),
+     *  and on any version a surface change after the surface went; the app's main then ran a second time in the same process while the activity
+     *  was being destroyed. Such a resume now starts nothing; in an activity that refused to finish, the next resume starts SDL's main again,
+     *  as resumes did. */
+    static void sdlMainEnded(SDLActivity activity, boolean ended) {
+        synchronized (mNativeQuitLock) {
+            if (ended) {
+                mSDLThread = null;
+            }
+            activity.mSDLMainEnded = ended;
+        }
+    }
+
     // Called by SDLMain on SDL's thread as SDL's main returns.
     static void sdlMainReturned() {
         boolean quit;
@@ -951,7 +971,15 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         // Try a transition to resumed state
         if (mNextNativeState == NativeState.RESUMED) {
             if (mSurface.mIsSurfaceReady && (mHasFocus || mHasMultiWindow) && mIsResumedCalled) {
-                if (mSDLThread == null) {
+                Thread sdlThread;
+                boolean sdlMainEnded;
+                synchronized (mNativeQuitLock) { // See sdlMainEnded()
+                    sdlThread = mSDLThread;
+                    sdlMainEnded = mSingleton != null && mSingleton.mSDLMainEnded;
+                }
+                if (sdlThread == null && sdlMainEnded) {
+                    // SDL's main has returned in this activity, which is finishing: nothing to resume, and SDL's main isn't started again.
+                } else if (sdlThread == null) {
                     // This is the entry point to the C app.
                     // Start up the C app thread and enable sensor input for the first time
                     // FIXME: Why aren't we enabling sensor input at start?
@@ -3155,11 +3183,15 @@ class SDLMain implements Runnable {
         SDLActivity.sdlMainReturned(); // Makes the nativeQuit() an activity destroyed meanwhile left to this thread, see there.
         SDLActivity.nativeCleanupMainThread();
 
-        if (SDLActivity.mSingleton != null && !SDLActivity.mSingleton.isFinishing()) {
-            // Let's finish the Activity
-            SDLActivity.mSDLThread = null;
+        final SDLActivity activity = SDLActivity.mSingleton;
+        if (activity != null && !activity.isFinishing()) {
+            // Let's finish the Activity, in which no SDL thread starts again (SDLActivity.sdlMainEnded() clears mSDLThread), unless it refuses to.
+            SDLActivity.sdlMainEnded(activity, true);
             SDLActivity.mSDLMainFinished = true;
-            SDLActivity.mSingleton.finish();
+            activity.finish();
+            if (!activity.isFinishing()) {
+                SDLActivity.sdlMainEnded(activity, false);
+            }
         }  // else: Activity is already being destroyed
 
     }
