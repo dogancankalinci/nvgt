@@ -138,6 +138,9 @@ static const physics_material_preset g_physics_material_presets[] = {
 };
 static const nvgt_acoustic_material g_default_acoustic_material = g_physics_material_presets[0].acoustic; // Used for surfaces without a physics_material.
 static unordered_map<string, Ref<nvgt_physics_material>>* g_physics_materials = nullptr; // Populated by jolt_ensure_init, as Jolt's allocator must be registered before materials can be created.
+// Guards g_physics_materials, which the physics_material functions read and change from any script thread: unguarded, a material registered or
+// defined on one thread rehashed the map while another looked a name up or listed them (a read of freed buckets).
+static mutex g_physics_materials_mutex;
 static void physics_material_registry_init() {
 	if (g_physics_materials) return;
 	g_physics_materials = new unordered_map<string, Ref<nvgt_physics_material>>();
@@ -149,6 +152,7 @@ static void physics_material_registry_init() {
 }
 static void physics_material_define_acoustics(const string& name, float abs_low, float abs_mid, float abs_high, float scattering, float trans_low, float trans_mid, float trans_high) {
 	if (name.empty()) return;
+	lock_guard<mutex> lock(g_physics_materials_mutex);
 	Ref<nvgt_physics_material>& m = (*g_physics_materials)[name];
 	if (!m) m = new nvgt_physics_material(0.5f, 0.1f, name);
 	m->acoustic = {{abs_low, abs_mid, abs_high}, scattering, {trans_low, trans_mid, trans_high}};
@@ -857,6 +861,7 @@ static bool jolt_world_cast_ray(jolt_physics_world* w, const Vec3& origin, const
 static nvgt_physics_material* physics_material_create(float friction, float restitution, const string& name) {
 	auto* m = new nvgt_physics_material(friction, restitution, name);
 	m->AddRef();
+	lock_guard<mutex> lock(g_physics_materials_mutex);
 	auto it = g_physics_materials->find(name);
 	if (it != g_physics_materials->end()) {
 		m->acoustic = it->second->acoustic;
@@ -865,6 +870,7 @@ static nvgt_physics_material* physics_material_create(float friction, float rest
 	return m;
 }
 static nvgt_physics_material* physics_material_get(const string& name) {
+	lock_guard<mutex> lock(g_physics_materials_mutex);
 	auto it = g_physics_materials->find(name);
 	if (it == g_physics_materials->end()) return nullptr;
 	it->second->AddRef();
@@ -872,14 +878,26 @@ static nvgt_physics_material* physics_material_get(const string& name) {
 }
 static bool physics_material_register(nvgt_physics_material* m) {
 	if (!m || m->debug_name.empty()) return false;
-	(*g_physics_materials)[m->debug_name] = m;
+	Ref<nvgt_physics_material> replaced; // Let go of after the lock, see g_physics_materials_mutex.
+	{
+		lock_guard<mutex> lock(g_physics_materials_mutex);
+		Ref<nvgt_physics_material>& entry = (*g_physics_materials)[m->debug_name];
+		replaced = entry;
+		entry = m;
+	}
 	return true;
 }
 static CScriptArray* physics_material_list() {
 	asIScriptContext* ctx = asGetActiveContext();
 	CScriptArray* names = CScriptArray::Create(ctx->GetEngine()->GetTypeInfoByDecl("array<string>"));
 	if (!names) return nullptr;
-	for (const auto& [name, mat] : *g_physics_materials) names->InsertLast((void*)&name);
+	vector<string> listed; // Taken under the lock and added to the array after it, see g_physics_materials_mutex.
+	{
+		lock_guard<mutex> lock(g_physics_materials_mutex);
+		listed.reserve(g_physics_materials->size());
+		for (const auto& [name, mat] : *g_physics_materials) listed.push_back(name);
+	}
+	for (const string& name : listed) names->InsertLast((void*)&name);
 	return names;
 }
 
