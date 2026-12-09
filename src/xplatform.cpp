@@ -566,6 +566,11 @@ bool request_android_permission(const std::string& permission, asIScriptFunction
 	android_permission_request_callback_data* data = new android_permission_request_callback_data(callback, callback_data);
 	android_permission_requests_state& state = android_permission_requests();
 	if (callback) {
+		// The callback can run on a thread of its own beside the script (no window open, see android_permission_request_deliver()): handle
+		// safety is turned on here, on the script's thread before that thread can run it, as for the script's own threads
+		// (script_threads_begin() in threading.cpp). Left to AngelScript, which turns it on as such a thread starts executing, an
+		// instruction the script's thread was in the middle of then still read a handle the callback could replace and free.
+		asSetScriptHandleSafety(true);
 		bool engine_gone;
 		{
 			std::lock_guard<std::mutex> lock(state.mutex);
