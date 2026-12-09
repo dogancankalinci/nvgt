@@ -971,26 +971,29 @@ static unsigned char* sound_promote_short(unsigned char* data, unsigned int& siz
 // Sources with no file behind them (script callbacks, memory streams) are cached by decoding the
 // stream once and keeping the result as a WAV blob, which the cache can hand to BASS like any
 // other file. The decode happens here, on the loading thread, exactly where it used to.
-static void sound_preload_capture_pcm(HSTREAM channel, const std::string& filename) {
-	if (!channel || filename.empty()) return;
+// Returns the entry, referenced, when the stream couldn't be handed back at its start (a script stream without a seek callback), so that the caller plays from it instead: left at its end, the stream was silent on its first load, while every later load played from the cache.
+static sound_preload* sound_preload_capture_pcm(HSTREAM channel, const std::string& filename, bool can_rewind = true) {
+	if (!channel || filename.empty()) return NULL;
 	sound_preload* existing = get_sound_preload(filename);
 	if (existing) { // already cached by an earlier load
 		sound_preload_release(existing);
-		return;
+		return NULL;
 	}
 	BASS_CHANNELINFO ci;
-	if (!BASS_ChannelGetInfo(channel, &ci)) return;
+	if (!BASS_ChannelGetInfo(channel, &ci)) return NULL;
 	QWORD len = BASS_ChannelGetLength(channel, BASS_POS_BYTE);
-	if (!len || len == (QWORD) -1 || len + 44 > SOUND_PRELOAD_MAX_ITEM) return;
+	if (!len || len == (QWORD) -1 || len + 44 > SOUND_PRELOAD_MAX_ITEM) return NULL;
 	unsigned char* samples = (unsigned char*)malloc((size_t)len + 44);
-	if (!samples) return;
+	if (!samples) return NULL;
 	DWORD got = BASS_ChannelGetData(channel, samples + 44, (DWORD)len | BASS_DATA_FLOAT);
-	BASS_ChannelSetPosition(channel, 0, BASS_POS_BYTE); // hand the stream back at the start
-	if (got == (DWORD) -1 || !got) { free(samples); return; }
+	// Hand the stream back at the start. A script stream without a seek callback can't go back, though BASS reports the seek made and the position 0: its reads go on from the end its callbacks were left at (can_rewind false).
+	const bool rewound = BASS_ChannelSetPosition(channel, 0, BASS_POS_BYTE) && can_rewind;
+	if (got == (DWORD) -1 || !got) { free(samples); return NULL; }
 	wav_header h = make_wav_header(got + 44, ci.freq, 32, ci.chans, 3);
 	memcpy(samples, &h, 44);
 	sound_preload* pre = sound_preload_insert(filename, samples, got + 44);
-	if (pre) sound_preload_release(pre); // this sound plays from its own stream; the cache keeps the copy
+	if (pre && rewound) { sound_preload_release(pre); return NULL; } // this sound plays from its own stream; the cache keeps the copy
+	return pre;
 }
 // Reads a large member for the background filler in pieces, releasing the pack's lock between
 // them. A multi-megabyte read costs tens of milliseconds (hundreds on a phone) and the same lock
@@ -1706,8 +1709,19 @@ BOOL legacy_sound::load_script(asIScriptFunction* close, asIScriptFunction* len,
 		channel = BASS_StreamCreateFileUser(STREAMFILE_NOBUFFER, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT, &prox, stream);
 		if (channel) script_stream = stream;
 		else delete stream; // BASS has called its close callback already.
-		if (preload_filename != "" && channel && !pre)
-			sound_preload_capture_pcm(channel, preload_stream_key(preload_filename));
+		sound_preload* unrewound = preload_filename != "" && channel && !pre? sound_preload_capture_pcm(channel, preload_stream_key(preload_filename), stream->seek != NULL) : NULL;
+		if (unrewound) { // Read to its end for the cache and unable to go back (see sound_preload_capture_pcm()): played from what was captured, as the next load would be, the script stream let go of, its callbacks released first as close() does.
+			HSTREAM cached = unrewound->data && unrewound->size? BASS_StreamCreateFile(TRUE, unrewound->data, 0, unrewound->size, BASS_SAMPLE_FLOAT | BASS_STREAM_DECODE) : 0;
+			if (cached) {
+				script_stream->detached.store(true);
+				script_stream->release_callbacks();
+				script_stream = NULL;
+				BASS_StreamFree(channel); // Its close callback deletes the detached stream.
+				channel = cached;
+				preload_ref = unrewound;
+			} else
+				sound_preload_release(unrewound);
+		}
 	}
 	return postload(preload_filename != "" ? preload_filename : "script_stream");
 }
@@ -1742,7 +1756,7 @@ BOOL legacy_sound::load_memstream(string& data, unsigned int size, const std::st
 		script_loading = TRUE;
 		channel = BASS_StreamCreateFileUser(STREAMFILE_NOBUFFER, BASS_STREAM_DECODE | BASS_SAMPLE_FLOAT, &prox, this);
 		if (preload_filename != "" && channel && !pre)
-			sound_preload_capture_pcm(channel, preload_stream_key(preload_filename));
+			if (sound_preload* unrewound = sound_preload_capture_pcm(channel, preload_stream_key(preload_filename))) sound_preload_release(unrewound); // A memory stream always seeks back.
 	}
 	return postload(preload_filename != "" ? preload_filename : "script_stream");
 }
