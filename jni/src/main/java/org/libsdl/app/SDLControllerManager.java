@@ -1234,6 +1234,9 @@ class SDLGenericMotionListener_API24 extends SDLGenericMotionListener_API14 {
 class SDLGenericMotionListener_API26 extends SDLGenericMotionListener_API24 {
     // Generic Motion (mouse hover, joystick...) events go here
     private volatile boolean mRelativeModeEnabled; // Set on SDL's thread, read on the main thread and the pointer capture one
+    // Held by setRelativeMouseEnabled() across its capture call and the change of mRelativeModeEnabled, and on Android 8 to 11 by the pointer
+    // capture thread's reclaim across its check of mRelativeModeEnabled and its request, see reclaimRelativeMouseModeIfNeeded().
+    private final Object mPointerCaptureLock = new Object();
 
     @Override
     boolean supportsRelativeMouse() {
@@ -1254,12 +1257,14 @@ class SDLGenericMotionListener_API26 extends SDLGenericMotionListener_API24 {
         }
 
         if (!SDLActivity.isDeXMode() || Build.VERSION.SDK_INT >= 27 /* Android 8.1 (O_MR1) */) {
-            if (enabled) {
-                SDLActivity.getContentView().requestPointerCapture();
-            } else {
-                SDLActivity.getContentView().releasePointerCapture();
+            synchronized (mPointerCaptureLock) {
+                if (enabled) {
+                    SDLActivity.getContentView().requestPointerCapture();
+                } else {
+                    SDLActivity.getContentView().releasePointerCapture();
+                }
+                mRelativeModeEnabled = enabled;
             }
-            mRelativeModeEnabled = enabled;
             return true;
         } else {
             return false;
@@ -1281,6 +1286,11 @@ class SDLGenericMotionListener_API26 extends SDLGenericMotionListener_API24 {
             // (Android 8 to 11: the window token of its AttachInfo, a final field, and the capture state it checks first), as SDL's thread
             // makes it in setRelativeMouseEnabled(), so it is made on a thread of its own, which asks whether relative mode is still on as it
             // runs. From Android 12 the call returns at once, and is made here as before. Without relative mode there is nothing to ask for.
+            // The check and the request are made under mPointerCaptureLock, as one step against SDL's thread turning relative mode off: read
+            // just before that thread released the capture and set the mode off, a true made the request after the release, and the pointer
+            // stayed captured, its moves delivered as relative ones, with relative mode off. (The framework can still swallow a release that
+            // comes right after a request, before the main thread has heard the capture change: ViewRootImpl asks only when its own state
+            // differs, as it did before this thread existed.)
             if (!mRelativeModeEnabled) {
                 return;
             }
@@ -1288,7 +1298,9 @@ class SDLGenericMotionListener_API26 extends SDLGenericMotionListener_API24 {
                 @Override
                 public void run() {
                     try {
-                        reclaimRelativeMouseModeNow();
+                        synchronized (mPointerCaptureLock) {
+                            reclaimRelativeMouseModeNow();
+                        }
                     } catch (RuntimeException e) {
                         // The view went from its window meanwhile (its AttachInfo set to null on the main thread): nothing to capture.
                         Log.w("SDL", "Unable to reclaim the pointer capture", e);
