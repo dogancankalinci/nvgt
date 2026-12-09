@@ -1045,12 +1045,23 @@ bool CScriptArray::Resize(int delta, asUINT at)
 	SArrayBuffer *newBuffer = 0;
 	if( fits && buffer->maxElements < buffer->numElements + delta )
 	{
-		// Allocate memory for the buffer
-		newBuffer = reinterpret_cast<SArrayBuffer*>(userAlloc(sizeof(SArrayBuffer)-1 + size_t(elementSize)*(buffer->numElements + delta)));
+		// Allocate memory for the buffer. ALTERED: with room to grow by half again, so that elements added one at a time (insert_last in
+		// a loop) cost an amortized constant time; a buffer exactly as large as needed copied every element on every addition, quadratic
+		// in the length, which kept threads appending to a long array busy copying for seconds. The room is unused memory that nothing
+		// can see (reserve() makes the same); when there is no memory for it, the buffer is made exactly as large as needed, as before.
+		asUINT needed = buffer->numElements + delta;
+		asUINT room = GrownCapacity(needed);
+		if( room > needed )
+			newBuffer = reinterpret_cast<SArrayBuffer*>(userAlloc(sizeof(SArrayBuffer)-1 + size_t(elementSize)*room));
+		if( !newBuffer )
+		{
+			room = needed;
+			newBuffer = reinterpret_cast<SArrayBuffer*>(userAlloc(sizeof(SArrayBuffer)-1 + size_t(elementSize)*needed));
+		}
 		if( newBuffer )
 		{
-			newBuffer->numElements = buffer->numElements + delta;
-			newBuffer->maxElements = newBuffer->numElements;
+			newBuffer->numElements = needed;
+			newBuffer->maxElements = room;
 		}
 		else
 		{
@@ -1104,6 +1115,22 @@ bool CScriptArray::Resize(int delta, asUINT at)
 		userFree(oldBuffer);
 	}
 	return true;
+}
+
+// internal, ALTERED: the capacity Resize() gives a buffer it grows to hold numElements: half as much again as the array held, at
+// least numElements, and never more than CheckMaxSize() allows
+asUINT CScriptArray::GrownCapacity(asUINT numElements) const
+{
+	asUINT maxSize = 0xFFFFFFFFul - sizeof(SArrayBuffer) + 1;
+	if( elementSize > 0 )
+		maxSize /= elementSize;
+	if( maxSize > 0x7FFFFFFFul )
+		maxSize = 0x7FFFFFFFul;
+	asUINT current = buffer->numElements;
+	asUINT grown = current + current/2;
+	if( grown < current || grown > maxSize ) // overflowed, or past the largest buffer
+		grown = maxSize;
+	return grown > numElements ? grown : numElements;
 }
 
 // internal
