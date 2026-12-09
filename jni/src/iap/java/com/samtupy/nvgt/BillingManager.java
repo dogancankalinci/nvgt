@@ -104,6 +104,11 @@ public class BillingManager implements PurchasesUpdatedListener {
 
 	// Product cache used by purchaseProduct().
 	private final List<ProductDetails> productDetailsList = Collections.synchronizedList(new ArrayList<>());
+	// The number of the latest queryProducts() call, changed and read with productDetailsList's lock held. A query a later call replaced (as
+	// a script asking for other products before the first answer came) went on: its answers went into the list the later call had cleared
+	// for its own, and the first query to end reported the list as the products, ready, while the later one still ran; its errors too.
+	// Only the latest query's answers count now; the others' are dropped, as the clear() meant.
+	private int queryGeneration = 0;
 	private volatile boolean clientConnected = false;
 	private volatile String  lastError       = "";
 
@@ -127,6 +132,7 @@ public class BillingManager implements PurchasesUpdatedListener {
 	private static native void nativeSetLastError(String error);
 	private static native void nativeFinishRestore(String error);
 	private static native void nativeFinishOp(long opId, boolean success);
+	private static native void nativeBeginProductQuery();
 
 	public static BillingManager getInstance() {
 		if (sInstance == null) {
@@ -371,13 +377,27 @@ public class BillingManager implements PurchasesUpdatedListener {
 	public static void queryProducts(String[] productIds) {
 		BillingManager mgr = getInstance();
 		mgr.lastError = "";
-		mgr.productDetailsList.clear();
+		final int generation;
+		synchronized (mgr.productDetailsList) {
+			generation = ++mgr.queryGeneration;
+			mgr.productDetailsList.clear();
+			// The products a replaced query reported between the native side's reset and here, see queryGeneration, are taken back.
+			nativeBeginProductQuery();
+		}
 		mgr.ensureConnected(
-				() -> mgr.doQueryProducts(productIds),
-				() -> nativeSetProducts(new ProductInfo[0], mgr.lastError.isEmpty() ? "Billing setup failed" : mgr.lastError));
+				() -> mgr.doQueryProducts(productIds, generation),
+				() -> {
+					synchronized (mgr.productDetailsList) {
+						if (mgr.queryGeneration == generation)
+							nativeSetProducts(new ProductInfo[0], mgr.lastError.isEmpty() ? "Billing setup failed" : mgr.lastError);
+					}
+				});
 	}
 
-	private void doQueryProducts(String[] productIds) {
+	private void doQueryProducts(String[] productIds, int generation) {
+		synchronized (productDetailsList) {
+			if (queryGeneration != generation) return; // Replaced meanwhile, see queryGeneration.
+		}
 		List<QueryProductDetailsParams.Product> inappList = new ArrayList<>();
 		List<QueryProductDetailsParams.Product> subsList  = new ArrayList<>();
 		for (String id : productIds) {
@@ -392,7 +412,9 @@ public class BillingManager implements PurchasesUpdatedListener {
 
 		int total = (inappList.isEmpty() ? 0 : 1) + (subsList.isEmpty() ? 0 : 1);
 		if (total == 0) {
-			nativeSetProducts(new ProductInfo[0], null);
+			synchronized (productDetailsList) {
+				if (queryGeneration == generation) nativeSetProducts(new ProductInfo[0], null);
+			}
 			return;
 		}
 
@@ -401,24 +423,25 @@ public class BillingManager implements PurchasesUpdatedListener {
 		// products Play could not resolve (typo'd or unpublished IDs) arrive separately as
 		// UnfetchedProduct entries, which older versions silently dropped.
 		ProductDetailsResponseListener listener = (result, detailsResult) -> {
-			if (result.getResponseCode() == BillingClient.BillingResponseCode.OK && detailsResult != null) {
-				synchronized (productDetailsList) {
+			synchronized (productDetailsList) { // Also while the answer is reported, so that a later query can't start in between, see queryGeneration.
+				if (queryGeneration != generation) return; // Replaced by a later query: dropped.
+				if (result.getResponseCode() == BillingClient.BillingResponseCode.OK && detailsResult != null) {
 					productDetailsList.addAll(detailsResult.getProductDetailsList());
-				}
-				List<UnfetchedProduct> unfetched = detailsResult.getUnfetchedProductList();
-				if (!unfetched.isEmpty()) {
-					StringBuilder sb = new StringBuilder("Products not found on Play: ");
-					for (int i = 0; i < unfetched.size(); i++) {
-						if (i > 0) sb.append(", ");
-						sb.append(unfetched.get(i).getProductId());
+					List<UnfetchedProduct> unfetched = detailsResult.getUnfetchedProductList();
+					if (!unfetched.isEmpty()) {
+						StringBuilder sb = new StringBuilder("Products not found on Play: ");
+						for (int i = 0; i < unfetched.size(); i++) {
+							if (i > 0) sb.append(", ");
+							sb.append(unfetched.get(i).getProductId());
+						}
+						reportError(sb.toString());
 					}
-					reportError(sb.toString());
+				} else {
+					reportError(result.getDebugMessage());
 				}
-			} else {
-				reportError(result.getDebugMessage());
+				if (remaining.decrementAndGet() == 0)
+					nativeSetProducts(snapshotProducts(), lastError.isEmpty() ? null : lastError);
 			}
-			if (remaining.decrementAndGet() == 0)
-				nativeSetProducts(snapshotProducts(), lastError.isEmpty() ? null : lastError);
 		};
 
 		if (!inappList.isEmpty())

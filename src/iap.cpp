@@ -173,6 +173,17 @@ Java_com_samtupy_nvgt_BillingManager_nativeSetProducts(JNIEnv* env, jclass, jobj
 	if (!err.empty()) g_iap.last_error = err;
 }
 
+// BillingManager.queryProducts(), as it makes its query the latest, with the lock under which only the latest query reports its products:
+// the products a query it replaces reported after iap_platform_query_products() reset these and before this are taken back, so that the
+// products aren't ready until this query has answered. The error such a query reported stays, as one any other operation reports does.
+extern "C" JNIEXPORT void JNICALL
+Java_com_samtupy_nvgt_BillingManager_nativeBeginProductQuery(JNIEnv*, jclass) {
+	std::lock_guard<std::mutex> lk(g_iap.mtx);
+	g_iap.products.clear();
+	g_iap.products_ready = false;
+	g_iap.querying_products = true;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_samtupy_nvgt_BillingManager_nativeAddPendingPurchases(JNIEnv* env, jclass, jobjectArray purchases, jstring error) {
 	std::vector<iap_purchase_info> converted = purchase_array_to_vector(env, purchases);
