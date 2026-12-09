@@ -172,6 +172,12 @@ video_lock::video_lock() {
 	ResetEvent(state.released_event);
 	#endif
 }
+// Whether the calling thread holds the video lock, see system_tray_deferred().
+static bool video_lock_held_here() {
+	video_mutex_state& state = video_mutex();
+	std::lock_guard<std::mutex> lock(state.mutex);
+	return state.depth && state.owner == std::this_thread::get_id();
+}
 video_lock::~video_lock() {
 	video_mutex_state& state = video_mutex();
 	std::lock_guard<std::mutex> lock(state.mutex);
@@ -369,8 +375,11 @@ std::string simple_file_dialog(const std::string& filters, const std::string& de
 	// Events are pumped by the thread that may (see wait()): on another one SDL_PumpEvents() handled the window's events away from its thread, as the window's own did.
 	while (!fdi.tryWait(5)) {
 		if (!window_thread_free()) continue;
-		pump_lock lock; // see ClipboardGetText()
-		SDL_PumpEvents();
+		{
+			pump_lock lock; // see ClipboardGetText()
+			SDL_PumpEvents();
+		}
+		system_tray_run_deferred_callbacks(); // tray menu callbacks of this pump, see there
 	}
 	if (fdi.failed) alert("Open file error", fdi.error); // see nvgt_file_dialog_callback()
 	return fdi.data;
@@ -1036,6 +1045,13 @@ void handle_sdl_event(SDL_Event* evt) {
 	else if (evt->type == SDL_EVENT_WINDOW_FOCUS_LOST) lost_window_focus();
 	else if (evt->type == SDL_EVENT_WINDOW_FOCUS_GAINED) regained_window_focus();
 }
+static bool system_tray_deferred_pending(); // see system_tray_deferred()
+// The event SDL_PollEvent() gave refresh_window() as the tray menu callbacks of the event processing it made wait to run (see
+// system_tray_deferred()): kept here while they run, for the next refresh_window() of this thread to handle first. A callback that runs an
+// event loop of its own (wait()) so handles it, and the events after it, as it did when it ran inside that processing, before
+// SDL_PollEvent() gave the event; otherwise the refresh_window() that polled it takes it back and handles it after them, as before.
+static thread_local bool polled_event_kept = false;
+static thread_local SDL_Event polled_event;
 void refresh_window() {
 	anticheat_check();
 	// Only the thread that showed the window handles its events and draws to it, as wait() already has it. Called on another thread (a
@@ -1056,6 +1072,7 @@ void refresh_window() {
 		pump_lock lock; // see ClipboardGetText()
 		SDL_PumpEvents();
 	}
+	system_tray_run_deferred_callbacks(); // tray menu callbacks of this pump, see there
 	update_joysticks(); // Update all active joystick instances
 	// peek_renderer (non-creating): only present once graphics have actually been drawn, so audio-only
 	// games never enter Android's eglSwapBuffers-under-ActivityMutex path. Using get_renderer() here
@@ -1089,10 +1106,27 @@ void refresh_window() {
 	SDL_Event evt;
 	std::unordered_set<int> keys_pressed_this_frame;
 	for (;;) {
-		{
-			pump_lock lock; // see ClipboardGetText(); SDL_PollEvent() pumps events when it has none
-			if (!SDL_PollEvent(&evt)) break;
+		bool polled;
+		if (polled_event_kept) { // see there
+			evt = polled_event;
+			polled_event_kept = false;
+			polled = true;
+		} else {
+			{
+				pump_lock lock; // see ClipboardGetText(); SDL_PollEvent() pumps events when it has none
+				polled = SDL_PollEvent(&evt);
+			}
+			if (system_tray_deferred_pending()) {
+				// The tray menu callbacks of the event processing SDL_PollEvent() made (see system_tray_deferred()) run before its event is
+				// handled, as they did; one that handles events itself (wait() in it) handles it first, see polled_event_kept.
+				polled_event_kept = polled;
+				if (polled) polled_event = evt;
+				system_tray_run_deferred_callbacks();
+				if (polled && !polled_event_kept) continue; // handled by such a callback
+				polled_event_kept = false;
+			}
 		}
+		if (!polled) break;
 		bool evt_handled = false;
 		// If a key_down and then a key_up from the same key gets received in one frame, we need to move the key_up to the next frame to make sure that nvgt code can detect the keydown between calls to wait.
 		if (evt.type == SDL_EVENT_KEY_DOWN) keys_pressed_this_frame.insert(evt.key.scancode);
@@ -1170,6 +1204,7 @@ void wait(int ms) {
 			pump_lock lock; // see ClipboardGetText()
 			SDL_PumpEvents();
 		}
+		system_tray_run_deferred_callbacks(); // tray menu callbacks of this pump, see there
 	} while (slice() > 0 && (main ? script_exit_count() == exits : !script_thread_aborting())); // see above
 	refresh_window();
 }
@@ -1301,6 +1336,32 @@ static void system_tray_destroy(SDL_Tray* tray, bool listed) {
 	if (here) SDL_DestroyTray(tray);
 }
 
+// SDL calls a tray menu item's callback as the thread that made the tray (the main thread) processes events, which, outside Android, it
+// does with the video lock held (pump_lock, see ClipboardGetText()), so the script's callback ran with that lock held: a callback that
+// waited for another script thread which then needed the lock (a clipboard call on Linux and macOS, show_window(), a window of its own,
+// destroy_window()) waited for good, and so did that thread. Such a callback now runs right after that event processing, once the lock
+// is let go of (system_tray_run_deferred_callbacks(), called after each place that processes events), in the order SDL called them and
+// before the events of that processing are handled, as before; one SDL calls without the lock held (macOS's run loop in wait()) runs at
+// once, as before. Each holds a reference to its item meanwhile. This thread's only.
+static std::vector<system_tray_menu_item*>& system_tray_deferred() {
+	static thread_local std::vector<system_tray_menu_item*> deferred;
+	return deferred;
+}
+static bool system_tray_deferred_pending() {
+	return !system_tray_deferred().empty();
+}
+void system_tray_run_deferred_callbacks() {
+	if (system_tray_deferred().empty() || video_lock_held_here()) return; // never under the lock, see above: left to the next call
+	// Taken out before any of them runs: one that processes events (wait() in it) runs the callbacks of that processing, as a callback
+	// called inside SDL's event processing did, and those taken here run after it, in order, as SDL called them after it returned.
+	std::vector<system_tray_menu_item*> due;
+	due.swap(system_tray_deferred());
+	for (system_tray_menu_item* item : due) {
+		item->invoke_callback();
+		item->release();
+	}
+}
+
 // system_tray_menu_item implementation
 static void SDLCALL tray_entry_sdl_callback(void* userdata, SDL_TrayEntry* entry) {
 	system_tray_menu_item* item = nullptr;
@@ -1318,6 +1379,12 @@ static void SDLCALL tray_entry_sdl_callback(void* userdata, SDL_TrayEntry* entry
 		}
 	}
 	if (!item) return;
+	if (video_lock_held_here()) { // see system_tray_deferred()
+		try {
+			system_tray_deferred().push_back(item);
+			return;
+		} catch (...) {} // no memory to keep it for later: run now, as before
+	}
 	item->invoke_callback();
 	item->release();
 }
