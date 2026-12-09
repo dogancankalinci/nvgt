@@ -370,10 +370,13 @@ bool legacy_pack::add_file(const string& disk_filename, const string& pack_filen
 		return false;
 	}
 	unsigned char read_buffer[4096];
-	while (true) {
-		unsigned int dataread = fread(read_buffer, 1, 4096, dptr);
+	uint64_t remaining = (uint64_t)disk_size; // Only the size measured and checked above: read to the end, a file still growing, as the pack's own file added to itself, was copied until the disk was full.
+	while (remaining > 0) {
+		const unsigned int want = remaining < 4096 ? (unsigned int)remaining : 4096;
+		unsigned int dataread = fread(read_buffer, 1, want, dptr);
 		if (dataread < 1)
 			break;
+		remaining -= dataread;
 		for (unsigned int j = 0; j < dataread; j++)
 			read_buffer[j] = pack_char_encrypt(read_buffer[j], i.filesize + j, i.namelen);
 		if (fwrite(read_buffer, 1, dataread, fptr) != dataread) { // a full disk: the item would claim data that isn't there
@@ -382,7 +385,7 @@ bool legacy_pack::add_file(const string& disk_filename, const string& pack_filen
 			return false;
 		}
 		i.filesize += dataread;
-		if (dataread < 4096)
+		if (dataread < want)
 			break;
 	}
 	const bool read_failed = ferror(dptr) != 0; // A read error ended the loop as the end of the file did, and the item was stored cut short.
