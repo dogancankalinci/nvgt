@@ -2899,15 +2899,21 @@ static BOOL get_global_hrtf() {
 }
 static BOOL set_global_hrtf(BOOL enable) {
 	init_sound();
+	// Made once, under a lock: two threads at once (two environments made together, or the property set on another thread) both made a context and its HRTFs, one pair leaked and the HRTF swapped under effects made with the other. The context is published last, so a thread that finds it finds its HRTFs.
+	static std::mutex context_mutex;
+	std::lock_guard<std::mutex> context_lock(context_mutex);
 	if (enable && !phonon_context) {
 		IPLContextSettings phonon_context_settings{};
 		phonon_context_settings.version = STEAMAUDIO_VERSION;
-		iplContextCreate(&phonon_context_settings, &phonon_context);
+		IPLContext context = NULL;
+		iplContextCreate(&phonon_context_settings, &context);
 		IPLHRTFSettings phonon_hrtf_settings{};
 		phonon_hrtf_settings.type = IPL_HRTFTYPE_DEFAULT;
 		phonon_hrtf_settings.volume = 1.0;
-		iplHRTFCreate(phonon_context, &phonon_audio_settings, &phonon_hrtf_settings, &phonon_hrtf);
-		iplHRTFCreate(phonon_context, &phonon_audio_settings, &phonon_hrtf_settings, &phonon_hrtf_reflections);
+		iplHRTFCreate(context, &phonon_audio_settings, &phonon_hrtf_settings, &phonon_hrtf);
+		iplHRTFCreate(context, &phonon_audio_settings, &phonon_hrtf_settings, &phonon_hrtf_reflections);
+		std::atomic_thread_fence(std::memory_order_release);
+		phonon_context = context;
 	}
 	// Disabling keeps the context and the HRTFs, made once: released here, as they were, the audio thread's positioning DSP could be using them in a block begun before hrtf went false, and the reflections' HRTF, never released, was made again over itself on the next enable. Binaural effects and environments made with them work again once it is enabled. No output stream where no device could be opened: its granule was set through null.
 	if (output) BASS_ChannelSetAttribute(output->channel, BASS_ATTRIB_GRANULE, enable? hrtf_framesize : 0);
