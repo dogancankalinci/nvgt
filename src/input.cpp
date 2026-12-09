@@ -1043,9 +1043,10 @@ bool StartTextInput() {
 
 bool StopTextInput() {
 	if (!window_thread_free()) return false; // see StartTextInput()
-	// Only when there is text input or an on-screen keyboard to stop. On Android every SDL_StopTextInput() hides the keyboard through
-	// a binder call on the main thread (hideSoftInputFromWindow), which has hung there long enough for an ANR when the system was
-	// slow; a script stopping text input it never started, or stopping it again, made that call for nothing.
+	// Only when there is text input or an on-screen keyboard to stop. On Android every SDL_StopTextInput() hides the keyboard: the text
+	// view's layout and the focus move on the main thread (a binder call into the input method service there), and the hide itself, a
+	// binder call made on SDLActivity's keyboard thread, which has hung long enough for an ANR when the system was slow while it was made on
+	// the main thread; a script stopping text input it never started, or stopping it again, made those calls for nothing.
 	SDL_Window* sdl_window = window_thread_sdl_window();
 	bool result = true;
 	if (!sdl_window || SDL_TextInputActive(sdl_window) || SDL_ScreenKeyboardShown(sdl_window))
