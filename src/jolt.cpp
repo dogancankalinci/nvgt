@@ -609,8 +609,12 @@ public:
 };
 
 // -- Physics world wrapper --
+// A garbage collected type: a world's contact callbacks and user data can refer back to it (a delegate of a class that keeps the world
+// and handles its contacts, an object in the user data holding the world), and the collector, which didn't know of the references the
+// world holds, never freed such a cycle, the world's bodies and job threads with it. See enum_references().
 struct jolt_physics_world : public nvgt_raycast_provider {
 	atomic<int> refcount = 1; // Atomic as acoustic simulation threads may hold references through the raycast provider interface.
+	atomic<bool> gc_flag{false}; // Cleared by AddRef()/Release() on whichever thread calls them, set and read by the garbage collector on its own thread (garbage_collect_mode 3).
 	TempAllocatorImpl* temp_alloc;
 	JobSystemThreadPool* job_system;
 	JoltBPLayerInterface bp_layer_iface;
@@ -621,7 +625,7 @@ struct jolt_physics_world : public nvgt_raycast_provider {
 	asIScriptFunction* cb_contact_added = nullptr;
 	asIScriptFunction* cb_contact_persisted = nullptr;
 	asIScriptFunction* cb_contact_removed = nullptr;
-	mutex user_data_mutex;
+	mutex user_data_mutex; // Also guards the three callbacks above, which the garbage collector reads on its own thread (enum_references()). Never held while script code runs.
 	unordered_map<uint32, CScriptAny*> user_data; // keyed by BodyID raw value
 	vector<jolt_character*> characters; // Non-owning, characters hold a reference to their world and remove themselves from this list when destroyed. PostSimulation is called on each after every update.
 
@@ -643,16 +647,39 @@ struct jolt_physics_world : public nvgt_raycast_provider {
 		delete job_system;
 		delete temp_alloc;
 	}
-	void AddRef() { refcount++; }
-	void Release() { if (--refcount <= 0) delete this; }
+	void AddRef() { gc_flag.store(false, memory_order_relaxed); refcount++; }
+	void Release() { gc_flag.store(false, memory_order_relaxed); if (--refcount <= 0) delete this; }
 	void retain() override { AddRef(); }
 	void release() override { Release(); }
+	int get_ref_count() { return refcount; }
+	void set_gc_flag() { gc_flag.store(true, memory_order_relaxed); }
+	bool get_gc_flag() { return gc_flag.load(memory_order_relaxed); }
+	void enum_references(asIScriptEngine* engine) {
+		lock_guard<mutex> lk(user_data_mutex);
+		for (asIScriptFunction* cb : {cb_contact_added, cb_contact_persisted, cb_contact_removed}) if (cb) engine->GCEnumCallback(cb);
+		for (auto& [id, any] : user_data) if (any) engine->GCEnumCallback(any);
+	}
+	void release_all_references(asIScriptEngine* engine) { // Lets go of them outside the lock.
+		asIScriptFunction* cbs[3];
+		unordered_map<uint32, CScriptAny*> data;
+		{
+			lock_guard<mutex> lk(user_data_mutex);
+			cbs[0] = cb_contact_added; cbs[1] = cb_contact_persisted; cbs[2] = cb_contact_removed;
+			cb_contact_added = cb_contact_persisted = cb_contact_removed = nullptr;
+			data.swap(user_data);
+		}
+		for (asIScriptFunction* cb : cbs) if (cb) cb->Release();
+		for (auto& [id, any] : data) if (any) any->Release();
+	}
 	void closest_hits(int count, const nvgt_ray* rays, const float* min_distances, const float* max_distances, nvgt_ray_hit* hits) override;
 	void any_hits(int count, const nvgt_ray* rays, const float* min_distances, const float* max_distances, unsigned char* occluded) override;
 };
 
+static asITypeInfo* g_physics_world_type = nullptr; // For NotifyGarbageCollectorOfNewObject(), see jolt_physics_world.
 static jolt_physics_world* jolt_world_factory(uint max_bodies, uint max_body_pairs, uint max_contact_constraints) {
-	return new jolt_physics_world(max_bodies, max_body_pairs, max_contact_constraints);
+	jolt_physics_world* w = new jolt_physics_world(max_bodies, max_body_pairs, max_contact_constraints);
+	if (g_physics_world_type) g_physics_world_type->GetEngine()->NotifyGarbageCollectorOfNewObject(w, g_physics_world_type);
+	return w;
 }
 
 // -- Dispatch a queued contact event to script --
@@ -698,12 +725,15 @@ static void jolt_world_update(jolt_physics_world* w, float delta_time, int steps
 }
 
 static void jolt_world_set_contact_listener(jolt_physics_world* w, asIScriptFunction* on_added, asIScriptFunction* on_persisted, asIScriptFunction* on_removed) {
-	if (w->cb_contact_added) w->cb_contact_added->Release();
-	if (w->cb_contact_persisted) w->cb_contact_persisted->Release();
-	if (w->cb_contact_removed) w->cb_contact_removed->Release();
-	w->cb_contact_added = on_added;
-	w->cb_contact_persisted = on_persisted;
-	w->cb_contact_removed = on_removed;
+	asIScriptFunction* old[3];
+	{
+		lock_guard<mutex> lk(w->user_data_mutex); // See user_data_mutex.
+		old[0] = w->cb_contact_added; old[1] = w->cb_contact_persisted; old[2] = w->cb_contact_removed;
+		w->cb_contact_added = on_added;
+		w->cb_contact_persisted = on_persisted;
+		w->cb_contact_removed = on_removed;
+	}
+	for (asIScriptFunction* cb : old) if (cb) cb->Release();
 }
 
 static BodyID jolt_world_create_and_add_body(jolt_physics_world* w, jolt_shape_ref* shape, const Vec3& pos, const Quat& rot, int motion_type, uint16 layer, int activation) {
@@ -1601,10 +1631,15 @@ static void RegisterJoltWorld(asIScriptEngine* engine) {
 	engine->RegisterFuncdef("void physics_contact_persisted_callback(const physics_body_id&in body1, const physics_body_id&in body2, const vector&in world_normal, float penetration_depth)");
 	engine->RegisterFuncdef("void physics_contact_removed_callback(const physics_body_id&in body1, const physics_body_id&in body2)");
 
-	engine->RegisterObjectType("physics_world", 0, asOBJ_REF);
+	g_physics_world_type = engine->GetTypeInfoById(engine->RegisterObjectType("physics_world", 0, asOBJ_REF | asOBJ_GC)); // See jolt_physics_world.
 	engine->RegisterObjectBehaviour("physics_world", asBEHAVE_FACTORY, "physics_world@ f(uint max_bodies = 1024, uint max_body_pairs = 1024, uint max_contact_constraints = 1024)", asFUNCTION(jolt_world_factory), asCALL_CDECL);
 	engine->RegisterObjectBehaviour("physics_world", asBEHAVE_ADDREF, "void f()", asMETHOD(jolt_physics_world, AddRef), asCALL_THISCALL);
 	engine->RegisterObjectBehaviour("physics_world", asBEHAVE_RELEASE, "void f()", asMETHOD(jolt_physics_world, Release), asCALL_THISCALL);
+	engine->RegisterObjectBehaviour("physics_world", asBEHAVE_GETREFCOUNT, "int f()", asMETHOD(jolt_physics_world, get_ref_count), asCALL_THISCALL);
+	engine->RegisterObjectBehaviour("physics_world", asBEHAVE_SETGCFLAG, "void f()", asMETHOD(jolt_physics_world, set_gc_flag), asCALL_THISCALL);
+	engine->RegisterObjectBehaviour("physics_world", asBEHAVE_GETGCFLAG, "bool f()", asMETHOD(jolt_physics_world, get_gc_flag), asCALL_THISCALL);
+	engine->RegisterObjectBehaviour("physics_world", asBEHAVE_ENUMREFS, "void f(int&in)", asMETHOD(jolt_physics_world, enum_references), asCALL_THISCALL);
+	engine->RegisterObjectBehaviour("physics_world", asBEHAVE_RELEASEREFS, "void f(int&in)", asMETHOD(jolt_physics_world, release_all_references), asCALL_THISCALL);
 
 	// Simulation
 	engine->RegisterObjectMethod("physics_world", "void update(float delta_time, int collision_steps = 1)", asFUNCTION(jolt_world_update), asCALL_CDECL_OBJFIRST);
