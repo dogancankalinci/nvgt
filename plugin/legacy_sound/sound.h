@@ -115,6 +115,7 @@ protected:
 	int RefCount;
 public:
 	IPLBinauralEffect hrtf_effect;
+	std::atomic<bool> hrtf_reset_pending{false}; // The binaural effect is reset by the positioning DSP at the start of its next block (see positioning_dsp()), rather than on the script's thread while the DSP may be applying it.
 	IPLSource source;
 	IPLDirectEffect direct_effect;
 	IPLReflectionEffect reflection_effect;

@@ -368,6 +368,8 @@ void CALLBACK positioning_dsp(HDSP handle, DWORD channel, void* buffer, DWORD le
 	if (!buffer || length < 1 || !user)
 		return;
 	sound_base* s = (sound_base*)user;
+	if (s->hrtf_reset_pending.exchange(false) && s->hrtf_effect) // Asked for by pause(), stop(), seek() or set_position() on the script's thread, made here before this block is processed.
+		iplBinauralEffectReset(s->hrtf_effect);
 	float x = s->x - s->listener_x;
 	float y = s->y - s->listener_y;
 	float z = s->z - s->listener_z;
@@ -1994,8 +1996,7 @@ BOOL sound_base::set_position(float listener_x, float listener_y, float listener
 	if (x == listener_x && y == listener_y && z == listener_z && !env) {
 		if (pos_effect) {
 			BASS_ChannelRemoveDSP(output_mixer ? output_mixer->channel : channel, pos_effect);
-			if (hrtf_effect)
-				iplBinauralEffectReset(hrtf_effect);
+			hrtf_reset_pending.store(true); // Made when the DSP is set again (see positioning_dsp()).
 			pos_effect = 0;
 		}
 	} else if (!pos_effect)
@@ -2060,7 +2061,7 @@ BOOL legacy_sound::pause() {
 		return FALSE;
 	BOOL ret = (BASS_Mixer_ChannelFlags(channel, BASS_MIXER_CHAN_PAUSE, BASS_MIXER_CHAN_PAUSE)&BASS_MIXER_CHAN_PAUSE) > 0;
 	if (ret && hrtf && hrtf_effect)
-		iplBinauralEffectReset(hrtf_effect);
+		hrtf_reset_pending.store(true); // See positioning_dsp(): reset on this thread, as it was, it raced the DSP applying the effect.
 	return ret;
 }
 
@@ -2070,7 +2071,7 @@ BOOL legacy_sound::seek(float offset) {
 	QWORD bytes = BASS_ChannelSeconds2Bytes(channel, offset / 1000);
 	BOOL ret = BASS_Mixer_ChannelSetPosition(channel, bytes, BASS_POS_BYTE);
 	if (ret && hrtf && hrtf_effect)
-		iplBinauralEffectReset(hrtf_effect);
+		hrtf_reset_pending.store(true); // As in pause().
 	return ret;
 }
 
@@ -2080,7 +2081,7 @@ BOOL legacy_sound::stop() {
 	BOOL ret = (BASS_Mixer_ChannelFlags(channel, BASS_MIXER_CHAN_PAUSE, BASS_MIXER_CHAN_PAUSE)&BASS_MIXER_CHAN_PAUSE) > 0;
 	BASS_Mixer_ChannelSetPosition(channel, 0, BASS_POS_BYTE);
 	if (ret && hrtf && hrtf_effect)
-		iplBinauralEffectReset(hrtf_effect);
+		hrtf_reset_pending.store(true); // As in pause().
 	return ret;
 }
 
