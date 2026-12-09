@@ -684,6 +684,10 @@ static void jolt_world_update(jolt_physics_world* w, float delta_time, int steps
 	// Dispatch queued contact events on the main thread
 	vector<jolt_contact_event> events;
 	{ lock_guard<mutex> lk(w->contact_listener.events_mutex); events.swap(w->contact_listener.pending); }
+	// The world is held while its events are dispatched: a callback can let go of the last reference to it (the script's handle,
+	// which AngelScript doesn't hold for a call of a registered type's method), and the remaining events were then dispatched with
+	// the callbacks read from the freed world.
+	struct world_hold { jolt_physics_world* w; world_hold(jolt_physics_world* w) : w(w) { w->AddRef(); } ~world_hold() { w->Release(); } } hold(w);
 	asIScriptContext* caller = asGetActiveContext();
 	for (const auto& ev : events) {
 		if (script_callbacks_stopped(caller)) break; // exit() was called, by an earlier callback or elsewhere: the rest of the events aren't dispatched, as the script is ending.
