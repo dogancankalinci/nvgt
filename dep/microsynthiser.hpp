@@ -1159,11 +1159,12 @@ struct echo_state {
 		dry.snap(float(defaults.dry));
 	}
 
+	static float finite_gain(double g) { return std::isfinite(g) ? float(g) : 0.0f; } // A NaN or infinite gain, which made the echo's output NaN while its tap was active, silences the tap instead.
 	void set_taps(const std::vector<echo_tap> &taps) {
 		std::lock_guard<std::mutex> lock(taps_mutex);
 		taps_public = taps;
 		staging.clear();
-		for (auto &t : taps) staging.push_back({(unsigned int)std::lround(sanitize(t.delay, 0.0, double(max_delay) / sr) * sr), float(t.gain_l), float(t.gain_r)});
+		for (auto &t : taps) staging.push_back({(unsigned int)std::lround(sanitize(t.delay, 0.0, double(max_delay) / sr) * sr), finite_gain(t.gain_l), finite_gain(t.gain_r)});
 		taps_dirty.store(true, std::memory_order_release);
 	}
 
@@ -1194,6 +1195,7 @@ struct echo_state {
 
 	void process(const float *input, float *output, unsigned int frames, bool accumulate) {
 		if (!input || !output) return;
+		denormal_guard guard; // As the other effects: a decaying line of denormals slowed every sample.
 		if (reset_pending.exchange(false)) std::fill(line.begin(), line.end(), 0.0f);
 		params np;
 		if (box.poll(np)) {
