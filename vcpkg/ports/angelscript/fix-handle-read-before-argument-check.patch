@@ -1,0 +1,60 @@
+diff --git a/sdk/angelscript/source/as_bytecode.cpp b/sdk/angelscript/source/as_bytecode.cpp
+--- a/sdk/angelscript/source/as_bytecode.cpp
++++ b/sdk/angelscript/source/as_bytecode.cpp
+@@ -2001,13 +2001,20 @@
+ 		// running on a freed object). The variable the copy goes to is often the one GETOBJ empties (an argument's, free once moved), so
+ 		// the new instruction comes after the last GETOBJ instead of right after the read; the read leaves only an address on the stack in
+ 		// between, which GETOBJ doesn't touch, and an RDSPtr's check of that address stays where it was (ChkNullS), so that a null address
+-		// still raises the exception before the arguments are moved. A CHKREF before that GETOBJ would then check the address, so such
+-		// code is left as it is.
++		// still raises the exception before the arguments are moved. A CHKREF before that GETOBJ would then check the address: see below.
++		// ALTERED: also past a ChkNullS on a slot below the handle: a call of a script method through a handle with an argument of an
++		// object type by reference (g1.cmp(g2), g1 = g2 through a script opAssign, g1.h += g2, g1[g2], g1(g2)) null-checks that
++		// argument's slot between the read of the handle and its copy, and such a read was left as it was (another thread could free
++		// the object before the copy's reference). And past a CHKREF before a GETOBJ (an operator called through a handle with a handle
++		// argument, g1 -= g2 with opSubAssign(C@)), which was left as it was too: such a CHKREF becomes ChkRefS, which checks the
++		// handle the address on the stack points to, so that a null handle still raises the exception there, before the arguments are
++		// moved.
+ 		asCByteInstruction *load = psf ? psf->prev : copy->prev;
+ 		asCByteInstruction *lastGetObj = 0;
+ 		bool chkRefBeforeGetObj = false;
+ 		while( load && (load->op == asBC_CHKREF || load->op == asBC_ObjInfo || load->op == asBC_VarDecl ||
+-			((load->op == asBC_GETREF || load->op == asBC_GETOBJREF || load->op == asBC_GETOBJ) && load->wArg[0] > 0)) )
++			((load->op == asBC_GETREF || load->op == asBC_GETOBJREF || load->op == asBC_GETOBJ || load->op == asBC_ChkNullS) &&
++			 load->wArg[0] > 0)) )
+ 		{
+ 			if( load->op == asBC_GETOBJ && lastGetObj == 0 )
+ 				lastGetObj = load;
+@@ -2015,10 +2022,31 @@
+ 				chkRefBeforeGetObj = true;
+ 			load = load->prev;
+ 		}
+-		if( !load || (load->op != asBC_RDSPtr && load->op != asBC_PshGPtr) || chkRefBeforeGetObj )
++		if( !load || (load->op != asBC_RDSPtr && load->op != asBC_PshGPtr) )
+ 			continue;
+ 		asCByteInstruction *after = lastGetObj ? lastGetObj : load;
+ 
++		// ALTERED: the handle a ChkRefS checked (see above) is read again by the new instruction after the arguments are moved, and
++		// another thread can have cleared it in between: that is left to the call that follows, which must check its object itself
++		// and clean up the moved arguments (asBC_CALLINTF, asBC_CALLSYS and asBC_Thiscall1 do). Other code is left as it is.
++		if( chkRefBeforeGetObj )
++		{
++			asCByteInstruction *use = copy->next;
++			while( use && (use->op == asBC_CHKREF || use->op == asBC_ObjInfo || use->op == asBC_VarDecl ||
++				((use->op == asBC_GETREF || use->op == asBC_GETOBJREF || use->op == asBC_ChkNullS) && use->wArg[0] > 0)) )
++				use = use->next;
++			if( !use || (use->op != asBC_CALLINTF && use->op != asBC_CALLSYS && use->op != asBC_Thiscall1) )
++				continue;
++			for( asCByteInstruction *c = load->next; c != lastGetObj; c = c->next )
++			{
++				if( c->op != asBC_CHKREF )
++					continue;
++				c->op = asBC_ChkRefS;
++				c->size = asBCTypeSize[asBCInfo[asBC_ChkRefS].type];
++				c->stackInc = asBCInfo[asBC_ChkRefS].stackInc;
++			}
++		}
++
+ 		short var = psf ? psf->wArg[0] : copy->wArg[0];
+ 		if( psf )
+ 			DeleteInstruction(psf);

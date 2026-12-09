@@ -215,6 +215,7 @@ vcpkg_from_github(
         fix-handle-read-before-argument-move.patch
         fix-member-call-handle-hold.patch
         fix-config-macro-typos.patch
+        fix-handle-read-before-argument-check.patch
 )
 
 vcpkg_cmake_configure(
