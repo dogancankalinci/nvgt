@@ -511,11 +511,10 @@ DWORD CALLBACK bass_readproc_push(void* buffer, DWORD length, void* user) {
 			return 0;
 		}
 		DWORD bufsize = 128;
-		s->AddRef();
+		// No reference is taken around the read: close_mutex, held for all of it, keeps the sound alive, as close() takes it before the stream leaves its mixer and before the sound is freed. A reference taken here once the script's last one had gone, while that release was in close(), brought the count from 0 back to 1, and letting go of it ran a second close() on this thread, which waited for the first, which waited for this read: the process hung.
 		for (DWORD pos = 0; pos < l; pos += bufsize) {
 			if (!s->script_loading && !s->output_mixer) {
 				thread_mutex_unlock(&s->close_mutex);
-				s->Release();
 				return -1;
 			}
 			int size = bufsize;
@@ -537,13 +536,11 @@ DWORD CALLBACK bass_readproc_push(void* buffer, DWORD length, void* user) {
 				memcpy(ptr, &data[0], size);
 			} catch (...) {
 				thread_mutex_unlock(&s->close_mutex);
-				s->Release(); // Taken above: kept, the sound was never freed.
 				return -1;
 			}
 		}
 		s->memstream_pos += l;
 		thread_mutex_unlock(&s->close_mutex);
-		s->Release();
 		return l;
 	}
 	thread_mutex_unlock(&s->close_mutex); // A memory stream closed (push streams read through legacy_push_buffer): nothing more.
