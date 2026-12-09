@@ -213,6 +213,7 @@ vcpkg_from_github(
         fix-argument-deferred-temporaries.patch
         fix-x86-argument-buffer.patch
         fix-handle-read-before-argument-move.patch
+        fix-member-call-handle-hold.patch
 )
 
 vcpkg_cmake_configure(

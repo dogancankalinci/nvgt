@@ -1,0 +1,95 @@
+diff --git a/sdk/angelscript/source/as_compiler.cpp b/sdk/angelscript/source/as_compiler.cpp
+index 8b3ec9a..ffb3e79 100644
+--- a/sdk/angelscript/source/as_compiler.cpp
++++ b/sdk/angelscript/source/as_compiler.cpp
+@@ -68,6 +68,17 @@ static bool OnlyHandleHolds(const asCArray<asSDeferredParam> &deferred)
+ 	return true;
+ }
+ 
++// ALTERED: whether the object of the expression, reached through a handle another thread could replace (not a variable's or a
++// temporary's, nor known to be safe), is to be held for handle safety while a member of it is used (asBC_HoldV), see
++// CompileExpressionPostOp's property holds and CompileFunctionCall's member calls
++bool asCCompiler::NeedsHandleSafetyHold(asCExprContext *ctx)
++{
++	return noHandleHolds == 0 && ctx->type.dataType.IsObjectHandle() && !ctx->type.isRefSafe &&
++		!ctx->type.isVariable && !ctx->type.isTemporary &&
++		(ctx->type.dataType.GetTypeInfo()->GetFlags() & asOBJ_REF) &&
++		!(ctx->type.dataType.GetTypeInfo()->GetFlags() & (asOBJ_SCOPED | asOBJ_ASHANDLE | asOBJ_NOCOUNT));
++}
++
+ // ALTERED: releases the holds made for handle safety (asBC_HoldV) that the expression carries, once nothing refers into the held
+ // objects any more: its value has been copied out (ConvertToVariable), or the registered function it calls has returned a value
+ // (PerformFunctionCall). Released at the end of the statement instead, as other deferred expressions are, a hold kept an object alive
+@@ -13900,6 +13911,25 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
+ 			if (funcExpr.property_get == 0)
+ 				Dereference(ctx, true);
+ 
++			// ALTERED: handle safety (see asSetScriptHandleSafety): the object whose member's opCall is called through a handle
++			// another thread could replace (g.functor(1)) is held until the call has returned, as the property holds of
++			// CompileExpressionPostOp hold it (the member lives in the object): this path reached the member without one
++			if (objectType && funcExpr.property_get == 0 && NeedsHandleSafetyHold(ctx))
++			{
++				asCDataType dt = ctx->type.dataType;
++				dt.MakeReference(false);
++				int tempRef = AllocateVariable(dt, true);
++				ctx->bc.InstrW_PTR(asBC_HoldV, (short)tempRef, dt.GetTypeInfo());
++
++				asSDeferredParam deferred;
++				deferred.origExpr = 0;
++				deferred.argInOutFlags = asTM_INREF;
++				deferred.argNode = 0;
++				deferred.argType.SetVariable(dt, tempRef, true);
++				deferred.isHandleHold = true;
++				ctx->deferredParams.PushLast(deferred);
++			}
++
+ 			// Add the bytecode for accessing the object on which opCall will be called
+ 			if (ctx->type.dataType.IsObject())
+ 			{
+@@ -14088,10 +14118,25 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
+ 				asCScriptFunction *func = builder->GetFunctionDescription(funcs[0]);
+ 				if( func->funcType == asFUNC_FUNCDEF )
+ 				{
++					// ALTERED: handle safety (see asSetScriptHandleSafety): the object whose function handle member is called through a
++					// handle another thread could replace (g.callback(1)) is held until the member has been copied to its variable below,
++					// as the property holds of CompileExpressionPostOp hold it: the member was read from an object that thread could
++					// free meanwhile (a use after free in the copy's AddRef)
++					asCExprValue memberHold;
++					bool memberHeld = false;
+ 					if( objectType && funcExpr.property_get <= 0 )
+ 					{
+ 						// Dereference the object pointer to access the member
+ 						Dereference(ctx, true);
++
++						if( NeedsHandleSafetyHold(ctx) )
++						{
++							asCDataType dt = ctx->type.dataType;
++							dt.MakeReference(false);
++							memberHold.SetVariable(dt, AllocateVariable(dt, true), true);
++							ctx->bc.InstrW_PTR(asBC_HoldV, (short)memberHold.stackOffset, dt.GetTypeInfo());
++							memberHeld = true;
++						}
+ 					}
+ 
+ 					if( funcExpr.property_get > 0 )
+@@ -14127,6 +14172,8 @@ int asCCompiler::CompileFunctionCall(asCScriptNode *node, asCExprContext *ctx, a
+ 					asCExprValue tmp = ctx->type;
+ 					MergeExprBytecodeAndType(ctx, &funcExpr);
+ 					ReleaseTemporaryVariable(tmp, &ctx->bc);
++					if( memberHeld )
++						ReleaseTemporaryVariable(memberHold, &ctx->bc); // ALTERED: see above
+ 				}
+ 
+ 				r = MakeFunctionCall(ctx, funcs[0], objectType, args, node, false, 0, funcExpr.type.stackOffset);
+diff --git a/sdk/angelscript/source/as_compiler.h b/sdk/angelscript/source/as_compiler.h
+index f368b84..0fdad88 100644
+--- a/sdk/angelscript/source/as_compiler.h
++++ b/sdk/angelscript/source/as_compiler.h
+@@ -464,6 +464,7 @@ protected:
+ 	void DeallocateVariable(int pos);
+ 	void ReleaseTemporaryVariable(asCExprValue &t, asCByteCode *bc);
+ 	void ReleaseHandleHolds(asCExprContext *ctx); // ALTERED: see asBC_HoldV
++	bool NeedsHandleSafetyHold(asCExprContext *ctx); // ALTERED: see asBC_HoldV
+ 	int  KeepLvalueRegister(asCExprContext *ctx); // ALTERED: see CompileBitwiseOperator
+ 	void RestoreLvalueRegister(asCExprContext *ctx, int offset); // ALTERED: see KeepLvalueRegister
+ 	void ReleaseTemporaryVariable(int offset, asCByteCode *bc);
