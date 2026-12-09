@@ -668,8 +668,8 @@ static void dispatch_contact_event(asIScriptFunction* cb, const jolt_contact_eve
 	if (ctx->Prepare(cb) < 0) { if (new_ctx) g_ScriptEngine->ReturnContext(ctx); else ctx->PopState(); return; }
 	ctx->SetArgObject(0, (void*)&ev.body1);
 	ctx->SetArgObject(1, (void*)&ev.body2);
+	Vec3 normal(ev.nx, ev.ny, ev.nz); // Declared out here as the callback's world_normal refers to it while it runs: declared in the if block below, it had ended before Execute() (the callback read a stack slot no longer its own).
 	if (ev.type != jolt_contact_event::Removed) {
-		Vec3 normal(ev.nx, ev.ny, ev.nz);
 		ctx->SetArgObject(2, &normal);
 		ctx->SetArgFloat(3, ev.penetration_depth);
 	}
