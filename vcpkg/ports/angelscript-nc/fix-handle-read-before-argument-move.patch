@@ -1,0 +1,75 @@
+diff --git a/sdk/angelscript/source/as_bytecode.cpp b/sdk/angelscript/source/as_bytecode.cpp
+index 829b6c0..0b3019d 100644
+--- a/sdk/angelscript/source/as_bytecode.cpp
++++ b/sdk/angelscript/source/as_bytecode.cpp
+@@ -1975,7 +1975,7 @@ int asCByteCode::ResolveJumpAddresses()
+ // or held there for the use of the object (HoldV) becomes one instruction that reads it from the address and adds the reference
+ // under the address's lock (RDSRefCpyV, RDSHoldV), with the address on the stack instead of the handle: PshGPtr becomes PGA. The
+ // compiler always emits the copy right after the read, with at most a CHKREF on the handle (left after the new instruction, which
+-// leaves the handle on the stack as the copy did) and GETREF/GETOBJREF on the arguments below it in between.
++// leaves the handle on the stack as the copy did) and GETREF/GETOBJREF/GETOBJ on the arguments below it in between.
+ void asCByteCode::ProtectHandleReads()
+ {
+ 	for( asCByteInstruction *instr = first; instr; instr = instr->next )
+@@ -1994,12 +1994,30 @@ void asCByteCode::ProtectHandleReads()
+ 		if( copy->op == asBC_REFCPY && !psf )
+ 			continue; // see the second loop
+ 
++		// ALTERED: also past a GETOBJ on a slot below the handle. The object of a method called through a handle (g1.set(g2), @g1.p =
++		// g2.h, gr.setNext(r), g.add("text")) is read, then the arguments are moved from their variables to their slots on the stack
++		// (GETOBJ), then the object is copied into the variable that holds it for the call: such a read was left as it was, so another
++		// thread could free the object between the read and the copy's reference (a use after free in the copy's AddRef, or the method
++		// running on a freed object). The variable the copy goes to is often the one GETOBJ empties (an argument's, free once moved), so
++		// the new instruction comes after the last GETOBJ instead of right after the read; the read leaves only an address on the stack in
++		// between, which GETOBJ doesn't touch, and an RDSPtr's check of that address stays where it was (ChkNullS), so that a null address
++		// still raises the exception before the arguments are moved. A CHKREF before that GETOBJ would then check the address, so such
++		// code is left as it is.
+ 		asCByteInstruction *load = psf ? psf->prev : copy->prev;
++		asCByteInstruction *lastGetObj = 0;
++		bool chkRefBeforeGetObj = false;
+ 		while( load && (load->op == asBC_CHKREF || load->op == asBC_ObjInfo || load->op == asBC_VarDecl ||
+-			((load->op == asBC_GETREF || load->op == asBC_GETOBJREF) && load->wArg[0] > 0)) )
++			((load->op == asBC_GETREF || load->op == asBC_GETOBJREF || load->op == asBC_GETOBJ) && load->wArg[0] > 0)) )
++		{
++			if( load->op == asBC_GETOBJ && lastGetObj == 0 )
++				lastGetObj = load;
++			if( load->op == asBC_CHKREF && lastGetObj )
++				chkRefBeforeGetObj = true;
+ 			load = load->prev;
+-		if( !load || (load->op != asBC_RDSPtr && load->op != asBC_PshGPtr) )
++		}
++		if( !load || (load->op != asBC_RDSPtr && load->op != asBC_PshGPtr) || chkRefBeforeGetObj )
+ 			continue;
++		asCByteInstruction *after = lastGetObj ? lastGetObj : load;
+ 
+ 		short var = psf ? psf->wArg[0] : copy->wArg[0];
+ 		if( psf )
+@@ -2011,15 +2029,23 @@ void asCByteCode::ProtectHandleReads()
+ 		copy->stackInc = asBCInfo[copy->op].stackInc;
+ 		copy->next = 0;
+ 		copy->prev = 0;
+-		if( load->next )
+-			InsertBefore(load->next, copy);
++		if( after->next )
++			InsertBefore(after->next, copy);
+ 		else
+ 		{
+-			load->next = copy;
+-			copy->prev = load;
++			after->next = copy;
++			copy->prev = after;
+ 			last = copy;
+ 		}
+-		if( load->op == asBC_RDSPtr )
++		if( load->op == asBC_RDSPtr && lastGetObj )
++		{
++			// ALTERED: see above
++			load->op = asBC_ChkNullS;
++			load->wArg[0] = 0;
++			load->size = asBCTypeSize[asBCInfo[asBC_ChkNullS].type];
++			load->stackInc = asBCInfo[asBC_ChkNullS].stackInc;
++		}
++		else if( load->op == asBC_RDSPtr )
+ 			DeleteInstruction(load);
+ 		else
+ 			load->op = asBC_PGA; // same argument and stack effect as PshGPtr, pushes the global variable's address

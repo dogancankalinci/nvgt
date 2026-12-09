@@ -213,6 +213,7 @@ vcpkg_from_github(
         fix-generic-return-value-on-exception.patch
         fix-argument-deferred-temporaries.patch
         fix-x86-argument-buffer.patch
+        fix-handle-read-before-argument-move.patch
 )
 
 vcpkg_cmake_configure(
