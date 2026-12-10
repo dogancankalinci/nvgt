@@ -2103,6 +2103,13 @@ class microphone_impl : public audio_ring_buffer_impl, public virtual microphone
 		microphone_impl* node = (microphone_impl*)pDevice->pUserData;
 		if (node && pInput && frameCount > 0) node->write((float*)pInput, frameCount);
 	}
+	// Android: MiniAudio leaves the input preset unset, so AAudio records with its default, VOICE_RECOGNITION, the preset of speech recognisers and assistants (OpenSL ES likewise with its default). Players of a game that opens the microphone for voice chat report that their phone's speech, the screen reader and the TTS voice on the accessibility stream, gets quiet while it records, which is how the system treats a recogniser's capture so that it doesn't hear that speech. The microphone now records with the generic preset, the plain microphone source. VOICE_COMMUNICATION isn't used instead: it puts the phone into its communication mode, which routes and lowers everything else that plays.
+	static void set_input_preset(ma_device_config& config) {
+		#ifdef __ANDROID__
+		config.aaudio.inputPreset = ma_aaudio_input_preset_generic;
+		config.opensl.recordingPreset = ma_opensl_recording_preset_generic;
+		#endif
+	}
 public:
 	microphone_impl(audio_engine* e, int device) : audio_ring_buffer_impl(e->get_channels(), 8192, e), capture_device(make_unique<ma_device>()), device_index(device) {
 		ma_device_config device_config = ma_device_config_init(ma_device_type_capture);
@@ -2113,6 +2120,7 @@ public:
 		device_config.pUserData = this;
 		device_config.periodSizeInFrames = SOUNDSYSTEM_FRAMESIZE * 2;
 		device_config.capture.pDeviceID = (device >= 0 && device < g_sound_input_devices.size()) ? &g_sound_input_devices[device_index].id : nullptr;
+		set_input_preset(device_config);
 		if ((g_soundsystem_last_error = ma_device_init(&g_sound_context, &device_config, &*capture_device)) != MA_SUCCESS) throw std::runtime_error("failed to initialize capture device");
 		if ((g_soundsystem_last_error = ma_device_start(&*capture_device)) != MA_SUCCESS) audio_node_impl::set_state(ma_node_state_stopped);
 	}
@@ -2133,6 +2141,7 @@ public:
 		device_config.dataCallback = capture_data_callback;
 		device_config.pUserData = this;
 		device_config.capture.pDeviceID = (device >= 0 && device < int(g_sound_input_devices.size())) ? &g_sound_input_devices[device].id : nullptr;
+		set_input_preset(device_config);
 		capture_device = make_unique<ma_device>();
 		if ((g_soundsystem_last_error = ma_device_init(&g_sound_context, &device_config, &*capture_device)) != MA_SUCCESS) {
 			capture_device.reset();
