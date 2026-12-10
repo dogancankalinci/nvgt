@@ -439,7 +439,38 @@ if(FAILED(hr)) return 0;
 /* The audio is in the voice's own format, so a voice whose format can't be read or isn't supported fails here rather than having its audio read in the format of the voice before. */
 if(!sbz_sapi_cache_audio_attributes(sapi)) return 0;
 int ok=sbz_sapi_capture_stream_output(sapi, buffer, size);
+if(ok&&((sapi->audio_kind==24)||(sapi->audio_kind==32))) ok=sbz_int_to_float(sapi->audio_kind, buffer, size);
 return ok;
+}
+/* Turns 24 or 32-bit little-endian integer samples into 32-bit float in a new buffer, which replaces the old one. */
+int sbz_int_to_float(int bits, void** buffer, int* size)
+{
+if((!buffer)||(!*buffer)||(!size)||(*size<0)) return 0;
+int in_bytes=bits/8;
+unsigned int count=((unsigned int) *size)/in_bytes;
+if(count==0) return 1;
+if(count>0x1FFFFFFFu) return 0;
+float* out=(float*) malloc(count*sizeof(float));
+if(!out) return 0;
+const unsigned char* in=(const unsigned char*) *buffer;
+for(unsigned int i=0; i<count; i++)
+{
+const unsigned char* p=in+i*in_bytes;
+if(bits==24)
+{
+int v=(int) (((unsigned int) p[0]<<8)|((unsigned int) p[1]<<16)|((unsigned int) p[2]<<24));
+out[i]=(float) ((double) v/2147483648.0);
+}
+else
+{
+int v=(int) ((unsigned int) p[0]|((unsigned int) p[1]<<8)|((unsigned int) p[2]<<16)|((unsigned int) p[3]<<24));
+out[i]=(float) ((double) v/2147483648.0);
+}
+}
+free(*buffer);
+*buffer=out;
+*size=(int) (count*sizeof(float));
+return 1;
 }
 int sbz_sapi_create_memory_stream(sb_sapi* sapi)
 {
@@ -496,7 +527,8 @@ return 0;
 }
 sapi->audio_channels=wf->nChannels;
 sapi->audio_sample_rate=wf->nSamplesPerSec;
-sapi->audio_bit_depth=wf->wBitsPerSample;
+sapi->audio_kind=sbz_wave_kind(wf);
+sapi->audio_bit_depth=(sapi->audio_kind==1)? wf->wBitsPerSample : 32; /* Integer samples of 24 or 32 bits are given as 32-bit float. */
 sbz_com_free_memory(&sapi->com, wf);
 return 1;
 }
@@ -601,6 +633,7 @@ sapi->pitch=0;
 sapi->audio_channels=0;
 sapi->audio_bit_depth=0;
 sapi->audio_sample_rate=0;
+sapi->audio_kind=0;
 sapi->begin=0;
 sapi->end=0;
 }
@@ -732,12 +765,33 @@ if(!result) return NULL;
 WideCharToMultiByte(CP_UTF8, 0, wtext, -1, result, len, NULL, NULL);
     return result;
 }
-int sbz_validate_waveformatex(WAVEFORMATEX* wf)
+/* What a voice's format holds: 1 = 8 or 16-bit integer samples given as they are, 3 = 32-bit float samples given as they are, 24 or 32 = 24 or 32-bit integer samples that sbz_sapi_speak_to_memory turns into 32-bit float, 0 = a format that can't be used. Voices that speak in 32-bit float or 24-bit, often given as WAVE_FORMAT_EXTENSIBLE (the Natural Voice adapter's and other newer voices), failed every speech once this accepted only plain 8 and 16-bit PCM. */
+int sbz_wave_kind(WAVEFORMATEX* wf)
 {
 if(!wf) return 0;
-if(wf->wFormatTag!=1) return 0;
 if((wf->nChannels!=1)&&(wf->nChannels!=2)) return 0;
-if((wf->wBitsPerSample!=8)&&(wf->wBitsPerSample!=16)) return 0;
 if((wf->nSamplesPerSec<8000)||(wf->nSamplesPerSec>192000)) return 0;
-return 1;
+int tag=wf->wFormatTag;
+if(tag==0xFFFE)
+{
+/* WAVEFORMATEXTENSIBLE: Samples (2 bytes) and dwChannelMask (4 bytes) follow the 18 bytes of WAVEFORMATEX, then the SubFormat GUID, whose first 4 bytes are the format tag it stands for. */
+if(wf->cbSize<22) return 0;
+DWORD sub=0;
+memcpy(&sub, ((const unsigned char*) wf)+24, sizeof(sub));
+tag=(int) sub;
+}
+int bits=wf->wBitsPerSample;
+if(wf->nBlockAlign!=wf->nChannels*(bits/8)) return 0;
+if(tag==1)
+{
+if((bits==8)||(bits==16)) return 1;
+if((bits==24)||(bits==32)) return bits;
+return 0;
+}
+if((tag==3)&&(bits==32)) return 3;
+return 0;
+}
+int sbz_validate_waveformatex(WAVEFORMATEX* wf)
+{
+return sbz_wave_kind(wf)!=0;
 }
