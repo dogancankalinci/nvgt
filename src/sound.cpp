@@ -6926,6 +6926,11 @@ public:
 		device_config.pUserData = this;
 		device_config.periodSizeInFrames = SOUNDSYSTEM_FRAMESIZE * 2;
 		device_config.capture.pDeviceID = id;
+		// Android: MiniAudio leaves the input preset unset, so AAudio records with its default, VOICE_RECOGNITION, the preset of speech recognisers and assistants (OpenSL ES likewise with its default). Players of a game that opens the microphone for voice chat report that their phone's speech, the screen reader and the TTS voice on the accessibility stream, gets quiet while it records, which is how the system treats a recogniser's capture so that it doesn't hear that speech. The microphone now records with the generic preset, the plain microphone source. VOICE_COMMUNICATION isn't used instead: it puts the phone into its communication mode, which routes and lowers everything else that plays.
+		#ifdef __ANDROID__
+		device_config.aaudio.inputPreset = ma_aaudio_input_preset_generic;
+		device_config.opensl.recordingPreset = ma_opensl_recording_preset_generic;
+		#endif
 		capture_device = make_unique<ma_device>();
 		if ((g_soundsystem_last_error = ma_device_init(&g_sound_context, &device_config, &*capture_device)) != MA_SUCCESS) {
 			capture_device.reset();
