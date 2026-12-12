@@ -225,10 +225,9 @@ static std::atomic<bool> g_script_callbacks_stopped{false}; // See sound_stop_sc
 static std::atomic<int> g_script_callbacks_running{0}; // Processing callbacks calling the script right now.
 thread_local ma_result g_soundsystem_last_error = MA_SUCCESS;
 // Whether a time in milliseconds can be counted in frames at a rate, refusing with MA_INVALID_ARGS one whose frame count would overflow 64 bits and wrap, in NVGT's conversions and MiniAudio's alike, to a short time.
-static bool frames_fit(unsigned long long milliseconds, ma_uint32 sample_rate) {
-	if (!sample_rate || milliseconds <= UINT64_MAX / sample_rate) return true;
-	g_soundsystem_last_error = MA_INVALID_ARGS;
-	return false;
+static bool frames_fit(unsigned long long& milliseconds, ma_uint32 sample_rate) {
+	if (sample_rate && milliseconds > UINT64_MAX / sample_rate) milliseconds = UINT64_MAX / sample_rate; // The farthest a time in milliseconds reaches in frames: a time beyond it, as -1 for "never", is as far as any, rather than refused (fc6b1ffc), and no longer wraps to a near time as MiniAudio's product did.
+	return true;
 }
 // Whether every value is a finite number, refusing with MA_INVALID_ARGS otherwise: a NaN or infinite volume, gain, distance or the like on one sound made every sample its engine mixed NaN, and a filter after it kept them NaN for good.
 static bool finite_values(std::initializer_list<float> values) {
@@ -6683,7 +6682,8 @@ public:
 		forget_stop_fade();
 	}
 	void set_stop_time_in_milliseconds(ma_uint64 absolute_time) override {
-		if (snd && !frames_fit(absolute_time, ma_engine_get_sample_rate(ma_sound_get_engine(&*snd)))) return; // Refused, so the stop set before stays.
+		frames_fit(absolute_time, snd? ma_engine_get_sample_rate(ma_sound_get_engine(&*snd)) : 0);
+		const ma_uint64 previous = snd? ma_node_get_state_time(&*snd, ma_node_state_stopped) : ~(ma_uint64)0;
 		mixer_impl::set_stop_time_in_milliseconds(absolute_time);
 		pause_called_off();
 		forget_stop_fade();
