@@ -161,6 +161,7 @@ bool legacy_pack::open(const string& filename_in, pack_open_mode mode, bool meml
 	auto fail = [this]() {
 		if (fptr) fclose(fptr);
 		fptr = NULL;
+		std::lock_guard<std::mutex> g(streams_mutex); // As every other change to the items readers on sound threads walk under it.
 		pack_items.clear();
 		pack_filenames.clear();
 		file_offset = 0;
@@ -170,7 +171,10 @@ bool legacy_pack::open(const string& filename_in, pack_open_mode mode, bool meml
 	uint64_t pack_size;
 	uint64_t embedded_offset = 0;
 	const bool embedded = find_embedded_pack(filename, embedded_offset, pack_size);
-	file_offset = embedded_offset;
+	{
+		std::lock_guard<std::mutex> g(streams_mutex); // As read_file_locked() reads it.
+		file_offset = embedded_offset;
+	}
 	if (embedded && mode != PACK_OPEN_MODE_READ) return fail();
 	if (mode == PACK_OPEN_MODE_APPEND && !NVGTFileExists(filename))
 		mode = PACK_OPEN_MODE_CREATE;
