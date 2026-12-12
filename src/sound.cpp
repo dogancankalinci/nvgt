@@ -836,10 +836,9 @@ public:
 	~audio_engine_endpoint() { engine = nullptr; } // So the node doesn't give it back a second time.
 	void duplicate() override { engine->duplicate(); }
 	void release() override { engine->release(); }
-	// Nothing reads an endpoint's output but a loop back into the endpoint, which MiniAudio reads without end through a passthrough node such as a chain or an encoder. An engine is mixed into another through its own node instead.
+	// Nothing reads an endpoint's output but a loop back into the endpoint, which MiniAudio read without end through a passthrough node such as a chain or an encoder: such a loop is refused by the attach every node makes (see reaches_node() in audio_node_impl::attach_output_bus()). Any other attachment is taken as it always was, where 078e68bd refused them all; it carries nothing, as an engine is mixed into another through its own node.
 	bool attach_output_bus(unsigned int output_bus, audio_node *destination, unsigned int destination_input_bus) override {
-		g_soundsystem_last_error = MA_INVALID_OPERATION;
-		return false;
+		return audio_node_impl::attach_output_bus(output_bus, destination, destination_input_bus);
 	}
 	// Its time is the engine's: set as the engine's, which also has the sounds forget the blocks they saw under way, as setting the node's alone didn't, so that a stop could be taken as come, or a fade placed, by a block the time was set back from.
 	bool set_time(unsigned long long local_time) override { return engine->set_time_in_frames(local_time); }
