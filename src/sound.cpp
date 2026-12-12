@@ -6675,18 +6675,24 @@ public:
 		stop_fade_set(schedule_stop_with_fade(absolute_time * rate / 1000, fade_length * rate / 1000)); // As MiniAudio converts both.
 		fade_paused = false;
 	}
-	// A plain stop replaces a stop with a fade too, so that stop's fade goes with it rather than leaving the sound silent until the new stop.
+	// A plain stop replaces a stop with a fade too. Later than that stop, the fade goes with it, rather than leaving the sound silent until the new stop; at or before it, the fade runs on as MiniAudio left it, the sound stopping at the new stop faded as far as it got (forgotten there too, as af19a118 had it, the volume jumped back to full until the stop).
 	void set_stop_time_in_frames(ma_uint64 absolute_time) override {
+		const ma_uint64 previous = snd? ma_node_get_state_time(&*snd, ma_node_state_stopped) : ~(ma_uint64)0;
 		mixer_impl::set_stop_time_in_frames(absolute_time);
 		pause_called_off();
-		forget_stop_fade();
+		replace_stop_fade(previous);
 	}
 	void set_stop_time_in_milliseconds(ma_uint64 absolute_time) override {
 		frames_fit(absolute_time, snd? ma_engine_get_sample_rate(ma_sound_get_engine(&*snd)) : 0);
 		const ma_uint64 previous = snd? ma_node_get_state_time(&*snd, ma_node_state_stopped) : ~(ma_uint64)0;
 		mixer_impl::set_stop_time_in_milliseconds(absolute_time);
 		pause_called_off();
-		forget_stop_fade();
+		replace_stop_fade(previous);
+	}
+	void replace_stop_fade(ma_uint64 previous_stop) {
+		if (!snd) return;
+		if (ma_node_get_state_time(&*snd, ma_node_state_stopped) > previous_stop) forget_stop_fade();
+		else fade_paused = false; // A stop the script scheduled, which play() keeps.
 	}
 	// A pause_fade() whose stop hasn't come, which a stop the script schedules replaces: the sound plays on, so it is no longer paused, which play() took for a resume after that stop came, a stream_pcm() sound keeping its queue as no other stopped sound does. One whose pause came, which stop_if_stop_came() stopped, or which pause() stopped since, stays paused.
 	void pause_called_off() {
