@@ -1427,6 +1427,13 @@ void sound_environment::_detach_all() {
 	apply_changes(true);
 }
 bool sound_environment::detach(sound_base* s) {
+	if (!detach_begin(s)) return false;
+	detach_finish(s);
+	return true;
+}
+// A detach in two parts: the sound let go of, so that nothing reads its environment any more, and then the wait for the environment's thread to release its source, which a caller can do after letting go of its locks.
+bool sound_environment::detach_begin(sound_base* s) {
+	LOCK_MIXER_GRAPH(); // Which set_position() checks env and uses the source under.
 	if (!s || s->env != this) return false;
 	s->env = NULL;
 	{
@@ -1434,9 +1441,11 @@ bool sound_environment::detach(sound_base* s) {
 		detaching.push_back(s);
 	}
 	wake.notify_one();
+	return true;
+}
+void sound_environment::detach_finish(sound_base* s) {
 	s->env_detaching.wait();
 	if (ref_count > 0) this->release();
-	return true;
 }
 legacy_mixer* sound_environment::new_mixer() {
 	legacy_mixer* s = new legacy_mixer();
@@ -1871,7 +1880,7 @@ BOOL legacy_sound::postload(const string& filename) {
 }
 
 BOOL legacy_sound::close() {
-	LOCK_MIXER_GRAPH();
+	std::unique_lock<std::recursive_mutex> mixer_graph_lock(g_mixer_graph_mutex); // As LOCK_MIXER_GRAPH(), let go of before waiting for the environment (see below).
 	// A stream made from script callbacks calls no script once detached; its callbacks are let go of below.
 	if (script_stream) script_stream->detached.store(true);
 	if (channel) {
@@ -1901,7 +1910,9 @@ BOOL legacy_sound::close() {
 			iplBinauralEffectRelease(&hrtf_effect);
 		}
 		hrtf_effect = NULL;
-		if (env) env->detach(this);
+		// Detached under the graph lock, which a set_position() checks env under, so that none reads the source the environment's thread releases; waited for after it (see below), as that waits for the environment's next simulation, which held every other script thread's sound calls up meanwhile.
+		sound_environment* detaching = env;
+		if (detaching && !detaching->detach_begin(this)) detaching = NULL;
 		// Freeing the BASS streams waits for the audio thread; do it off the game thread.
 		sound_reaper_push(dead_mixer);
 		sound_reaper_push(channel, preload_ref);
@@ -1927,6 +1938,8 @@ BOOL legacy_sound::close() {
 		memstream_legacy_encrypt = false;
 		pitch = 1.0;
 		sound_preloads_clean();
+		mixer_graph_lock.unlock();
+		if (detaching) detaching->detach_finish(this);
 		return TRUE;
 	}
 	return false;
@@ -2001,7 +2014,7 @@ BOOL sound_base::set_position(float listener_x, float listener_y, float listener
 		}
 	} else if (!pos_effect)
 		pos_effect = BASS_ChannelSetDSP(output_mixer ? output_mixer->channel : channel, positioning_dsp, this, 0);
-	}
+	// Still under the graph lock, which a detach clears env under (see detach_begin()): checked outside it, a close() on another thread could detach the sound between the check and the calls below, which then used the source the environment's thread released and an env cleared to NULL.
 	if (source && env) { // env is cleared as a detach starts, before the environment's thread lets go of the source.
 		IPLSimulationInputs inputs{};
 		inputs.flags = IPLSimulationFlags(IPL_SIMULATIONFLAGS_DIRECT | IPL_SIMULATIONFLAGS_REFLECTIONS);
@@ -2012,6 +2025,7 @@ BOOL sound_base::set_position(float listener_x, float listener_y, float listener
 		inputs.occlusionType = IPL_OCCLUSIONTYPE_RAYCAST;
 		iplSourceSetInputs(source, IPL_SIMULATIONFLAGS_DIRECT, &inputs); // The direct simulation's, which update() runs on this thread; the reflections', which the environment's thread runs, are given there. A commit here, as there was, could come while its reflections ran, which Steam Audio doesn't allow, and inputs need none.
 		env->set_source_position(this, sound_x, sound_y, sound_z);
+	}
 	}
 	return TRUE;
 }

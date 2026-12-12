@@ -102,6 +102,8 @@ public:
 	legacy_sound* new_sound();
 	bool attach(sound_base* s);
 	bool detach(sound_base* s);
+	bool detach_begin(sound_base* s);
+	void detach_finish(sound_base* s);
 	void _detach_all();
 	void update();
 	void background_update(); // Runs on an internal thread, where as update is called by the user.
