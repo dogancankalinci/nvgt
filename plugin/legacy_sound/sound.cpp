@@ -235,7 +235,11 @@ public:
 		thread_mutex_lock(mtx);
 	}
 	~lock_mutex() {
-		thread_mutex_unlock(mtx);
+		unlock();
+	}
+	void unlock() { // Early, once.
+		if (mtx) thread_mutex_unlock(mtx);
+		mtx = NULL;
 	}
 };
 
@@ -1885,7 +1889,7 @@ BOOL legacy_sound::close() {
 	if (script_stream) script_stream->detached.store(true);
 	if (channel) {
 		stop();
-		thread_mutex_lock(&close_mutex);
+		lock_mutex closing(&close_mutex); // Let go of on every way out: locked and unlocked by hand, a throw between, as on running out of memory queueing the streams for the reaper, left it locked, and the next read or close waited for good.
 		HSTREAM dead_mixer = 0;
 		if (output_mixer) {
 			// Detaching from the parent mixer is what actually silences the sound, and BASSmix
@@ -1920,7 +1924,7 @@ BOOL legacy_sound::close() {
 		unregister_hstream(store_channel);
 		store_channel = NULL; // that node is freed now: leaving the pointer behind lets a close() landing before the next postload re-registers free the very same node a second time, which corrupts the heap and takes down some later, unrelated free()
 		channel = 0;
-		thread_mutex_unlock(&close_mutex);
+		closing.unlock();
 		length = 0;
 		memset(&channel_info, 0, sizeof(BASS_CHANNELINFO));
 		loaded_filename = "";
