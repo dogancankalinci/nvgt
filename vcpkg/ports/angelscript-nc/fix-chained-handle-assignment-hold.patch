@@ -1,0 +1,43 @@
+diff --git a/sdk/angelscript/source/as_compiler.cpp b/sdk/angelscript/source/as_compiler.cpp
+--- a/sdk/angelscript/source/as_compiler.cpp
++++ b/sdk/angelscript/source/as_compiler.cpp
+@@ -10720,7 +10720,26 @@
+ 
+ 			PerformAssignment(&lctx->type, &rctx->type, &ctx->bc, opNode);
+ 
+-			ReleaseTemporaryVariable(rctx->type, &ctx->bc);
++			// ALTERED: handle safety (see asSetScriptHandleSafety): the handle left on the stack is the expression's value, which a
++			// chained assignment (@a = @g.h = C()) copies and a member use ((@g = C()).f()) holds after this. Released here, the
++			// temporary that held the object let go of its reference before that: the object was held only by the lvalue, a handle
++			// another thread could replace, which freed it before the copy took its reference (a use after free in its AddRef). Such a
++			// temporary is released as the holds made for handle safety are, once the value has been copied out or at the end of the
++			// statement (see ReleaseHandleHolds). The lvalue holds the object too, so that later release only lowers its count, unless
++			// the statement has let go of the lvalue's object meanwhile. One stored in a local variable, which no other thread can
++			// replace, is released here as before.
++			if( rctx->type.isTemporary && noHandleHolds == 0 && !lctx->type.isVariable )
++			{
++				asSDeferredParam deferred;
++				deferred.origExpr = 0;
++				deferred.argInOutFlags = asTM_INREF;
++				deferred.argNode = 0;
++				deferred.argType = rctx->type;
++				deferred.isHandleHold = true;
++				ctx->deferredParams.PushLast(deferred);
++			}
++			else
++				ReleaseTemporaryVariable(rctx->type, &ctx->bc);
+ 
+ 			ctx->type = lctx->type;
+ 
+diff --git a/sdk/tests/test_feature/source/test_saveload.cpp b/sdk/tests/test_feature/source/test_saveload.cpp
+--- a/sdk/tests/test_feature/source/test_saveload.cpp
++++ b/sdk/tests/test_feature/source/test_saveload.cpp
+@@ -2620,7 +2620,7 @@
+ 		// ALTERED: the bytecode keeps the same size and zeroes, but a value object constructed from arguments is marked as initialized
+ 		// right after its constructor's call, before the temporaries of the arguments are released (`string s = ARRAYTOHEX(...)`
+ 		// in main), which moves that mark in the saved object variable info (fix-init-before-argument-release)
+-		if( crc32 != 0x67A00E10) // ALTERED: handle safety (fix-handle-use-across-threads): was 0x5FD17A2C
++		if( crc32 != 0xEECBD5B1) // ALTERED: handle safety (fix-handle-use-across-threads): was 0x5FD17A2C; (fix-chained-handle-assignment-hold): was 0x67A00E10
+ 		{
+ 			PRINTF("The saved byte code has different checksum than the expected. Got 0x%X\n", crc32);
+ 			TEST_FAILED;
