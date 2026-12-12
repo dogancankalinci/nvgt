@@ -820,7 +820,18 @@ bool legacy_pack::stream_seek_script(unsigned int idx, int offset, int origin) {
 	pack_stream* stream = find_stream(idx);
 	if (!stream)
 		return false;
-	return stream_seek(stream, offset, origin);
+	// In 32-bit unsigned arithmetic, as a script's seeks always were: SEEK_SET takes any offset below the item's size, past 2 GB too, and a SEEK_CUR move wraps, so that one whose wrapped target lies inside the item lands there (signed, as stream_seek() takes it for BASS, both were refused in items over 2 GB). SEEK_END with a negative offset reaches back from the end.
+	unsigned int base;
+	if (origin == SEEK_SET)
+		base = 0;
+	else if (origin == SEEK_CUR)
+		base = stream->offset;
+	else if (origin == SEEK_END)
+		base = stream->filesize;
+	else
+		return false;
+	const unsigned int target = base + (unsigned int)offset;
+	return target < stream->filesize && stream_seek(stream, (long long)target, SEEK_SET);
 }
 
 bool pack_set_global_identifier(const std::string& identifier) {
