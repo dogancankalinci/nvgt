@@ -1300,10 +1300,11 @@ struct air_absorption_state {
 		for (unsigned int b = 0; b < BANDS; b++) g[b] = std::exp(-p.coefficients[b] * p.distance);
 	}
 	void design(const params &p, unsigned int set) {
-		double g[BANDS], loudest = 0.0;
-		band_gains(p, g);
-		for (double v : g) loudest = std::max(loudest, v);
-		for (double &v : g) v = loudest > 0.0 ? std::max(v / loudest, 0.0625) : 1.0;
+		// Each band against the loudest in the log domain, exp(-c * d) / exp(-c_min * d) as exp(-(c - c_min) * d): divided as gains, every band underflowed to 0 past some 10^7 units, and the bands went flat, the farthest sounds losing all their darkening. The same wherever nothing underflows.
+		double g[BANDS], exponent[BANDS], top = -std::numeric_limits<double>::infinity();
+		for (unsigned int b = 0; b < BANDS; b++) top = std::max(top, exponent[b] = -p.coefficients[b] * p.distance);
+		const double loudest = std::exp(top);
+		for (unsigned int b = 0; b < BANDS; b++) g[b] = std::isfinite(top) ? std::max(std::exp(exponent[b] - top), 0.0625) : 1.0;
 		const double center = std::sqrt(800.0 * 8000.0);
 		coefs[set][0] = design_biquad(biquad_type::lowshelf, 800.0, 0.7071067811865476, 20.0 * std::log10(g[0]), sr);
 		coefs[set][1] = design_biquad(biquad_type::peaking, center, center / (8000.0 - 800.0), 20.0 * std::log10(g[1]), sr);
