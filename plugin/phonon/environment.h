@@ -178,7 +178,13 @@ public:
 			hrtf_settings.volume = 1.0f;
 			context->createHRTF(&audio_settings, &hrtf_settings, hrtf.put());
 		}
-		listener_group.send.allocate(context, 1, audio_settings.frameSize);
+		// Neither checked before, so that a failure, as on running out of memory, left the decoding effects made later with no HRTF and clear() writing to a buffer never allocated: refused as the environment's other failures are, with what was taken given back, as the destructor doesn't run.
+		if (!hrtf || !listener_group.send.allocate(context, 1, audio_settings.frameSize)) {
+			hrtf.reset();
+			context->release();
+			engine->release();
+			throw runtime_error("the environment's HRTF or buffers could not be created");
+		}
 		listener_group.send.clear();
 	}
 	~environment_core() {
