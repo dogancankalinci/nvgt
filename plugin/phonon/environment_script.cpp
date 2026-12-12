@@ -32,6 +32,20 @@ public:
 	void update_attachment(reverb3d* verb, audio_node* attachment, const audio_spatialization_parameters& params) override { if (environment_source* s = environment_source::from_node(attachment)) s->update_position(params); }
 };
 
+// A sound's or mixer's method called as a script calls it, through NVGT's registration of it, which holds the node's lock for scripts' calls (api_call() in NVGT's sound.cpp) and, on an audio thread, refuses when it can't have it in time: called directly, it ran beside another thread's close() or load() of the same sound, which free and replace what it reads, and blocked a processing callback behind them. -1 where it can't be called so, outside a script call or where the method isn't found, for the caller to call it directly as before; 0 where the call failed; 1 once take() had its result.
+template <class set_args, class take_result> static int call_as_script(mixer* m, const char* name, set_args args, take_result take) {
+	asIScriptContext* ctx = asGetActiveContext();
+	if (!ctx) return -1;
+	sound* snd = dynamic_cast<sound*>(m);
+	asITypeInfo* type = ctx->GetEngine()->GetTypeInfoByName(snd ? "sound" : "mixer");
+	asIScriptFunction* method = type ? type->GetMethodByName(name) : nullptr;
+	if (!method || ctx->PushState() < 0) return -1;
+	const bool done = ctx->Prepare(method) >= 0 && ctx->SetObject(snd ? static_cast<void*>(snd) : static_cast<void*>(m)) >= 0 && args(ctx) && ctx->Execute() == asEXECUTION_FINISHED;
+	if (done) take(ctx);
+	ctx->PopState();
+	return done ? 1 : 0;
+}
+
 // The script facing environment, sound_environment to scripts. Its C++ name isn't that because legacy_sound has a class of that name: linked together the two collide, and loaded together one can run the other's methods.
 class phonon_environment {
 	atomic<int> refcount = 1;
@@ -79,12 +93,22 @@ public:
 		return true;
 	}
 	CScriptHandle get_raycaster() const { return raycaster; }
+	// Whether a sound's or mixer's reverb3d is this environment's, read as a script reads it (see call_as_script()).
+	bool uses_this(mixer* m) const {
+		reverb3d* current = nullptr;
+		if (call_as_script(m, "get_reverb3d", [](asIScriptContext*) { return true; }, [&](asIScriptContext* c) { current = static_cast<reverb3d*>(c->GetReturnObject()); }) < 0) return m->get_reverb3d() == verb;
+		return current == verb; // Only compared, which the context's reference covers until it is popped.
+	}
 	bool attach(mixer* m) {
 		if (!m) return false;
-		m->set_reverb3d_at(verb, prepan); // Before panning so that the sound reaching the source node is the sound itself.
-		return m->get_reverb3d() == verb;
+		// Before panning so that the sound reaching the source node is the sound itself.
+		if (call_as_script(m, "set_reverb3d_at", [&](asIScriptContext* c) { return c->SetArgObject(0, verb) >= 0 && c->SetArgDWord(1, prepan) >= 0; }, [](asIScriptContext*) {}) < 0) m->set_reverb3d_at(verb, prepan);
+		return uses_this(m);
 	}
-	void detach(mixer* m) { if (m && m->get_reverb3d() == verb) m->set_reverb3d(nullptr); }
+	void detach(mixer* m) {
+		if (!m || !uses_this(m)) return;
+		if (call_as_script(m, "set_reverb3d", [](asIScriptContext* c) { return c->SetArgObject(0, nullptr) >= 0; }, [](asIScriptContext*) {}) < 0) m->set_reverb3d(nullptr);
+	}
 	sound* new_sound() {
 		sound* s = core->engine->new_sound();
 		if (s) attach(s);
@@ -96,9 +120,17 @@ public:
 		return m;
 	}
 	environment_source* get_source(mixer* m) const {
-		if (!m || m->get_reverb3d() != verb) return nullptr;
-		environment_source* s = environment_source::from_node(m->get_reverb3d_attachment());
+		if (!m || !uses_this(m)) return nullptr;
+		// With a reference, taken under the node's lock: taken bare, another thread's set_reverb3d() or close() could free the attachment before its source was referenced.
+		audio_node* attachment = nullptr;
+		const int called = call_as_script(m, "get_reverb3d_attachment", [](asIScriptContext*) { return true; }, [&](asIScriptContext* c) {
+			attachment = static_cast<audio_node*>(c->GetReturnObject());
+			if (attachment) attachment->duplicate();
+		});
+		if (called < 0 && (attachment = m->get_reverb3d_attachment())) attachment->duplicate();
+		environment_source* s = environment_source::from_node(attachment);
 		if (s) s->duplicate();
+		if (attachment) attachment->release();
 		return s;
 	}
 	// Probes and baking. Probes mark places the listener can be, and baking simulates ahead of time the reverb at each of them and the paths sound can take between them, so that the listener's reverb is looked up rather than simulated and sounds can be heard around obstacles. Changing the probes discards baked data.
