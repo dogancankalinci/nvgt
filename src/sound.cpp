@@ -5864,7 +5864,9 @@ public:
 		if (!(ma_flags & MA_SOUND_FLAG_UNKNOWN_LENGTH) && (whole_in_pages || buffered && !resource_cached(manager, triplet))) {
 			bool length_impossible = false;
 			ma_uint32 own_rate = native_sample_rate(triplet, buffered? &length_impossible : nullptr);
-			if (!whole_in_pages && own_rate && own_rate < min_sample_rate) {
+			// Refused below min_sample_rate only where the engine's rate is more than 48 times the source's, the ratio the user's rule set ("Oranı 48'le sınırla"), as 384 kHz is to 8 kHz: refused whatever the engine's rate (7ab84e9a), a source of 918 to 999 Hz under a 44.1 kHz engine, which decoded no larger than that rule lets one, no longer loaded.
+			const ma_uint32 decoded_rate = manager->config.decodedSampleRate;
+			if (!whole_in_pages && own_rate && own_rate < min_sample_rate && (!decoded_rate || (ma_uint64)own_rate * (ma_standard_sample_rate_max / ma_standard_sample_rate_8000) < decoded_rate)) {
 				let_go_of_buffer_name(manager, triplet);
 				g_sound_service->cleanup_triplet(triplet);
 				g_soundsystem_last_error = MA_FORMAT_NOT_SUPPORTED;
