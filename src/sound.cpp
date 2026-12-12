@@ -7161,7 +7161,20 @@ float get_sound_master_volume() {
 	const float db = ma_volume_linear_to_db(ma_engine_get_volume(engine->get_ma_engine()));
 	return db >= -100? db : -100; // As quiet as it can be set, also for a volume of 0 set on the engine itself, which is -inf dB, outside the range it is read in.
 }
-audio_engine* get_sound_default_engine() { return acquire_default_engine(); } // The reference goes to the script.
+// The reference goes to the script. Null, as it always read, once the sound system has shut down, and after the first failure to build the default engine, which throws: the build is tried anew on each read, and a later one that succeeds gives the engine. Throwing on every read, as 02554ddf and 1f6a8a37 made it, broke scripts that checked it for null; the calls that went on to use a null engine are refused as before.
+static std::atomic<bool> g_default_engine_read_failed{false};
+audio_engine* get_sound_default_engine() {
+	if (g_soundsystem_shut_down.test() && !g_soundsystem_ready.test()) { // Ready again only when a script gave its own engine after shutdown, which it reads back.
+		g_soundsystem_last_error = MA_INVALID_OPERATION;
+		return nullptr;
+	}
+	try {
+		return acquire_default_engine();
+	} catch (...) {
+		if (!g_default_engine_read_failed.exchange(true)) throw;
+		return nullptr;
+	}
+}
 // Whether there is a default engine, starting the sound system to build it if need be; unlike sound_default_engine, it reports one that can't be built, as on a machine without an output device, rather than throwing.
 bool get_sound_system_available() {
 	try {
@@ -7188,10 +7201,7 @@ void set_sound_default_engine(audio_engine* engine) {
 			g_soundsystem_last_error = MA_BUSY;
 			return;
 		}
-		if (g_soundsystem_shut_down.test()) { // Which a script thread still running at shutdown could otherwise mark ready again.
-			engine->release();
-			throw_refusal(MA_INVALID_OPERATION, "the sound system has shut down");
-		}
+		// After shutdown too, as it always was: a script thread still running then can give its own engine, which sounds it makes afterwards use, as they could before 1d851a0c made this throw. The engine lives on to the process's exit, as an engine let go of after shutdown does (see audio_engine_impl::release()); init_sound() still refuses to build a default engine then.
 		{
 			std::lock_guard<std::mutex> pointer_lock(g_audio_engine_mutex);
 			old = g_audio_engine;
@@ -7200,6 +7210,7 @@ void set_sound_default_engine(audio_engine* engine) {
 		g_soundsystem_ready.test_and_set(); // The script's engine is the default now, possibly before init_sound() ever built one, which it then doesn't do over it.
 	}
 	if (old) old->release(); // After the lock: destroying the engine waits for its processing callback, which can be asking for the default engine.
+	if (g_soundsystem_shut_down.test()) return; // The sweeper of lent engines has stopped (see uninit_sound()).
 	let_go_of_plugin_lent_engines(engine); // The one a plugin was lent, now or once its second is up (see nvgt_plugin.cpp), rather than only on the plugin's next call, which can be never.
 }
 // Whether PCM of this size fits a RIFF chunk's 32-bit size, as pcm_to_wav() writes it; MA_TOO_BIG otherwise, which the sum of its sizes wrapped to a few bytes in, failing as a bad file.
