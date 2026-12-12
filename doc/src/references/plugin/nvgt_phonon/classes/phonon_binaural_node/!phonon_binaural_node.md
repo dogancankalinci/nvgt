@@ -6,13 +6,13 @@ An audio node that positions its input sound in a direction around the listener 
 ## Arguments:
 * audio_engine@ engine: the engine the node belongs to.
 * int channels: the number of channels of input, either 1 or 2. Stereo input is downmixed in the same way a mono input is positioned.
-* int sample_rate: the sample rate of the audio passing through the node, normally that of the engine.
-* int frame_size = 0: the number of frames Steam Audio processes at once, or 0 for the default.
+* int sample_rate: not used; the node always works at the engine's sample rate.
+* int frame_size = 0: not used; Steam Audio always processes the frames the HRTF was made for at once.
 
 ## Remarks:
 An exception is thrown if channels is not 1 or 2, or if Steam Audio could not be initialized.
 
-The node has 1 input bus and 1 output bus, accessible with the `node` property (or by passing the object where an audio_node is expected), and should be connected between a sound and the engine's endpoint with the attach_output_bus method of audio nodes. Its output is always stereo, with the left and right channels in the engine's first 2 channels.
+The node has 1 input bus and 1 output bus, accessible with the `node` property (or by passing the object where an audio_node is expected), and should be connected between a sound and the engine's endpoint with the attach_output_bus method of audio nodes. Its output is stereo, with the left and right channels in the engine's first 2 channels and any further channels silent; in a mono engine the two are mixed into its one channel.
 
 ## Example:
 ```

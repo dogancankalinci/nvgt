@@ -25,14 +25,26 @@ using namespace std;
 int g_phonon_hrtf_panner = -1, g_phonon_attenuator = -1;
 
 // The context and HRTF a node uses, with references of its own, which it keeps past phonon_shutdown(): called while the audio thread still processes nodes, as of a sound left playing as the program ends, it left that thread a null context and an HRTF let go of. After a successful phonon_init().
+// Made for an engine, the HRTF and settings are at that engine's sample rate: the shared HRTF, made at the rate of the engine Steam Audio was started with, gave another engine's sounds an HRTF of the wrong rate, as environment_core makes one of its own for.
 struct phonon_hold {
 	ipl_ref<api::IContext> context;
 	ipl_ref<api::IHRTF> hrtf;
-	phonon_hold() {
+	IPLAudioSettings settings; // The engine's sample rate, Steam Audio's frame size.
+	explicit phonon_hold(audio_engine* engine = nullptr) {
 		context.reset(phonon_context_retained());
 		if (!context.get()) throw runtime_error("Steam Audio was shut down");
-		hrtf.reset(phonon_hrtf_retained());
-		if (!hrtf.get()) throw runtime_error("Steam Audio was shut down");
+		settings = phonon_audio_settings();
+		if (engine) settings.samplingRate = (IPLint32)engine->get_sample_rate();
+		if (settings.samplingRate == phonon_audio_settings().samplingRate) {
+			hrtf.reset(phonon_hrtf_retained());
+			if (!hrtf.get()) throw runtime_error("Steam Audio was shut down");
+		}
+		else {
+			IPLHRTFSettings hrtf_settings{};
+			hrtf_settings.type = IPL_HRTFTYPE_DEFAULT; // As the shared one is made (see phonon_init()).
+			hrtf_settings.volume = 1.0f;
+			if (context->createHRTF(&settings, &hrtf_settings, hrtf.put()) != IPL_STATUS_SUCCESS || !hrtf.get()) throw runtime_error("Steam Audio's HRTF could not be made at the engine's sample rate");
+		}
 	}
 };
 
@@ -43,9 +55,9 @@ class phonon_panner : public audio_plugin_spatializer_component_interface {
 	IPLBinauralEffectParams effect_params{};
 	ipl_buffer input, output;
 public:
-	phonon_panner(audio_engine* engine) {
+	phonon_panner(audio_engine* engine) : phonon(engine) {
 		api::IContext* ctx = phonon.context.get();
-		IPLAudioSettings settings = phonon_audio_settings();
+		IPLAudioSettings settings = phonon.settings;
 		IPLBinauralEffectSettings effect_settings{reinterpret_cast<IPLHRTF>(phonon.hrtf.get())};
 		if (ctx->createBinauralEffect(&settings, &effect_settings, effect.put()) != IPL_STATUS_SUCCESS) throw runtime_error("Failed to create binaural effect");
 		if (!input.allocate(ctx, engine->get_channels(), settings.frameSize) || !output.allocate(ctx, 2, settings.frameSize)) throw runtime_error("Failed to allocate audio buffers");
@@ -93,6 +105,7 @@ public:
 	phonon_attenuator(audio_engine* engine) {
 		api::IContext* ctx = phonon.context.get();
 		IPLAudioSettings settings = phonon_audio_settings();
+		settings.samplingRate = (IPLint32)engine->get_sample_rate(); // The engine's, as for the panner: air absorption's filters are made for the rate.
 		IPLDirectEffectSettings effect_settings{engine->get_channels()};
 		if (ctx->createDirectEffect(&settings, &effect_settings, effect.put()) != IPL_STATUS_SUCCESS) throw runtime_error("Failed to create direct effect");
 		if (!input.allocate(ctx, engine->get_channels(), settings.frameSize) || !output.allocate(ctx, engine->get_channels(), settings.frameSize)) throw runtime_error("Failed to allocate audio buffers");
@@ -139,10 +152,10 @@ public:
 	phonon_binaural_node(audio_engine* engine, int channels, int sample_rate, int frame_size) : input_channels(channels) {
 		if (channels < 1 || channels > 2) throw invalid_argument("phonon_binaural_node only supports mono and stereo input");
 		if (!phonon_init()) throw runtime_error("Steam Audio could not be initialized");
-		phonon = make_unique<phonon_hold>();
+		phonon = make_unique<phonon_hold>(engine);
 		api::IContext* ctx = phonon->context.get();
 		// The HRTF's own settings, whatever sample_rate and frame_size say: Steam Audio applied the HRTF, made for blocks of SOUNDSYSTEM_FRAMESIZE frames, at the frame size given, which past it made the output wrong, then garbage at many times full scale, and at 65536 crashed; the sample rate changed nothing.
-		settings = phonon_audio_settings();
+		settings = phonon->settings; // At the engine's sample rate.
 		IPLBinauralEffectSettings effect_settings{reinterpret_cast<IPLHRTF>(phonon->hrtf.get())};
 		if (ctx->createBinauralEffect(&settings, &effect_settings, effect.put()) != IPL_STATUS_SUCCESS || !input.allocate(ctx, channels, settings.frameSize) || !output.allocate(ctx, 2, settings.frameSize)) throw runtime_error("phonon_binaural_node was not created");
 		node = nvgt_audio_plugin_node_create(this, 1, 1, 0, engine);
@@ -169,7 +182,8 @@ public:
 			}
 			effect->apply(&params, &input.b, &output.b);
 			float* out = frames_out[0] + offset * engine_channels;
-			for (unsigned int i = 0; i < n; i++) for (unsigned int c = 0; c < engine_channels; c++) out[i * engine_channels + c] = c < 2 ? output.b.data[c][i] : 0.0f;
+			if (engine_channels == 1) for (unsigned int i = 0; i < n; i++) out[i] = (output.b.data[0][i] + output.b.data[1][i]) * 0.5f; // Both ears, as the input was downmixed: the left one alone lost half of what the node made.
+			else for (unsigned int i = 0; i < n; i++) for (unsigned int c = 0; c < engine_channels; c++) out[i * engine_channels + c] = c < 2 ? output.b.data[c][i] : 0.0f;
 		}
 	}
 	void set_direction(float x, float y, float z, float distance) {
