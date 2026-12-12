@@ -26,11 +26,13 @@ static IPLAudioSettings g_audio_settings{44100, SOUNDSYSTEM_FRAMESIZE};
 static api::IContext* g_context = nullptr;
 static api::IHRTF* g_hrtf = nullptr;
 static std::mutex g_init_mutex;
+static bool g_shut_down = false; // Once NVGT shut down: script threads still running then made a new context, which nothing released.
 
 audio_engine* phonon_default_engine() { return nvgt_get_default_audio_engine(); }
 bool phonon_init() { // Creates the context and default HRTF on first use, as the default audio engine's sample rate is only known once sound is initialized.
 	std::lock_guard<std::mutex> l(g_init_mutex);
 	if (g_context) return true;
+	if (g_shut_down) return false;
 	audio_engine* engine = phonon_default_engine();
 	if (!engine) return false;
 	g_audio_settings = {(IPLint32)engine->get_sample_rate(), SOUNDSYSTEM_FRAMESIZE};
@@ -49,8 +51,15 @@ bool phonon_init() { // Creates the context and default HRTF on first use, as th
 	g_context = ctx;
 	return true;
 }
-api::IContext* phonon_context() { return g_context; }
-api::IHRTF* phonon_hrtf() { return g_hrtf; }
+// With a reference the caller lets go of, taken under the lock phonon_shutdown() releases them under, or null once it did: read bare and retained after, they could be released between.
+api::IContext* phonon_context_retained() {
+	std::lock_guard<std::mutex> l(g_init_mutex);
+	return g_context ? g_context->retain() : nullptr;
+}
+api::IHRTF* phonon_hrtf_retained() {
+	std::lock_guard<std::mutex> l(g_init_mutex);
+	return g_hrtf ? g_hrtf->retain() : nullptr;
+}
 const IPLAudioSettings& phonon_audio_settings() { return g_audio_settings; }
 
 static bool steam_audio_is_shared_library() { // Whether Steam Audio was linked as a shared library that must ship with a compiled game, rather than statically.
@@ -73,6 +82,7 @@ static void phonon_shutdown() { // Objects still holding references keep the con
 	if (g_context) g_context->release();
 	g_hrtf = nullptr;
 	g_context = nullptr;
+	g_shut_down = true;
 }
 
 plugin_main(nvgt_plugin_shared* shared) {

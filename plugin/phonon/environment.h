@@ -166,12 +166,12 @@ public:
 	chrono::steady_clock::time_point last_reflections, last_pathing;
 	bool shut_down = false;
 
-	environment_core(audio_engine* e) : engine(e), context(phonon_context()), channels(e->get_channels()) {
+	environment_core(audio_engine* e) : engine(e), context(phonon_context_retained()), channels(e->get_channels()) {
+		if (!context) throw runtime_error("Steam Audio was shut down");
 		engine->duplicate();
-		context->retain();
 		audio_settings = {(IPLint32)engine->get_sample_rate(), SOUNDSYSTEM_FRAMESIZE};
 		threads = max(1, (int)thread::hardware_concurrency() / 2);
-		if (phonon_audio_settings().samplingRate == audio_settings.samplingRate) hrtf.reset(phonon_hrtf()->retain());
+		if (phonon_audio_settings().samplingRate == audio_settings.samplingRate) hrtf.reset(phonon_hrtf_retained());
 		else {
 			IPLHRTFSettings hrtf_settings{};
 			hrtf_settings.type = IPL_HRTFTYPE_DEFAULT;

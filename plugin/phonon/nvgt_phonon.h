@@ -61,8 +61,8 @@ inline IPLSpeakerLayout speaker_layout_for_channels(int channels) {
 
 // The plugin's Steam Audio context and default HRTF, created when the plugin is loaded for the default audio engine's sample rate.
 bool phonon_init();
-api::IContext* phonon_context();
-api::IHRTF* phonon_hrtf();
+api::IContext* phonon_context_retained();
+api::IHRTF* phonon_hrtf_retained();
 const IPLAudioSettings& phonon_audio_settings();
 audio_engine* phonon_default_engine();
 

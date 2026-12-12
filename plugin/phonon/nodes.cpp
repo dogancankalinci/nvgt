@@ -29,8 +29,10 @@ struct phonon_hold {
 	ipl_ref<api::IContext> context;
 	ipl_ref<api::IHRTF> hrtf;
 	phonon_hold() {
-		context.reset(phonon_context()->retain());
-		hrtf.reset(phonon_hrtf()->retain());
+		context.reset(phonon_context_retained());
+		if (!context.get()) throw runtime_error("Steam Audio was shut down");
+		hrtf.reset(phonon_hrtf_retained());
+		if (!hrtf.get()) throw runtime_error("Steam Audio was shut down");
 	}
 };
 
