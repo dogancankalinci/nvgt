@@ -2428,7 +2428,16 @@ public:
 		audio_spatialization_parameters params;
 		if (impl && spatial_parameters(params)) {
 			impl->process(params, frames_in, frame_count_in, frames_out, frame_count_out);
-			if (attenuates && !(cones.at(1) && params.cone_volume == 1)) cones.apply(frames_out[0], frames_out[0], min(*frame_count_in, *frame_count_out), params.cone_volume);
+			if (attenuates) {
+				// The cones' gain as the built-in attenuators combine it (see volume_with_cones()): with the distance's volume, clamped to min_volume and max_volume once. The plugin applied its attenuation function's volume, which is clamped alone, so the gain given here is what turns that into the combined one: multiplied after the clamp, a cone took the volume below min_volume, and past max_volume it wasn't held under it, unlike the built-in attenuators the plugin's stands in for.
+				audio_spatialization_parameters unclamped = params;
+				unclamped.min_volume = 0;
+				unclamped.max_volume = INFINITY;
+				const float applied = get_audio_attenuation(params.attenuator, params, params.listener_distance);
+				const float combined = clamp_volume(get_audio_attenuation(params.attenuator, unclamped, params.listener_distance) * params.cone_volume, params.min_volume, params.max_volume);
+				const float factor = applied > 0 && std::isfinite(combined / applied)? combined / applied : params.cone_volume;
+				if (!(cones.at(1) && factor == 1)) cones.apply(frames_out[0], frames_out[0], min(*frame_count_in, *frame_count_out), factor);
+			}
 		} else ma_copy_pcm_frames(frames_out[0], frames_in[0], min(*frame_count_in, *frame_count_out), ma_format_f32, get_engine()->get_channels());
 	}
 };
