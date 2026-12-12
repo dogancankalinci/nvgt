@@ -15,6 +15,8 @@
 #include <scripthandle.h>
 #include <string>
 #include "environment.h"
+#include <cmath>
+static bool finite_vector(const vector3& v) { return std::isfinite(v.GetX()) && std::isfinite(v.GetY()) && std::isfinite(v.GetZ()); }
 
 class environment_attachment_handler : public reverb3d_attachment_handler {
 	environment_core* core;
@@ -101,7 +103,7 @@ public:
 	}
 	// Probes and baking. Probes mark places the listener can be, and baking simulates ahead of time the reverb at each of them and the paths sound can take between them, so that the listener's reverb is looked up rather than simulated and sounds can be heard around obstacles. Changing the probes discards baked data.
 	unsigned int generate_probes(const vector3& minimum, const vector3& maximum, float spacing, float height) { // Places probes height meters above every floor within a box, spacing meters apart, returning how many were placed.
-		if (!core->provider || spacing <= 0.0f) return 0;
+		if (!core->provider || !(spacing > 0.0f) || !std::isfinite(spacing) || !std::isfinite(height) || !finite_vector(minimum) || !finite_vector(maximum)) return 0; // NaN passed the check before, and put every probe at NaN.
 		core->wait_until_idle();
 		if (!core->ensure_scene()) return 0;
 		ipl_ref<api::IProbeArray> array;
@@ -274,7 +276,7 @@ public:
 	bool get_pathing() const { return core->pathing; }
 	void set_pathing(bool v) { if (v != core->pathing) { core->pathing = v; core->rebuild_needed = true; } }
 	float get_pathing_level() const { return core->pathing_level; }
-	void set_pathing_level(float v) { core->pathing_level = max(0.0f, v); }
+	void set_pathing_level(float v) { if (v != INFINITY) core->pathing_level = max(0.0f, v); } // An infinite level, which made the output NaN where a sound was fully occluded (0 times infinity), is refused; NaN is taken as 0, as max() always did.
 	float get_pathing_simulation_time() const { return core->pathing_time; }
 	void update() { core->update(); }
 	reverb3d* get_reverb3d() const { return verb; }
@@ -295,7 +297,7 @@ public:
 	int get_reflection_rays() const { return core->rays; }
 	void set_reflection_rays(int v) { v = clamp(v, 1, 1 << 16); if (v != core->rays) { core->rays = v; core->rebuild_needed = true; } }
 	float get_reflection_duration() const { return core->duration; }
-	void set_reflection_duration(float v) { v = clamp(v, 0.1f, 10.0f); if (v != core->duration) { core->duration = v; core->rebuild_needed = true; } }
+	void set_reflection_duration(float v) { if (v != v) return; v = clamp(v, 0.1f, 10.0f); if (v != core->duration) { core->duration = v; core->rebuild_needed = true; } } // NaN, which clamp() passes and the simulator was then made with, crashed it; refused.
 	int get_reflection_order() const { return core->order; }
 	void set_reflection_order(int v) { v = clamp(v, 0, 3); if (v != core->order) { core->order = v; core->rebuild_needed = true; } }
 	int get_reflection_bounces() const { return core->bounces; }
@@ -313,22 +315,22 @@ public:
 	float get_hybrid_transition_time() const { return core->hybrid_transition_time; }
 	void set_hybrid_transition_time(float v) { core->hybrid_transition_time = max(0.0f, v); }
 	float get_hybrid_overlap() const { return core->hybrid_overlap; }
-	void set_hybrid_overlap(float v) { core->hybrid_overlap = clamp(v, 0.0f, 1.0f); }
+	void set_hybrid_overlap(float v) { if (v == v) core->hybrid_overlap = clamp(v, 0.0f, 1.0f); } // NaN, which clamp() passes, refused here and below.
 	bool get_use_listener_reverb() const { return core->use_listener_reverb; }
 	void set_use_listener_reverb(bool v) { core->use_listener_reverb = v; }
 	unsigned int get_active_reflection_groups() const { return core->active_groups; }
 	float get_reflection_group_size() const { return core->reflection_group_size; }
-	void set_reflection_group_size(float v) { core->reflection_group_size = clamp(v, 0.0f, 1000.0f); }
+	void set_reflection_group_size(float v) { if (v == v) core->reflection_group_size = clamp(v, 0.0f, 1000.0f); }
 	bool get_use_reflection_mixer() const { return core->use_reflection_mixer; }
 	void set_use_reflection_mixer(bool v) { core->use_reflection_mixer = v; }
 	bool get_binaural() const { return core->binaural; }
 	void set_binaural(bool v) { core->binaural = v; }
 	float get_reflections_width() const { return core->reflections_width; }
-	void set_reflections_width(float v) { core->reflections_width = clamp(v, 0.0f, 8.0f); }
+	void set_reflections_width(float v) { if (v == v) core->reflections_width = clamp(v, 0.0f, 8.0f); }
 	float get_reflections_highpass() const { return core->reflections_highpass; }
-	void set_reflections_highpass(float v) { core->reflections_highpass = clamp(v, 0.0f, core->audio_settings.samplingRate * 0.45f); }
+	void set_reflections_highpass(float v) { if (v == v) core->reflections_highpass = clamp(v, 0.0f, core->audio_settings.samplingRate * 0.45f); }
 	float get_reflections_level() const { return core->reflections_level; }
-	void set_reflections_level(float v) { core->reflections_level = max(0.0f, v); }
+	void set_reflections_level(float v) { if (v != INFINITY) core->reflections_level = max(0.0f, v); } // As the pathing level: infinity made every reflection NaN, which the reflection state then kept for good.
 };
 
 // Scripts can't implicitly convert a sound handle to a mixer handle, so the functions taking either are also registered for sounds.

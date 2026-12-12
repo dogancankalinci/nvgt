@@ -501,7 +501,7 @@ public:
 	bool get_apply_reflections() const { return apply_reflections; }
 	void set_apply_reflections(bool v) { apply_reflections = v; }
 	float get_reflections_level() const { return reflections_level; }
-	void set_reflections_level(float v) { reflections_level = max(0.0f, v); }
+	void set_reflections_level(float v) { if (v != INFINITY) reflections_level = max(0.0f, v); } // As the environment's: infinity made the reflections NaN for good.
 	int get_occlusion_type() const { return occlusion_type; }
 	void set_occlusion_type(int v) { occlusion_type = v == occlusion_volumetric ? occlusion_volumetric : occlusion_raycast; }
 	float get_occlusion_radius() const { return occlusion_radius; }
