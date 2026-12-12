@@ -3847,6 +3847,7 @@ template <class F> struct on_unwind {
 };
 struct held_sound : ma_sound {
 	std::atomic<float> pitch{1}; // The pitch the script set, which MiniAudio is given only held.
+	std::atomic<float> requested_pitch{1}; // The pitch as the script set it, before it was held, which get_pitch() reads back while the held one is still the one it made, as it read back what was set before 97c93dea held it.
 	float given = 1; // The pitch MiniAudio was last given; only the thread reading the engine uses it.
 	std::atomic<float> rate{1}; // The rate MiniAudio last applied, by which a group multiplies those of the nodes it reads (see downstream_rate()).
 	ma_resource_manager_data_stream* stream = nullptr; // The resource manager's stream the sound plays, if it plays one, set before the sound is attached (see held_sound_process()).
@@ -5141,11 +5142,14 @@ public:
 			g_soundsystem_last_error = MA_INVALID_ARGS;
 			return;
 		}
+		held(&*snd)->requested_pitch.store(ratio);
 		held(&*snd)->pitch.store(std::clamp(ratio, min_pitch_ratio, max_pitch_ratio)); // MiniAudio is given it held, by hold_rate().
 	}
 	float get_pitch() const override {
 		if (!snd) return NAN;
 		float pitch = held(&*snd)->pitch.load(); // The one set, rather than the one MiniAudio was given (see hold_rate()).
+		const float requested = held(&*snd)->requested_pitch.load();
+		if (std::clamp(requested, min_pitch_ratio, max_pitch_ratio) == pitch) pitch = requested; // As set, past the hold too, unless the pitch was changed since by other means.
 		return get_engine()->get_flags() & audio_engine::PERCENTAGE_ATTRIBUTES ? pitch * 100 : pitch;
 	}
 	void set_spatialization_enabled(bool enabled) override {
