@@ -1143,8 +1143,10 @@ struct jolt_character {
 	jolt_physics_world* world;
 	Ref<Character> character;
 	float max_separation_distance = 0.05f; // Passed to PostSimulation after each world update, contacts within this distance are considered for ground detection.
+	// The character is listed in its world first and holds the world last, once nothing can fail: a std::bad_alloc from the list (no memory
+	// left), which AngelScript turns into a script exception, left the world's reference taken and never let go of (the world was never
+	// freed), and the character's body in the physics system with the character gone.
 	jolt_character(jolt_physics_world* world, const Shape* shape, Vec3Arg up, RVec3Arg position, QuatArg rotation, float mass, float friction, ObjectLayer layer) : world(world) {
-		world->AddRef();
 		CharacterSettings settings;
 		settings.mShape = shape;
 		settings.mUp = up;
@@ -1153,10 +1155,16 @@ struct jolt_character {
 		settings.mFriction = friction;
 		settings.mLayer = layer;
 		lock_guard<mutex> lock(world->simulation_mutex); // See jolt_physics_world::simulation_mutex.
-		character = new Character(&settings, position, rotation, 0, &world->system);
+		world->characters.push_back(this);
+		try {
+			character = new Character(&settings, position, rotation, 0, &world->system);
+		} catch (...) {
+			world->characters.pop_back();
+			throw;
+		}
 		character->AddToPhysicsSystem(EActivation::Activate);
 		jolt_body_set_acoustically_transparent(world, character->GetBodyID(), true); // The listener and the character's own sounds are usually inside its shape.
-		world->characters.push_back(this);
+		world->AddRef();
 	}
 	~jolt_character() {
 		{
