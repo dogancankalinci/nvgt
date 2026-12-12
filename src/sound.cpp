@@ -1808,12 +1808,12 @@ public:
 		if (!src || in_use()) return refused_now(), 0;
 		ma_uint32 sample_rate = 0;
 		if ((g_soundsystem_last_error = ma_data_source_get_data_format(src->pDataSource, nullptr, nullptr, &sample_rate, nullptr, 0)) != MA_SUCCESS || !sample_rate) return 0;
-		if (!(ms > 0 && ms <= FLT_MAX)) { // Nothing to skip, or NaN or infinite, whose frame count no integer holds: those refused as seek_milliseconds() refuses them, rather than skipping nothing with success.
+		if (!(ms > 0)) { // Nothing to skip, or NaN, whose frame count no integer holds: refused as seek_milliseconds() refuses it, rather than skipping nothing with success. Infinity skips as far as any huge time does, capped below, as it skipped the whole source before 80dbb4d5.
 			if (!(ms <= 0)) g_soundsystem_last_error = MA_INVALID_ARGS;
 			return 0;
 		}
 		drop_pending_frames();
-		double frames = (double)ms / 1000 * sample_rate;
+		double frames = std::isinf(ms)? 9e18 : (double)ms / 1000 * sample_rate;
 		return skip_by_reading(frames_to_take(frames < 9e18? (unsigned long long)frames : 9000000000000000000ULL)) * 1000.0f / sample_rate;
 	}
 	bool seek_frames(unsigned long long frame_index) override {
@@ -1835,19 +1835,20 @@ public:
 		auto guard = lock_source();
 		if (!guard) return false;
 		if (!src || in_use()) return refused_now();
-		if (!(ms >= 0 && ms <= FLT_MAX)) { // Negative, infinite or not a number: MiniAudio turns it into a frame index near 2^64, or one no integer holds.
+		if (!(ms >= 0)) { // Negative or not a number: MiniAudio turns it into a frame index near 2^64, or one no integer holds. Infinity is past any frame count, as a huge time is (below).
 			g_soundsystem_last_error = MA_INVALID_ARGS;
 			return false;
 		}
 		ma_uint32 sample_rate = 0;
 		if ((g_soundsystem_last_error = ma_data_source_get_data_format(src->pDataSource, nullptr, nullptr, &sample_rate, nullptr, 0)) != MA_SUCCESS || !sample_rate) return false;
-		double frames = (double)ms / 1000 * sample_rate + 0.5; // To the nearest frame, in double so that a huge time can't overflow: cut down, as MiniAudio's seek to a second counts it, a cursor read in milliseconds and sought back walked backward.
-		if (frames >= 9e18) {
+		double frames = std::isinf(ms)? 9e18 : (double)ms / 1000 * sample_rate + 0.5; // To the nearest frame, in double so that a huge time can't overflow: cut down, as MiniAudio's seek to a second counts it, a cursor read in milliseconds and sought back walked backward.
+		const unsigned long long length = get_length_frames();
+		if (frames >= 9e18) { // Past any frame count: to the end, as a smaller time past it goes, for a source whose length is known; refused only where it isn't, as no frame can be sought then.
+			if (length) return seek_frames(length);
 			g_soundsystem_last_error = MA_INVALID_ARGS;
 			return false;
 		}
 		unsigned long long frame = (unsigned long long)frames;
-		const unsigned long long length = get_length_frames();
 		if (length && frame > length && get_length_milliseconds() >= ms) frame = length; // The length as get_length_milliseconds() gives it, whose float can round up past it, which was refused.
 		return seek_frames(frame);
 	}
