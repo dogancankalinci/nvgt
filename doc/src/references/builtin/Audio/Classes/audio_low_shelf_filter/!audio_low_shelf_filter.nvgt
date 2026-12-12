@@ -7,7 +7,7 @@
 		* double q = 0.707: how sharp the transition is, see `q`. The default gives a smooth, natural response.
 		* audio_engine@ engine = sound_default_engine: the engine to create the node in.
 	## Remarks:
-		A gain or slope the shelf can't be stable with at any frequency, or a value that isn't a number, is refused and the constructor throws, with SOUNDSYSTEM_LAST_ERROR set; a frequency the shelf can't be stable at, such as one at or above half the sample rate or very close to 0, is moved to a nearby frequency it is stable at, which frequency then reads, and setting frequency later does the same.
+		A gain or slope the shelf can't be stable with at any frequency, or a value that isn't a number, is refused and the constructor throws, with SOUNDSYSTEM_LAST_ERROR set; a frequency the shelf can't be stable at, such as one at or above half the sample rate or very close to 0, is moved to a nearby frequency it is stable at, which frequency then reads, and setting frequency later does the same. An infinite slope is taken at a gain of 0 dB: the shelf then passes the audio through unchanged, at any frequency.
 		This is an audio_node with one input and one output bus, and has all of the methods and properties of audio_node as well as the ones listed here. Its settings can be changed while audio is playing.
 		To create the filter in another engine while keeping the default q, name the engine argument, as in `audio_low_shelf_filter filter(200, 6, engine: my_engine);`.
 */

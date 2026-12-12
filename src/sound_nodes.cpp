@@ -95,15 +95,20 @@ static bool playable_node_gains(std::initializer_list<double> gains, bool negati
 	}
 	return true;
 }
-// Settings MiniAudio's filters and verblib take without a word but can't work with: a cutoff or center frequency at or past half the sample rate, a q of 0 or less or a gain beyond 100 dB either way made a filter's output NaN, which its state kept after a good value came back, and a delay's decay or a reverb's room size or damping past 1 made the output grow without bound. A frequency, gain or such a value out of range is taken as the nearest usable one (see clamped_gain() and usable_frequency()); a q of 0 or less, a frequency of 0 or less and settings no frequency makes stable are refused with MA_INVALID_ARGS, the node keeping what it had.
+// Settings MiniAudio's filters and verblib take without a word but can't work with: a cutoff or center frequency at or past half the sample rate, a q of 0 or less or a gain the filter can't take stably made a filter's output NaN, which its state kept after a good value came back, and a delay's decay or a reverb's room size or damping past 1 made the output grow without bound. A frequency, gain or such a value out of range is taken as the nearest usable one (see clamped_gain() and usable_frequency()); a q of 0 or less, a frequency of 0 or less and settings no frequency makes stable are refused with MA_INVALID_ARGS, the node keeping what it had.
 static bool node_value_in_range(bool in_range) {
 	if (!in_range) g_soundsystem_last_error = MA_INVALID_ARGS;
 	return in_range;
 }
-static bool q_in_range(double q) { return node_value_in_range(q > 0); }
-// A finite gain beyond 100 dB either way, or a delay's decay or a reverb's room size or damping outside 0 to 1, is taken as the nearest value in range, as NVGT takes a volume or pitch out of range, rather than refused, which kept the old setting or made a constructor throw.
-static double clamped_gain(double gain_db) { return std::clamp(gain_db, -100.0, 100.0); }
-static float clamped_unit(float value) { return std::clamp(value, 0.0f, 1.0f); }
+// An infinite q of a notch or peak filter, or an infinite slope of a shelf at 0 dB, makes MiniAudio's coefficients b equal to a, so that the filter passes its input through unchanged at any frequency: taken, as it always was, where 9659ced6 refused it for its infinity and the checks below for its poles on the unit circle, which the zeros cancel exactly. Only NaN is refused of a q.
+static bool q_number(double q) { return std::isnan(q)? node_value_in_range(false) : true; } // Also a pass filter's cutoff, which usable_frequency() then holds.
+static bool q_in_range(double q) { return node_value_in_range(q > 0 || std::isinf(q)); }
+// A delay's decay or a reverb's room size or damping out of the ranges below is taken as the nearest value in range, as NVGT takes a volume or pitch out of range, rather than refused, which kept the old setting or made a constructor throw.
+// Gains are no longer held to 100 dB either way: past it, a peak or shelf filter is often still stable (a peak at +150 dB, a low shelf at -300 dB), merely loud or a deep cut, and the stability tests below refuse the ones that aren't, as the user's rule has it. The values below are held only to where verblib's and MiniAudio's feedback stays under 1: a delay's decay from -1 to 1 (a negative one alternates its echoes and dies away as a positive one does), a reverb's room size from -6 to 1.07 (comb feedback 0.7 + 0.28 * size) and its damping from 0 to 1.25 (0.8 * damping), where 0 to 1 cut stable settings (6922a739 and the clamps after it).
+static double clamped_gain(double gain_db) { return gain_db; }
+static float clamped_decay(float value) { return std::clamp(value, -1.0f, 1.0f); }
+static float clamped_room_size(float value) { return std::clamp(value, -6.0f, 1.07f); }
+static float clamped_damping(float value) { return std::clamp(value, 0.0f, 1.25f); }
 // MiniAudio divides a biquad filter's coefficients by a0 and keeps them as floats, and one that wasn't finite there made the filter's output NaN for good, as above: a q so near 0 that sin(w) / 2q overflowed did that. At a frequency so low that w is tiny, the poles lie so close to 1 that rounding a1 and a2 to floats could put one outside the unit circle: below about 1.35 Hz at 48 kHz, about half the frequencies made the output grow from the first sample until it was infinite, then NaN for good. And a pole the rounding left just inside it, within a fraction of a hertz of 0 or of half the sample rate, no longer had its zeros cancel it, so the filter's own rounding was amplified to hundreds of times full scale. Settings are refused unless MiniAudio's coefficients, worked out as it does, all come out finite, and the float filter's poles, the roots of z^2 + a1 z + a2, both lie at least 1e-5 inside the unit circle.
 static constexpr double filter_pi = 3.14159265358979323846264; // MiniAudio's MA_PI_D.
 static bool biquad_in_range(double b0, double b1, double b2, double a0, double a1, double a2) {
@@ -130,15 +135,18 @@ static bool sections_in_range(pass_filter kind, double frequency, int order, ma_
 	return true;
 }
 static bool notch_in_range(double q, double frequency, ma_uint32 sample_rate) {
+	if (std::isinf(q)) return true; // Passes through (see q_number()).
 	double w = 2 * filter_pi * frequency / sample_rate, c = std::cos(w), a = std::sin(w) / (2 * q);
 	return biquad_in_range(1, -2 * c, 1, 1 + a, -2 * c, 1 - a);
 }
 static bool peak_in_range(double gain_db, double q, double frequency, ma_uint32 sample_rate) {
+	if (std::isinf(q)) return true; // Passes through at any finite gain (see q_number()).
 	double w = 2 * filter_pi * frequency / sample_rate, c = std::cos(w), a = std::sin(w) / (2 * q), A = std::pow(10.0, gain_db / 40);
 	return biquad_in_range(1 + (a * A), -2 * c, 1 - (a * A), 1 + (a / A), -2 * c, 1 - (a / A));
 }
 // A shelf filter's q is its slope S, which MiniAudio puts under a square root, sqrt((A + 1/A) * (1/S - 1) + 2) with A = 10^(gain/40): a slope above 1 makes that negative once the gain is far enough from 0, and the filter's output NaN for good, as above. The pair is refused while the root's argument isn't clearly above 0, so rounding can't take MiniAudio's below it, and the coefficients are then checked as the other filters' are.
 static bool shelf_in_range(bool high, double gain_db, double slope, double frequency, ma_uint32 sample_rate) {
+	if (std::isinf(slope)) return node_value_in_range(gain_db == 0); // Passes through at 0 dB (see q_number()); at any other gain its coefficients are NaN.
 	double A = std::pow(10.0, gain_db / 40), spread = (A + 1 / A) * (1 / slope - 1);
 	if (!node_value_in_range(spread + 2 > 1e-12 * (std::fabs(spread) + 2))) return false;
 	double w = 2 * filter_pi * frequency / sample_rate, s = std::sin(w), c = std::cos(w), a = s / 2 * std::sqrt(spread + 2), sqrtA = 2 * std::sqrt(A) * a;
@@ -146,8 +154,9 @@ static bool shelf_in_range(bool high, double gain_db, double slope, double frequ
 	return biquad_in_range(A * ((A + 1) - (A - 1) * c + sqrtA), 2 * A * ((A - 1) - (A + 1) * c), A * ((A + 1) - (A - 1) * c - sqrtA), (A + 1) + (A - 1) * c + sqrtA, -2 * ((A - 1) + (A + 1) * c), (A + 1) + (A - 1) * c - sqrtA);
 }
 // A cutoff or center frequency at or past half the sample rate, or so near it or 0 that rounding the filter's coefficients to floats would put a pole on or past the unit circle, is taken as a frequency near it at which the filter stays stable, rather than refused (found by halving from the middle of the band towards it, so below a few hertz, where rounding makes stability erratic, not always the nearest one): half the sample rate is the engine's, which is the output device's unless a script chose one, so a frequency that worked on one machine was refused on another, the filter keeping its old setting or not being made at all. 0 when there is none: the frequency was 0 or less, or the filter's other settings leave it unstable at any.
-template <class stable_at> static double usable_frequency(double frequency, ma_uint32 sample_rate, stable_at stable) {
+template <class stable_at> static double usable_frequency(double frequency, ma_uint32 sample_rate, stable_at stable, bool any_above_0 = false) {
 	if (!node_value_in_range(frequency > 0)) return 0;
+	if (any_above_0) return frequency; // A first-order low-pass filter, whose one pole, exp(-2 pi f / rate), stays inside the unit circle at any cutoff: taken as it is at or past half the sample rate too, as it always was (c422e4f9 moved it below).
 	double nyquist = sample_rate / 2.0, wanted = std::min(frequency, std::nextafter(nyquist, 0.0));
 	if (stable(wanted)) return wanted;
 	double good = nyquist / 2, bad = wanted; // Stable in the middle of the band if anywhere: rounding unsettles a filter near its edges.
@@ -631,7 +640,7 @@ class low_pass_filter_node_impl : public audio_node_impl, public virtual low_pas
 	public:
 	low_pass_filter_node_impl(double cutoff_frequency, unsigned int order, audio_engine* e) : fn(make_unique<ma_lpf_node>()), audio_node_impl(nullptr, e) {
 		if (order > MA_MAX_FILTER_ORDER) order = MA_MAX_FILTER_ORDER; // As MiniAudio's config takes it, before the checks: as an int, an order of 2^31 or more was negative and refused.
-		if (!finite_node_values({cutoff_frequency}) || !(cutoff_frequency = usable_frequency(cutoff_frequency, get_engine()->get_sample_rate(), [&](double f) { return sections_in_range(pass_filter::low, f, order, get_engine()->get_sample_rate()); }))) throw std::invalid_argument("filter setting out of range");
+		if (!q_number(cutoff_frequency) || !(cutoff_frequency = usable_frequency(cutoff_frequency, get_engine()->get_sample_rate(), [&](double f) { return sections_in_range(pass_filter::low, f, order, get_engine()->get_sample_rate()); }, order == 1))) throw std::invalid_argument("filter setting out of range");
 		cfg = ma_lpf_node_config_init(get_engine()->get_channels(), get_engine()->get_sample_rate(), cutoff_frequency, order);
 		if ((g_soundsystem_last_error = ma_lpf_node_init(ma_engine_get_node_graph(get_engine()->get_ma_engine()), &cfg, nullptr, &*fn)) != MA_SUCCESS) throw std::runtime_error("ma_low_pass_filter_node was not initialized");
 		node = (ma_node_base*)&*fn;
@@ -643,8 +652,8 @@ class low_pass_filter_node_impl : public audio_node_impl, public virtual low_pas
 		}
 	}
 	void set_cutoff_frequency(double freq) override {
-		if (!finite_node_values({freq})) return;
-		if (!(freq = usable_frequency(freq, cfg.lpf.sampleRate, [&](double f) { return sections_in_range(pass_filter::low, f, cfg.lpf.order, cfg.lpf.sampleRate); }))) return;
+		if (!q_number(freq)) return; // Only NaN: an infinite cutoff is taken as the highest usable one, as a huge finite one is, or as it is by a first-order low-pass filter (see usable_frequency()); 9659ced6 refused it, where a first-order section never made NaN from it.
+		if (!(freq = usable_frequency(freq, cfg.lpf.sampleRate, [&](double f) { return sections_in_range(pass_filter::low, f, cfg.lpf.order, cfg.lpf.sampleRate); }, cfg.lpf.order == 1))) return;
 		auto previous = cfg.lpf.cutoffFrequency;
 		cfg.lpf.cutoffFrequency = freq;
 		if ((g_soundsystem_last_error = ma_lpf_node_reinit(&cfg.lpf, &*fn)) != MA_SUCCESS) cfg.lpf.cutoffFrequency = previous; // MiniAudio refuses some changes, as of a filter's order, which is fixed when it is made; the filter then keeps what it had, and so does this.
@@ -696,7 +705,7 @@ class high_pass_filter_node_impl : public audio_node_impl, public virtual high_p
 	public:
 	high_pass_filter_node_impl(double cutoff_frequency, unsigned int order, audio_engine* e) : fn(make_unique<held_hpf_node>()), audio_node_impl(nullptr, e) {
 		if (order > MA_MAX_FILTER_ORDER) order = MA_MAX_FILTER_ORDER; // As MiniAudio's config takes it, before the checks: as an int, an order of 2^31 or more was negative and refused.
-		if (!finite_node_values({cutoff_frequency}) || !(cutoff_frequency = usable_frequency(cutoff_frequency, get_engine()->get_sample_rate(), [&](double f) { return sections_in_range(pass_filter::high, f, order, get_engine()->get_sample_rate()); }))) throw std::invalid_argument("filter setting out of range");
+		if (!q_number(cutoff_frequency) || !(cutoff_frequency = usable_frequency(cutoff_frequency, get_engine()->get_sample_rate(), [&](double f) { return sections_in_range(pass_filter::high, f, order, get_engine()->get_sample_rate()); }))) throw std::invalid_argument("filter setting out of range");
 		cfg = ma_hpf_node_config_init(get_engine()->get_channels(), get_engine()->get_sample_rate(), cutoff_frequency, order);
 		fn->last_in.assign(cfg.hpf.channels, 0);
 		fn->last_out.assign(cfg.hpf.channels, 0);
@@ -714,7 +723,7 @@ class high_pass_filter_node_impl : public audio_node_impl, public virtual high_p
 		}
 	}
 	void set_cutoff_frequency(double freq) override {
-		if (!finite_node_values({freq})) return;
+		if (!q_number(freq)) return; // Only NaN: an infinite cutoff is taken as the highest usable one, as a huge finite one is, or as it is by a first-order low-pass filter (see usable_frequency()); 9659ced6 refused it, where a first-order section never made NaN from it.
 		if (!(freq = usable_frequency(freq, cfg.hpf.sampleRate, [&](double f) { return sections_in_range(pass_filter::high, f, cfg.hpf.order, cfg.hpf.sampleRate); }))) return;
 		auto previous = cfg.hpf.cutoffFrequency;
 		cfg.hpf.cutoffFrequency = freq;
@@ -738,7 +747,7 @@ class band_pass_filter_node_impl : public audio_node_impl, public virtual band_p
 	public:
 	band_pass_filter_node_impl(double cutoff_frequency, unsigned int order, audio_engine* e) : fn(make_unique<ma_bpf_node>()), audio_node_impl(nullptr, e) {
 		if (order > MA_MAX_FILTER_ORDER) order = MA_MAX_FILTER_ORDER; // As MiniAudio's config takes it, before the checks: as an int, an order of 2^31 or more was negative and refused.
-		if (!finite_node_values({cutoff_frequency}) || !(cutoff_frequency = usable_frequency(cutoff_frequency, get_engine()->get_sample_rate(), [&](double f) { return sections_in_range(pass_filter::band, f, order, get_engine()->get_sample_rate()); }))) throw std::invalid_argument("filter setting out of range");
+		if (!q_number(cutoff_frequency) || !(cutoff_frequency = usable_frequency(cutoff_frequency, get_engine()->get_sample_rate(), [&](double f) { return sections_in_range(pass_filter::band, f, order, get_engine()->get_sample_rate()); }))) throw std::invalid_argument("filter setting out of range");
 		cfg = ma_bpf_node_config_init(get_engine()->get_channels(), get_engine()->get_sample_rate(), cutoff_frequency, order);
 		if ((g_soundsystem_last_error = ma_bpf_node_init(ma_engine_get_node_graph(get_engine()->get_ma_engine()), &cfg, nullptr, &*fn)) != MA_SUCCESS) throw std::runtime_error("ma_band_pass_filter_node was not initialized");
 		node = (ma_node_base*)&*fn;
@@ -750,7 +759,7 @@ class band_pass_filter_node_impl : public audio_node_impl, public virtual band_p
 		}
 	}
 	void set_cutoff_frequency(double freq) override {
-		if (!finite_node_values({freq})) return;
+		if (!q_number(freq)) return; // Only NaN: an infinite cutoff is taken as the highest usable one, as a huge finite one is, or as it is by a first-order low-pass filter (see usable_frequency()); 9659ced6 refused it, where a first-order section never made NaN from it.
 		if (!(freq = usable_frequency(freq, cfg.bpf.sampleRate, [&](double f) { return sections_in_range(pass_filter::band, f, cfg.bpf.order, cfg.bpf.sampleRate); }))) return;
 		auto previous = cfg.bpf.cutoffFrequency;
 		cfg.bpf.cutoffFrequency = freq;
@@ -771,7 +780,7 @@ class notch_filter_node_impl : public audio_node_impl, public virtual notch_filt
 	ma_notch_node_config cfg;
 	public:
 	notch_filter_node_impl(double q, double frequency, audio_engine* e) : fn(make_unique<ma_notch_node>()), audio_node_impl(nullptr, e) {
-		if (!finite_node_values({q, frequency}) || !q_in_range(q) || !(frequency = usable_frequency(frequency, get_engine()->get_sample_rate(), [&](double f) { return notch_in_range(q, f, get_engine()->get_sample_rate()); }))) throw std::invalid_argument("filter setting out of range");
+		if (!finite_node_values({frequency}) || !q_number(q) || !q_in_range(q) || !(frequency = usable_frequency(frequency, get_engine()->get_sample_rate(), [&](double f) { return notch_in_range(q, f, get_engine()->get_sample_rate()); }, std::isinf(q)))) throw std::invalid_argument("filter setting out of range");
 		cfg = ma_notch_node_config_init(get_engine()->get_channels(), get_engine()->get_sample_rate(), q, frequency);
 		if ((g_soundsystem_last_error = ma_notch_node_init(ma_engine_get_node_graph(get_engine()->get_ma_engine()), &cfg, nullptr, &*fn)) != MA_SUCCESS) throw std::runtime_error("ma_notch_filter_node was not initialized");
 		node = (ma_node_base*)&*fn;
@@ -783,7 +792,7 @@ class notch_filter_node_impl : public audio_node_impl, public virtual notch_filt
 		}
 	}
 	void set_q(double q) override {
-		if (!finite_node_values({q})) return;
+		if (!q_number(q)) return;
 		if (!q_in_range(q) || !notch_in_range(q, cfg.notch.frequency, cfg.notch.sampleRate)) return;
 		auto previous = cfg.notch.q;
 		cfg.notch.q = q;
@@ -792,7 +801,7 @@ class notch_filter_node_impl : public audio_node_impl, public virtual notch_filt
 	double get_q() const override { return cfg.notch.q; }
 	void set_frequency(double freq) override {
 		if (!finite_node_values({freq})) return;
-		if (!(freq = usable_frequency(freq, cfg.notch.sampleRate, [&](double f) { return notch_in_range(cfg.notch.q, f, cfg.notch.sampleRate); }))) return;
+		if (!(freq = usable_frequency(freq, cfg.notch.sampleRate, [&](double f) { return notch_in_range(cfg.notch.q, f, cfg.notch.sampleRate); }, std::isinf(cfg.notch.q)))) return;
 		auto previous = cfg.notch.frequency;
 		cfg.notch.frequency = freq;
 		if ((g_soundsystem_last_error = ma_notch_node_reinit(&cfg.notch, &*fn)) != MA_SUCCESS) cfg.notch.frequency = previous;
@@ -807,7 +816,7 @@ class peak_filter_node_impl : public audio_node_impl, public virtual peak_filter
 	public:
 	peak_filter_node_impl(double gain_db, double q, double frequency, audio_engine* e) : fn(make_unique<ma_peak_node>()), audio_node_impl(nullptr, e) {
 		if (std::isfinite(gain_db)) gain_db = clamped_gain(gain_db);
-		if (!finite_node_values({gain_db, q, frequency}) || !q_in_range(q) || !(frequency = usable_frequency(frequency, get_engine()->get_sample_rate(), [&](double f) { return peak_in_range(gain_db, q, f, get_engine()->get_sample_rate()); }))) throw std::invalid_argument("filter setting out of range");
+		if (!finite_node_values({gain_db, frequency}) || !q_number(q) || !q_in_range(q) || !(frequency = usable_frequency(frequency, get_engine()->get_sample_rate(), [&](double f) { return peak_in_range(gain_db, q, f, get_engine()->get_sample_rate()); }, std::isinf(q)))) throw std::invalid_argument("filter setting out of range");
 		cfg = ma_peak_node_config_init(get_engine()->get_channels(), get_engine()->get_sample_rate(), gain_db, q, frequency);
 		if ((g_soundsystem_last_error = ma_peak_node_init(ma_engine_get_node_graph(get_engine()->get_ma_engine()), &cfg, nullptr, &*fn)) != MA_SUCCESS) throw std::runtime_error("ma_peak_filter_node was not initialized");
 		node = (ma_node_base*)&*fn;
@@ -828,7 +837,7 @@ class peak_filter_node_impl : public audio_node_impl, public virtual peak_filter
 	}
 	double get_gain() const override { return cfg.peak.gainDB; }
 	void set_q(double q) override {
-		if (!finite_node_values({q})) return;
+		if (!q_number(q)) return;
 		if (!q_in_range(q) || !peak_in_range(cfg.peak.gainDB, q, cfg.peak.frequency, cfg.peak.sampleRate)) return;
 		auto previous = cfg.peak.q;
 		cfg.peak.q = q;
@@ -837,7 +846,7 @@ class peak_filter_node_impl : public audio_node_impl, public virtual peak_filter
 	double get_q() const override { return cfg.peak.q; }
 	void set_frequency(double freq) override {
 		if (!finite_node_values({freq})) return;
-		if (!(freq = usable_frequency(freq, cfg.peak.sampleRate, [&](double f) { return peak_in_range(cfg.peak.gainDB, cfg.peak.q, f, cfg.peak.sampleRate); }))) return;
+		if (!(freq = usable_frequency(freq, cfg.peak.sampleRate, [&](double f) { return peak_in_range(cfg.peak.gainDB, cfg.peak.q, f, cfg.peak.sampleRate); }, std::isinf(cfg.peak.q)))) return;
 		auto previous = cfg.peak.frequency;
 		cfg.peak.frequency = freq;
 		if ((g_soundsystem_last_error = ma_peak_node_reinit(&cfg.peak, &*fn)) != MA_SUCCESS) cfg.peak.frequency = previous;
@@ -852,7 +861,7 @@ class low_shelf_filter_node_impl : public audio_node_impl, public virtual low_sh
 	public:
 	low_shelf_filter_node_impl(double gain_db, double q, double frequency, audio_engine* e) : fn(make_unique<ma_loshelf_node>()), audio_node_impl(nullptr, e) {
 		if (std::isfinite(gain_db)) gain_db = clamped_gain(gain_db);
-		if (!finite_node_values({gain_db, q, frequency}) || !q_in_range(q) || !(frequency = usable_frequency(frequency, get_engine()->get_sample_rate(), [&](double f) { return shelf_in_range(false, gain_db, q, f, get_engine()->get_sample_rate()); }))) throw std::invalid_argument("filter setting out of range");
+		if (!finite_node_values({gain_db, frequency}) || !q_number(q) || !q_in_range(q) || !(frequency = usable_frequency(frequency, get_engine()->get_sample_rate(), [&](double f) { return shelf_in_range(false, gain_db, q, f, get_engine()->get_sample_rate()); }, std::isinf(q) && gain_db == 0))) throw std::invalid_argument("filter setting out of range");
 		cfg = ma_loshelf_node_config_init(get_engine()->get_channels(), get_engine()->get_sample_rate(), gain_db, q, frequency);
 		if ((g_soundsystem_last_error = ma_loshelf_node_init(ma_engine_get_node_graph(get_engine()->get_ma_engine()), &cfg, nullptr, &*fn)) != MA_SUCCESS) throw std::runtime_error("ma_low_shelf_filter_node was not initialized");
 		node = (ma_node_base*)&*fn;
@@ -873,7 +882,7 @@ class low_shelf_filter_node_impl : public audio_node_impl, public virtual low_sh
 	}
 	double get_gain() const override { return cfg.loshelf.gainDB; }
 	void set_q(double q) override {
-		if (!finite_node_values({q})) return;
+		if (!q_number(q)) return;
 		if (!q_in_range(q) || !shelf_in_range(false, cfg.loshelf.gainDB, q, cfg.loshelf.frequency, cfg.loshelf.sampleRate)) return;
 		auto previous = cfg.loshelf.shelfSlope;
 		cfg.loshelf.shelfSlope = q;
@@ -882,7 +891,7 @@ class low_shelf_filter_node_impl : public audio_node_impl, public virtual low_sh
 	double get_q() const override { return cfg.loshelf.shelfSlope; }
 	void set_frequency(double freq) override {
 		if (!finite_node_values({freq})) return;
-		if (!(freq = usable_frequency(freq, cfg.loshelf.sampleRate, [&](double f) { return shelf_in_range(false, cfg.loshelf.gainDB, cfg.loshelf.shelfSlope, f, cfg.loshelf.sampleRate); }))) return;
+		if (!(freq = usable_frequency(freq, cfg.loshelf.sampleRate, [&](double f) { return shelf_in_range(false, cfg.loshelf.gainDB, cfg.loshelf.shelfSlope, f, cfg.loshelf.sampleRate); }, std::isinf(cfg.loshelf.shelfSlope) && cfg.loshelf.gainDB == 0))) return;
 		auto previous = cfg.loshelf.frequency;
 		cfg.loshelf.frequency = freq;
 		if ((g_soundsystem_last_error = ma_loshelf_node_reinit(&cfg.loshelf, &*fn)) != MA_SUCCESS) cfg.loshelf.frequency = previous;
@@ -897,7 +906,7 @@ class high_shelf_filter_node_impl : public audio_node_impl, public virtual high_
 	public:
 	high_shelf_filter_node_impl(double gain_db, double q, double frequency, audio_engine* e) : fn(make_unique<ma_hishelf_node>()), audio_node_impl(nullptr, e) {
 		if (std::isfinite(gain_db)) gain_db = clamped_gain(gain_db);
-		if (!finite_node_values({gain_db, q, frequency}) || !q_in_range(q) || !(frequency = usable_frequency(frequency, get_engine()->get_sample_rate(), [&](double f) { return shelf_in_range(true, gain_db, q, f, get_engine()->get_sample_rate()); }))) throw std::invalid_argument("filter setting out of range");
+		if (!finite_node_values({gain_db, frequency}) || !q_number(q) || !q_in_range(q) || !(frequency = usable_frequency(frequency, get_engine()->get_sample_rate(), [&](double f) { return shelf_in_range(true, gain_db, q, f, get_engine()->get_sample_rate()); }, std::isinf(q) && gain_db == 0))) throw std::invalid_argument("filter setting out of range");
 		cfg = ma_hishelf_node_config_init(get_engine()->get_channels(), get_engine()->get_sample_rate(), gain_db, q, frequency);
 		if ((g_soundsystem_last_error = ma_hishelf_node_init(ma_engine_get_node_graph(get_engine()->get_ma_engine()), &cfg, nullptr, &*fn)) != MA_SUCCESS) throw std::runtime_error("ma_high_shelf_filter_node was not initialized");
 		node = (ma_node_base*)&*fn;
@@ -918,7 +927,7 @@ class high_shelf_filter_node_impl : public audio_node_impl, public virtual high_
 	}
 	double get_gain() const override { return cfg.hishelf.gainDB; }
 	void set_q(double q) override {
-		if (!finite_node_values({q})) return;
+		if (!q_number(q)) return;
 		if (!q_in_range(q) || !shelf_in_range(true, cfg.hishelf.gainDB, q, cfg.hishelf.frequency, cfg.hishelf.sampleRate)) return;
 		auto previous = cfg.hishelf.shelfSlope;
 		cfg.hishelf.shelfSlope = q;
@@ -927,7 +936,7 @@ class high_shelf_filter_node_impl : public audio_node_impl, public virtual high_
 	double get_q() const override { return cfg.hishelf.shelfSlope; }
 	void set_frequency(double freq) override {
 		if (!finite_node_values({freq})) return;
-		if (!(freq = usable_frequency(freq, cfg.hishelf.sampleRate, [&](double f) { return shelf_in_range(true, cfg.hishelf.gainDB, cfg.hishelf.shelfSlope, f, cfg.hishelf.sampleRate); }))) return;
+		if (!(freq = usable_frequency(freq, cfg.hishelf.sampleRate, [&](double f) { return shelf_in_range(true, cfg.hishelf.gainDB, cfg.hishelf.shelfSlope, f, cfg.hishelf.sampleRate); }, std::isinf(cfg.hishelf.shelfSlope) && cfg.hishelf.gainDB == 0))) return;
 		auto previous = cfg.hishelf.frequency;
 		cfg.hishelf.frequency = freq;
 		if ((g_soundsystem_last_error = ma_hishelf_node_reinit(&cfg.hishelf, &*fn)) != MA_SUCCESS) cfg.hishelf.frequency = previous;
@@ -946,9 +955,11 @@ class delay_node_impl : public audio_node_impl, public virtual delay_node {
 			throw std::invalid_argument("delay out of range");
 		}
 		if (!finite_node_values({decay})) throw std::invalid_argument("decay out of range");
-		decay = clamped_unit(decay);
-		ma_delay_node_config cfg = ma_delay_node_config_init(get_engine()->get_channels(), get_engine()->get_sample_rate(), delay_in_frames, decay);
+		decay = clamped_decay(decay);
+		// Made with no negative decay, which MiniAudio's init refuses though its setter takes one, then given it, as decay can be set after.
+		ma_delay_node_config cfg = ma_delay_node_config_init(get_engine()->get_channels(), get_engine()->get_sample_rate(), delay_in_frames, decay < 0? 0 : decay);
 		if ((g_soundsystem_last_error = ma_delay_node_init(ma_engine_get_node_graph(get_engine()->get_ma_engine()), &cfg, nullptr, &*dn)) != MA_SUCCESS) throw std::runtime_error("ma_delay_node was not initialized");
+		if (decay < 0) ma_delay_node_set_decay(&*dn, decay);
 		node = (ma_node_base*)&*dn;
 	}
 	~delay_node_impl() {
@@ -961,7 +972,7 @@ class delay_node_impl : public audio_node_impl, public virtual delay_node {
 	float get_wet() const override { return ma_delay_node_get_wet(&*dn); }
 	void set_dry(float dry) override { if (playable_node_gains({dry})) ma_delay_node_set_dry(&*dn, dry); }
 	float get_dry() const override { return ma_delay_node_get_dry(&*dn); }
-	void set_decay(float decay) override { if (finite_node_values({decay})) ma_delay_node_set_decay(&*dn, clamped_unit(decay)); }
+	void set_decay(float decay) override { if (finite_node_values({decay})) ma_delay_node_set_decay(&*dn, clamped_decay(decay)); }
 	float get_decay() const override { return ma_delay_node_get_decay(&*dn); }
 };
 delay_node* delay_node::create(unsigned int delay_in_frames, float decay, audio_engine* engine) { return new delay_node_impl(delay_in_frames, decay, engine); }
@@ -1024,9 +1035,9 @@ class freeverb_node_impl : public audio_node_impl, public virtual freeverb_node 
 			ma_reverb_node_uninit(&*rn, nullptr);
 		}
 	}
-	void set_room_size(float size) override { if (rn && finite_node_values({size})) verblib_set_room_size(&rn->reverb, clamped_unit(size)); }
-	float get_room_size() const override { return rn? clamped_unit(verblib_get_room_size(&rn->reverb)) : -1; } // verblib's scale can read just past 1.
-	void set_damping(float damping) override { if (rn && finite_node_values({damping})) verblib_set_damping(&rn->reverb, clamped_unit(damping)); }
+	void set_room_size(float size) override { if (rn && finite_node_values({size})) verblib_set_room_size(&rn->reverb, clamped_room_size(size)); }
+	float get_room_size() const override { return rn? clamped_room_size(verblib_get_room_size(&rn->reverb)) : -1; } // verblib's scale can read just past the value set.
+	void set_damping(float damping) override { if (rn && finite_node_values({damping})) verblib_set_damping(&rn->reverb, clamped_damping(damping)); }
 	float get_damping() const override { return rn? verblib_get_damping(&rn->reverb) : -1; }
 	// The gain the wet level and width make together as verblib multiplies them, which each alone kept to the limit passed by far.
 	static bool wet_gain_fits(float wet, float width) {
