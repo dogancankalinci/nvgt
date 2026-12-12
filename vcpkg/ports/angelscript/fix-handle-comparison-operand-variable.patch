@@ -1,0 +1,22 @@
+diff --git a/sdk/angelscript/source/as_compiler.cpp b/sdk/angelscript/source/as_compiler.cpp
+--- a/sdk/angelscript/source/as_compiler.cpp
++++ b/sdk/angelscript/source/as_compiler.cpp
+@@ -18908,7 +18908,17 @@
+ 	}
+ 
+ 	// Do the conversion
+-	ImplicitConversion(lctx, to, node, asIC_IMPLICIT_CONV);
++	// ALTERED: the left operand's with the variables of the right one reserved, as CompileMathOperator converts it. An object that isn't
++	// a variable (a global, a member) is converted to a handle by copying it into a new variable, which the left operand's code fills and
++	// the comparison reads after the right operand's code has run: the variable could be one the right operand's code uses on its own,
++	// which overwrote the handle there, so that go is (h !is null ? x : y) with a global object go compared null (false where it is the
++	// same object), and without the bytecode optimizer the reference the copy took was never released (go was never destroyed).
++	{
++		int l = int(reservedVariables.GetLength());
++		rctx->bc.GetVarsUsed(reservedVariables);
++		ImplicitConversion(lctx, to, node, asIC_IMPLICIT_CONV);
++		reservedVariables.SetLength(l);
++	}
+ 	ImplicitConversion(rctx, to, node, asIC_IMPLICIT_CONV);
+ 
+ 	// Both operands must be of the same type

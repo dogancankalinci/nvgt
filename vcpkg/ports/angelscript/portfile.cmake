@@ -217,6 +217,7 @@ vcpkg_from_github(
         fix-config-macro-typos.patch
         fix-handle-read-before-argument-check.patch
         fix-line-callback-change-after-exception.patch
+        fix-handle-comparison-operand-variable.patch
 )
 
 vcpkg_cmake_configure(
