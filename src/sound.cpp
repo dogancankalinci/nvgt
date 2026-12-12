@@ -1957,10 +1957,6 @@ public:
 		if (!guard) return false;
 		if (!src || in_use()) return refused_now();
 		bool self = new_current == static_cast<audio_data_source*>(this); // Back to this head, as a chain is rewound in MiniAudio. Nothing needs holding for that, and a reference to itself would keep this alive and in use for good.
-		if (new_current && !self && is_live_queue()) { // Nor a head, as for can_chain(): a queue never ends, so it never moves on, and its reads are capped at what it has queued, not what another source holds.
-			g_soundsystem_last_error = MA_INVALID_ARGS;
-			return false;
-		}
 		if (new_current && !self && new_current != src_cur && new_current != src_next && new_current != held_current && (!can_chain(new_current) || is_sound_owned(new_current) || is_used(new_current))) { // A sound frees its own source when it closes, whatever else reads it, and one already read elsewhere would be read from two places.
 			g_soundsystem_last_error = MA_INVALID_ARGS;
 			return false;
@@ -1993,10 +1989,6 @@ public:
 		if (!guard) return false;
 		if (!src || in_use()) return refused_now();
 		bool self = new_next == static_cast<audio_data_source*>(this); // Looping this source on itself; as for set_current(), without a reference to itself.
-		if (new_next && !self && is_live_queue()) { // As set_current() refuses.
-			g_soundsystem_last_error = MA_INVALID_ARGS;
-			return false;
-		}
 		if (queue_refuses(self)) return false; // Looping it on itself, as set_looping(true) is refused for a queue (see queue_refuses()): taken and read back, it was never followed.
 		if (new_next && !self && new_next != src_next && new_next != src_cur && new_next != held_current && (!can_chain(new_next) || is_sound_owned(new_next) || is_used(new_next))) {
 			g_soundsystem_last_error = MA_INVALID_ARGS;
@@ -2155,7 +2147,13 @@ protected:
 	void drop_pending_frames() override { if (queue) queue->drop_pending(); }
 	bool is_live_queue() const override { return true; }
 	// The script's reads and skips take only what is queued: the ring buffer's data source pads a read with silence, which the graph's reader needs so that a sound doesn't end at a buffer empty for a moment, but which a script's read(n) returned as n frames read, as if they had been written.
-	unsigned long long frames_to_take(unsigned long long frame_count) override { return queue? std::min<unsigned long long>(frame_count, queue->readable()) : 0; }
+	// Only while the queue is its own current source: a ring buffer or microphone is a chain head as any source is, and set to read another source as its current one, as MiniAudio chains them, a read was capped at what the queue held while its frames came from that source (refusing such a head, as e798690c did, refused chaining that worked).
+	unsigned long long frames_to_take(unsigned long long frame_count) override {
+		if (!queue) return 0;
+		ma_data_source* current = ma_data_source_get_current(get_ma_data_source());
+		if (current && current != get_ma_data_source()) return frame_count;
+		return std::min<unsigned long long>(frame_count, queue->readable());
+	}
 public:
 	audio_ring_buffer_impl(unsigned int channels, unsigned int size, audio_engine * e) : audio_data_source_impl(e, nullptr), queue(make_unique<pcm_queue>()) {
 		if (channels > MA_MAX_CHANNELS) { // A node's channel count is kept in 8 bits, as for an engine.
