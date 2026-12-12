@@ -197,7 +197,13 @@ BOOL init_sound(unsigned int dev) {
 			BASS_PluginLoad("bassopus", 0);
 		BASS_GetVersion();
 		BASS_FX_GetVersion();
-		output = new legacy_mixer(NULL);
+		try {
+			output = new legacy_mixer(NULL);
+		} catch (...) { // Out of memory: left set, the flag made every later init_sound() answer TRUE without initialising, so that sound stayed dead for the session. As before BASS_Init(), so that a later call can try again.
+			g_sound_initializing = false;
+			BASS_Free();
+			throw;
+		}
 		g_sound_initializing = false;
 		sound_initialized = TRUE;
 		/* HFX reverb=BASS_ChannelSetFX(output->channel, BASS_FX_BFX_FREEVERB, 0);
