@@ -79,9 +79,12 @@
 using namespace std;
 using namespace fast_float;
 
+// Set by ff() for a value that isn't a finite number, which set_fx() then refuses: "nan" or "inf" parsed into an effect's setting, as a volume, made the sound's mixer, and every mixer it fed, NaN.
+static thread_local bool t_ff_not_finite = false;
 static inline float ff(const std::string& s) noexcept {
 	float v = 0.0f;
 	fast_float::from_chars(s.data(), s.data() + s.size(), v);
+	if (!std::isfinite(v)) t_ff_not_finite = true;
 	return v;
 }
 
@@ -2521,6 +2524,7 @@ int legacy_mixer::set_fx(const std::string& fx, int idx) {
 		e.id[sizeof(e.id)-1]=0;
 	}
 	BYTE effect_settings[512];
+	t_ff_not_finite = false;
 	// effects
 	if(args[0]=="i3DL2reverb"&&args.size()>12) {
 		e.type=BASS_FX_DX8_I3DL2REVERB;
@@ -2537,6 +2541,7 @@ int legacy_mixer::set_fx(const std::string& fx, int idx) {
 	} else if(args[0]=="volume"&&args.size()>1) {
 		float volume=ff(args[1]);
 		float amp=pow(10.0f, (volume*100.0-100)/20.0);
+		if (!std::isfinite(amp)) t_ff_not_finite = true; // A volume so high its gain overflows, infinite as a parsed infinity is.
 		e.type=BASS_FX_BFX_VOLUME;
 		BASS_BFX_VOLUME settings= {-1, amp};
 		memcpy(&effect_settings, &settings, sizeof(BASS_BFX_VOLUME));
@@ -2594,6 +2599,7 @@ int legacy_mixer::set_fx(const std::string& fx, int idx) {
 		memcpy(&effect_settings, &settings, sizeof(BASS_BFX_FREEVERB));
 	} else
 		return -1;
+	if (t_ff_not_finite) return -1; // Refused before anything changes, as an unknown effect is.
 	int id_idx=get_effect_index(e.id);
 	if(id_idx==-1&&idx>=0&&idx<effects.size()) {
 		for(DWORD i=idx; i<effects.size(); i++) {
