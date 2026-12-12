@@ -3057,7 +3057,7 @@ void RegisterScriptSound(asIScriptEngine* engine) {
 	// engine->SetDefaultNamespace("");
 }
 plugin_main(nvgt_plugin_shared* shared) {
-	prepare_plugin(shared);
+	if (!prepare_plugin(shared)) return false; // Another plugin API version: the functions it gives weren't set, and calling them crashed rather than failing to load.
 	#if defined(__APPLE__) && TARGET_OS_IPHONE && defined(NVGT_PLUGIN_STATIC)
 	// A stub that embeds this plugin links BASS weakly, since the frameworks are only bundled with games that load the
 	// plugin. A package that lacks them must fail here, with a message, rather than at the first call into nothing.
