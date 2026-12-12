@@ -478,15 +478,17 @@ public:
 		core->release();
 	}
 	void on_node_destroyed(plugin_node* destroyed) override { delete this; }
+	bool ready = false; // prepare() made everything for config.
 	bool prepare() {
 		audio_config c = audio_config::unpack(core->published_config);
 		const bool use_mixer = core->use_reflection_mixer, want_mixer = use_mixer && c.type == reflections_convolution; // Steam Audio's reflection mixer only implements convolution, parametric and hybrid reflections applied to it are silently dropped, so for those the groups' ambisonics are added up here instead, which comes to the same as decoding is linear and every group is decoded for the same listener.
-		if (c.generation == config.generation && use_mixer == mixer_setting && (!want_mixer || mixer)) return c.generation != 0;
+		if (c.generation == config.generation && use_mixer == mixer_setting && (!want_mixer || mixer)) return ready;
 		core->audio_mixer = nullptr;
 		mixer.reset();
 		mixer_setting = use_mixer;
 		summing = use_mixer && !want_mixer;
 		config = c;
+		ready = false; // Until all of it was made: answered true from config alone, a failure below left the audio thread decoding with no effect and into buffers never allocated.
 		if (!c.generation) return false;
 		api::IContext* ctx = core->context;
 		IPLReflectionEffectSettings effect_settings{(IPLReflectionEffectType)c.type, c.ir_size, c.channels()};
@@ -497,7 +499,7 @@ public:
 			if (ctx->createReflectionMixer(&core->audio_settings, &effect_settings, mixer.put()) != IPL_STATUS_SUCCESS) return false;
 			core->audio_mixer = mixer.get();
 		}
-		return true;
+		return ready = true;
 	}
 	bool prepare_group(reflection_group* g) { // Creates or recreates a group's effects when the environment's configuration changed.
 		if (g->config.generation == config.generation && g->effect) return true;
