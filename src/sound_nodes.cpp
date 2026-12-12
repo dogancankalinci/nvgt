@@ -1367,22 +1367,24 @@ public:
 	}
 	mixer* get_mixer() const override { return output_mixer; }
 	// Not a value that isn't finite, as for other nodes: the volume read NaN or infinite, and the send, which refuses such a volume, stopped following the distance.
-	void set_min_volume(float value) override { if (finite_node_values({value}) && playable_node_gains({ma_volume_db_to_linear(value)})) min_volume = value; } // Nor one louder than +100 dB, whose send the reverb's attachment refuses, as other volumes.
+	// Any finite value: min_volume only sets where the ramp inside max_volume_distance starts, which get_volume_at() holds to max_volume, so that a loud one plays as max_volume there, as it always did (a30d41ba and the gain check after it refused one past about 770 dB, then past 100 dB).
+	void set_min_volume(float value) override { if (finite_node_values({value})) min_volume = value; } // Nor one louder than +100 dB, whose send the reverb's attachment refuses, as other volumes.
 	float get_min_volume() const override { return min_volume; }
 	void set_max_volume(float value) override { if (finite_node_values({value}) && playable_node_gains({ma_volume_db_to_linear(value)})) max_volume = value; }
 	float get_max_volume() const override { return max_volume; }
-	void set_max_volume_distance(float value) override { if (finite_node_values({value})) max_volume_distance = value; }
+	// NaN refused; infinite distances and curves give finite volumes in get_volume_at(), as they always did (4f4f7f80 refused them).
+	void set_max_volume_distance(float value) override { if (q_number(value)) max_volume_distance = value; }
 	float get_max_volume_distance() const override { return max_volume_distance; }
-	void set_max_audible_distance(float value) override { if (finite_node_values({value})) max_audible_distance = value; }
+	void set_max_audible_distance(float value) override { if (q_number(value)) max_audible_distance = value; }
 	float get_max_audible_distance() const override { return max_audible_distance; }
-	void set_volume_curve(float value) override { if (finite_node_values({value})) volume_curve = value; }
+	void set_volume_curve(float value) override { if (q_number(value)) volume_curve = value; }
 	float get_volume_curve() const override { return volume_curve; }
 	float get_volume_at(float distance) const override {
 		const float min_volume = this->min_volume, max_volume = this->max_volume, max_volume_distance = this->max_volume_distance, max_audible_distance = this->max_audible_distance, volume_curve = this->volume_curve; // Read once each: another thread's set changed them between the reads below.
 		float v;
 		// Past the audible distance, the quietest send, told from the distance as given: clamped to the audible distance first, a sound past it took the loudest range whenever that reached so far, as with max_volume_distance at or past the audible distance, sent the loudest at every distance.
 		if (!(distance <= max_audible_distance)) v = -60;
-		else if (distance <= max_volume_distance) v = max_volume_distance > 0? range_convert(distance, 0, max_volume_distance, min_volume, max_volume) : max_volume; // A range of no width would divide by zero; its one point is max_volume_distance itself.
+		else if (distance <= max_volume_distance) v = max_volume_distance != 0? (float)range_convert((double)distance, 0.0, (double)max_volume_distance, (double)min_volume, (double)max_volume) : max_volume; // In double, which no pair of float volumes overflows to NaN; past a float's range it is infinite, which the clamp below holds. // A negative one extrapolates as it always did (f53a46c1 gave max_volume for it). A range of no width would divide by zero; its one point is max_volume_distance itself.
 		else {
 			v = range_convert(distance, max_volume_distance, max_audible_distance, 1, 0);
 			// A curve of 0 or less, or 1 or more, takes the curve's own limit there, which the formula would reach dividing by zero: the loudest short of the audible distance, or the quietest past the loudest's distance. They gave max_volume or min_volume at every distance past max_volume_distance instead, the audible distance's -60 dB never reached, so that a sound far beyond it was still sent at about full level.
