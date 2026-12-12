@@ -1334,8 +1334,12 @@ public:
 	}
 	float get_volume() const override { return engine ? ma_engine_get_volume(&*engine) : 0; }
 	bool set_gain(float db) override {
-		if (!engine || !finite_values({db})) return false;
-		if (db < -100) db = -100; // As it reads back (see get_gain()), as sounds' volumes are taken: lower, a loop fading the gain down to below it never ended.
+		if (!engine) return false;
+		if (std::isnan(db) || db == INFINITY) { // Refused as finite_values() refuses them.
+			g_soundsystem_last_error = MA_INVALID_ARGS;
+			return false;
+		}
+		if (db < -100) db = -100; // Minus infinity too, silence, as MiniAudio made it rather than refused (28b60f73); as it reads back (see get_gain()), as sounds' volumes are taken: lower, a loop fading the gain down to below it never ended.
 		return playable_volumes({ma_volume_db_to_linear(db)})? (g_soundsystem_last_error = ma_engine_set_gain_db(&*engine, db)) == MA_SUCCESS : false;
 	}
 	float get_gain() const override { return engine ? std::max(-100.0f, ma_engine_get_gain_db(&*engine)) : 0; } // No lower than -100 dB, as volumes read (see readable_db()): a silent engine read -inf, which nothing could be set from.
@@ -5086,9 +5090,13 @@ public:
 	audio_engine *get_engine() const override { return engine; }
 	bool stop() override { return snd ? (g_soundsystem_last_error = ma_sound_stop(&*snd)) == MA_SUCCESS : nothing_loaded(); }
 	void set_volume(float volume) override {
-		if (!snd || !finite_values({volume})) return;
+		if (!snd) return;
 		const bool db = get_engine()->get_flags() & audio_engine::PERCENTAGE_ATTRIBUTES;
-		if (db && volume < -100) volume = -100; // As it reads back (see readable_db()): below, a volume set read back louder than it was set, so that a loop fading down to a lower one never ended.
+		if (std::isnan(volume) || !db && !std::isfinite(volume)) { // NaN, or a linear gain of infinity, refused as finite_values() refuses them.
+			g_soundsystem_last_error = MA_INVALID_ARGS;
+			return;
+		}
+		if (db && volume < -100) volume = -100; // Minus infinity decibels too, silence, as MiniAudio made it rather than refused (28b60f73); as it reads back (see readable_db()): below, a volume set read back louder than it was set, so that a loop fading down to a lower one never ended.
 		float linear = db? ma_volume_db_to_linear(volume) : volume;
 		if (playable_volumes({linear}))
 			ma_sound_set_volume(&*snd, linear);
@@ -6992,6 +7000,7 @@ public:
 		return result == MA_SUCCESS;
 	}
 	void set_volume(float volume) override {
+		if (volume == -INFINITY) volume = -100; // Silence, as MiniAudio made minus infinity decibels a gain of 0, rather than refused (28b60f73); -100 dB is the lowest a volume is taken and read at.
 		if (!finite_values({volume, ma_volume_db_to_linear(volume)}) || volume > 0) { // A device's volume goes no higher than 0 dB, which MiniAudio refuses, so that it was kept and read back while no device took it.
 			g_soundsystem_last_error = MA_INVALID_ARGS;
 			return;
