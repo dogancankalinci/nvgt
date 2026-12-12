@@ -49,6 +49,7 @@ typedef struct pack_stream { // Named: an unnamed struct given its name by a typ
 	int64_t read_pos; // Current position of reader within the pack file, -1 = unknown.
 	bool script = false; // Opened by the script (stream_open_script()), which close() then closes with the pack.
 	uint64_t open_serial; // The opening of the pack this stream was made in (see legacy_pack::open_serial): read after the pack closed or opened again, it gives nothing, rather than another member's bytes at its old offsets.
+	uint64_t file_offset = 0; // The offset of the embedded pack the stream was opened in, copied with open_serial.
 } pack_stream;
 
 typedef enum { PACK_OPEN_MODE_NONE, PACK_OPEN_MODE_APPEND, PACK_OPEN_MODE_CREATE, PACK_OPEN_MODE_READ, PACK_OPEN_MODES_TOTAL } pack_open_mode;

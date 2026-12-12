@@ -669,7 +669,7 @@ pack_stream* legacy_pack::stream_open(const string& pack_filename, unsigned int 
 	pack_item found;
 	std::string filename;
 	bool in_memory;
-	uint64_t serial;
+	uint64_t serial, pack_offset;
 	{
 		std::lock_guard<std::mutex> g(streams_mutex); // As the other item readers (see open()); the file is opened after it.
 		auto item = pack_items.find(pack_filename);
@@ -679,6 +679,7 @@ pack_stream* legacy_pack::stream_open(const string& pack_filename, unsigned int 
 		filename = current_filename;
 		in_memory = mptr != NULL;
 		serial = open_serial.load();
+		pack_offset = file_offset;
 	}
 	pack_stream* s = new pack_stream();
 	s->filename = pack_filename;
@@ -688,6 +689,7 @@ pack_stream* legacy_pack::stream_open(const string& pack_filename, unsigned int 
 	s->namelen = found.namelen;
 	s->read_pos = -1;
 	s->open_serial = serial;
+	s->file_offset = pack_offset;
 	s->reading = false;
 	s->close = false;
 	if (!in_memory) {
@@ -762,7 +764,7 @@ unsigned int legacy_pack::stream_read_fast(pack_stream* stream, unsigned char* b
 		FILE* reader = stream->reader;
 		if (open_mode != PACK_OPEN_MODE_READ || stream->open_serial != open_serial.load()) // Reopened, file_offset is the new file's.
 			return 0;
-		int64_t want = (int64_t)(file_offset + stream->item_offset + offset);
+		int64_t want = (int64_t)(stream->file_offset + stream->item_offset + offset); // The offset of the pack the stream was opened in, as its handle is that pack's: read from the pack, an open() between the check above and here gave the new file's.
 		if (stream->read_pos != want)
 			pack_fseek(reader, want, SEEK_SET);
 		dataread = fread(buffer, 1, bytes_to_read, reader);
