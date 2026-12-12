@@ -1224,6 +1224,11 @@ public:
 			buffer_type = kept_type(g_float_buffer_type, "memory_buffer<float>"); // See data_callback().
 			float_array_type(); // And the others the callback's calls make, see kept_type().
 			empty_device_list();
+			// The device's thread runs the callback beside the script from now on: handle safety is turned on here, on the script's thread
+			// before the device's can run it, as for the script's own threads (script_threads_begin() in threading.cpp). Left to AngelScript,
+			// which turns it on as the device's thread starts executing, an instruction the script's thread was in the middle of then still
+			// read a handle the callback could replace and free.
+			asSetScriptHandleSafety(true);
 		}
 		{
 			std::lock_guard<std::mutex> lock(callback_mutex);
