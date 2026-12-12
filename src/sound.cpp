@@ -239,6 +239,12 @@ static bool finite_values(std::initializer_list<float> values) {
 	}
 	return true;
 }
+// Whether a cone's angles can be taken: an infinite inner angle is no cone, as any of 2 pi or more is, and infinite outer angles leave the outer gain, as they always did; only NaN and an inner angle of minus infinity, which made the gain NaN, are refused (f453eb18 and 28b60f73 refused every infinity).
+static bool cone_angles(float inner_radians, float outer_radians) {
+	if (!std::isnan(inner_radians) && !std::isnan(outer_radians) && inner_radians != -INFINITY) return true;
+	g_soundsystem_last_error = MA_INVALID_ARGS;
+	return false;
+}
 // Frames in milliseconds, exactly, and the most 64 bits hold for more: MiniAudio's frames * 1000 overflowed past 2^64 / 1000 frames, and the double this took there was off by hundreds of milliseconds, and converted out of its range near 2^64.
 static unsigned long long milliseconds_of_frames(ma_uint64 frames, ma_uint32 sample_rate) {
 	if (!sample_rate) return 0;
@@ -1394,7 +1400,7 @@ public:
 	// A listener's cone, which NVGT's attenuators apply (see mixer_impl::get_cone_volume()), MiniAudio's own left at its default, which applies nothing.
 	cone_snapshot listener_cones[MA_ENGINE_MAX_LISTENERS];
 	void set_listener_cone(unsigned int index, float inner_radians, float outer_radians, float outer_gain) override {
-		if (has_listener(index) && finite_values({inner_radians, outer_radians}) && playable_volumes({outer_gain})) { // As a sound's cone's gain (6568163b).
+		if (has_listener(index) && cone_angles(inner_radians, outer_radians) && playable_volumes({outer_gain})) { // As a sound's cone's gain (6568163b).
 			listener_cones[index].set(inner_radians, outer_radians, outer_gain);
 		}
 	}
@@ -5107,8 +5113,12 @@ public:
 		return db >= -100? db : -100;
 	}
 	void set_pan(float pan) override {
-		if (snd && finite_values({pan})) // MiniAudio's clamp turns NaN into 1, all the way right.
-			ma_sound_set_pan(&*snd, get_engine()->get_flags() & audio_engine::PERCENTAGE_ATTRIBUTES ? pan_db_to_linear(pan) : pan);
+		if (!snd) return;
+		if (std::isnan(pan)) { // MiniAudio's clamp turns NaN into 1, all the way right. An infinite pan is all the way to its side, as it always was (6e258565 refused it).
+			g_soundsystem_last_error = MA_INVALID_ARGS;
+			return;
+		}
+		ma_sound_set_pan(&*snd, get_engine()->get_flags() & audio_engine::PERCENTAGE_ATTRIBUTES ? pan_db_to_linear(pan) : pan);
 	}
 	float get_pan() const override {
 		return snd ? (get_engine()->get_flags() & audio_engine::PERCENTAGE_ATTRIBUTES ? pan_linear_to_db(ma_sound_get_pan(&*snd)) : ma_sound_get_pan(&*snd)) : NAN;
@@ -5226,10 +5236,13 @@ public:
 		return vector3(pos.x, pos.y, pos.z);
 	}
 	void set_direction(float x, float y, float z) override {
-		if (!snd || !finite_values({x, y, z}))
+		if (!snd) return;
+		if (std::isnan(x) || std::isnan(y) || std::isnan(z)) { // Infinite components are taken, as they always were: only the cone reads a sound's direction, whose gain is then the outer one, or 1 with no cone (f453eb18 refused them).
+			g_soundsystem_last_error = MA_INVALID_ARGS;
 			return;
+		}
 		const float squared = x * x + y * y + z * z;
-		if (!(squared > 0 && std::isfinite(squared))) { // No direction, which put the sound at its cone's outer gain wherever the listener was: refused as a listener's is.
+		if (!(squared > 0)) { // No direction, which put the sound at its cone's outer gain wherever the listener was: refused as a listener's is.
 			g_soundsystem_last_error = MA_INVALID_ARGS;
 			return;
 		}
@@ -5298,7 +5311,7 @@ public:
 		return snd ? ma_sound_get_max_distance(&*snd) : NAN;
 	}
 	void set_cone(float inner_radians, float outer_radians, float outer_gain) override {
-		if (snd && finite_values({inner_radians, outer_radians}) && playable_volumes({outer_gain})) { // A gain as volumes are, no louder and not negative, which the attenuators apply.
+		if (snd && cone_angles(inner_radians, outer_radians) && playable_volumes({outer_gain})) { // A gain as volumes are, no louder and not negative, which the attenuators apply.
 			cone.set(inner_radians, outer_radians, outer_gain);
 		}
 	}
