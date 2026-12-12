@@ -1618,6 +1618,8 @@ static int g_next_attenuator_id = 0;
 static std::atomic<int> g_default_3d_panner{-1}; // Set by one script thread, read by spatializers made on any.
 static std::atomic<int> g_default_3d_attenuator{-1};
 std::recursive_mutex g_node_graph_mutex;
+void forget_former_components(const audio_spatializer* s);
+static void keep_former_component(spatializer_component_node* component);
 class audio_spatializer_impl;
 static std::unordered_set<audio_spatializer_impl*> g_tracked_spatializers;
 static std::mutex g_tracked_spatializers_mutex; // a mixer or sound makes its spatializer, when first needed, on whatever script thread that is, while sound_set_spatialization iterates the set from another
@@ -1887,6 +1889,7 @@ public:
 	}
 	~audio_spatializer_impl() {
 		last_error_kept kept;
+		forget_former_components(this); // Components it let go of that a script kept, first, while all of this is still there to be read by a block they are processing.
 		drop_node_holds(static_cast<audio_node*>(this));
 		// Out of the set first, which a global panner or attenuator change takes its references from: it takes none once the last one went (see duplicate_if_alive()), so none is rewiring this one as its node goes, nor reaches it once it is out.
 		{ std::lock_guard<std::mutex> lock(g_tracked_spatializers_mutex); g_tracked_spatializers.erase(this); }
@@ -1912,7 +1915,7 @@ public:
 	void set_panner(spatializer_component_node* new_panner) override {
 		rewire_scope scope(*this);
 		spatializer_component_node* old = panner;
-		if (old) remove_node(old); // Which takes it off the graph and waits for the audio thread, so it can lose its pointer back here: a replaced component the script kept passes audio through.
+		if (old) remove_node(old); // Which takes it off the graph; a replaced component the script kept goes on by this spatializer while it lives (see keep_former_component()).
 		panner = new_panner;
 		if (panner) {
 			// Held by this spatializer as well as by its chain, which a script can take a component out of by hand, the spatializer being reachable through internal_node_chain: with only the chain's hold recorded, a loop closed through the component passed the loop check (see claim_node_hold()), keeping every node on it, and their engine with its device and job threads, for good. As a mixer records its spatializer.
@@ -1920,11 +1923,11 @@ public:
 			if (!place_panner(panner)) { // Refused, as where the graph is too deep for one more node: the old one kept, rather than a panner outside the chain read as in use while nothing panned.
 				last_error_kept kept;
 				drop_node_hold(static_cast<audio_node*>(this), panner);
-				panner->forget_spatializer();
+				keep_former_component(panner);
 				release_later(panner); // Given to this spatializer, which doesn't keep it.
 				panner = old;
 				if (old && !place_panner(old)) { // Where it was, taking no more depth than it did, unless another thread took the room it left meanwhile: then let go of, as a reverb3d that can't be placed, rather than read as in use outside the chain.
-					old->forget_spatializer();
+					keep_former_component(old);
 					drop_node_hold(static_cast<audio_node*>(this), old);
 					release_later(old);
 					panner = nullptr;
@@ -1934,7 +1937,7 @@ public:
 			}
 		}
 		if (old) {
-			old->forget_spatializer();
+			keep_former_component(old);
 			drop_node_hold(static_cast<audio_node*>(this), old); // This spatializer's own, as above.
 			release_later(old);
 		}
@@ -1956,11 +1959,11 @@ public:
 			if (!place_attenuator(attenuator)) { // Refused: the old one kept, as for the panner.
 				last_error_kept kept;
 				drop_node_hold(static_cast<audio_node*>(this), attenuator);
-				attenuator->forget_spatializer();
+				keep_former_component(attenuator);
 				release_later(attenuator);
 				attenuator = old;
 				if (old && !place_attenuator(old)) { // As for the panner.
-					old->forget_spatializer();
+					keep_former_component(old);
 					drop_node_hold(static_cast<audio_node*>(this), old);
 					release_later(old);
 					attenuator = nullptr;
@@ -1970,7 +1973,7 @@ public:
 			}
 		}
 		if (old) {
-			old->forget_spatializer();
+			keep_former_component(old);
 			drop_node_hold(static_cast<audio_node*>(this), old); // As for the panner.
 			release_later(old);
 		}
@@ -2330,16 +2333,63 @@ swept_spatializers::~swept_spatializers() {
 	for (audio_spatializer_impl* spatializer : taken) spatializer->release();
 }
 
+// Components a spatializer let go of while a script may still hold them, by the spatializer they were made for. Such a component goes on panning or attenuating by that spatializer's sound while the spatializer lives, as it always did (ff098a6e made it pass audio through at once), and forgets it when the spatializer goes (see forget_former_components()), rather than reading it freed.
+class spatializer_component_node_impl;
+static std::mutex g_former_components_mutex;
+static std::unordered_map<const audio_spatializer*, std::vector<spatializer_component_node_impl*>> g_former_components;
 class spatializer_component_node_impl : public effect_node_impl, public virtual spatializer_component_node {
-protected:
 	audio_spatializer* spatializer;
+	mutable std::mutex spatializer_mutex; // Over the pointer and its use: the audio thread only tries it, passing the block through while the spatializer is being forgotten.
+protected:
+	// The parameters to process a block by, false to pass it through: no spatializer, or one with no sound.
+	bool spatial_parameters(audio_spatialization_parameters &params) {
+		std::unique_lock<std::mutex> lock(spatializer_mutex, std::try_to_lock);
+		return lock && spatializer && spatializer->get_parameters(params);
+	}
 public:
 	spatializer_component_node_impl(audio_spatializer* spatializer, audio_engine* e, unsigned int input_channels = 0, unsigned int output_channels = 0, unsigned int input_bus_count = 1, unsigned int output_bus_count = 1, unsigned int flags = MA_NODE_FLAG_CONTINUOUS_PROCESSING) : effect_node_impl(e, input_channels, output_channels, input_bus_count, output_bus_count, flags), spatializer(spatializer) {
 		if (!spatializer) throw std::invalid_argument("spatializer cannot be null");
 	}
-	audio_spatializer* get_spatializer() const override { return spatializer; }
-	void forget_spatializer() override { spatializer = nullptr; }
+	~spatializer_component_node_impl() {
+		std::lock_guard<std::mutex> lock(g_former_components_mutex);
+		auto it = g_former_components.find(spatializer); // Under that lock, the spatializer can't forget this meanwhile; one that went already forgot it and left no entry.
+		if (it == g_former_components.end()) return;
+		it->second.erase(std::remove(it->second.begin(), it->second.end(), this), it->second.end());
+		if (it->second.empty()) g_former_components.erase(it);
+	}
+	audio_spatializer* get_spatializer() const override {
+		std::lock_guard<std::mutex> lock(spatializer_mutex);
+		return spatializer;
+	}
+	void forget_spatializer() override {
+		std::lock_guard<std::mutex> lock(spatializer_mutex);
+		spatializer = nullptr;
+	}
+	// Let go of by its spatializer while a script may hold it: it keeps working by that spatializer until the spatializer goes. Out of memory recording it, it forgets the spatializer at once instead, as it did since ff098a6e.
+	void keep_working_after_release() {
+		std::lock_guard<std::mutex> lock(g_former_components_mutex);
+		const audio_spatializer* s = get_spatializer();
+		if (!s) return;
+		try {
+			std::vector<spatializer_component_node_impl*> &formers = g_former_components[s];
+			if (std::find(formers.begin(), formers.end(), this) == formers.end()) formers.push_back(this);
+		} catch (...) {
+			forget_spatializer();
+		}
+	}
 };
+// Called as a spatializer goes: each component it let go of forgets it, waiting for a block being processed with it to finish.
+void forget_former_components(const audio_spatializer* s) {
+	std::lock_guard<std::mutex> lock(g_former_components_mutex);
+	auto it = g_former_components.find(s);
+	if (it == g_former_components.end()) return;
+	for (spatializer_component_node_impl* component : it->second) component->forget_spatializer();
+	g_former_components.erase(it);
+}
+static void keep_former_component(spatializer_component_node* component) {
+	if (auto impl = dynamic_cast<spatializer_component_node_impl*>(component)) impl->keep_working_after_release();
+	else component->forget_spatializer();
+}
 
 // The volume applied, ramped to each new one over the frames MiniAudio's spatializer smooths its gain over, as MiniAudio did the cones' when it applied them, rather than stepping at each block. Not with ma_gainer, whose stereo path in MiniAudio 0.11.25 advances its ramp once every two frames while counting each, so a block covered half its ramp and the next began with a step. Only the audio thread uses these.
 struct gain_ramp {
@@ -2376,7 +2426,7 @@ public:
 	void apply_cones() override { attenuates = true; }
 	void process(const float** frames_in, unsigned int* frame_count_in, float** frames_out, unsigned int* frame_count_out) override {
 		audio_spatialization_parameters params;
-		if (impl && spatializer && spatializer->get_parameters(params)) {
+		if (impl && spatial_parameters(params)) {
 			impl->process(params, frames_in, frame_count_in, frames_out, frame_count_out);
 			if (attenuates && !(cones.at(1) && params.cone_volume == 1)) cones.apply(frames_out[0], frames_out[0], min(*frame_count_in, *frame_count_out), params.cone_volume);
 		} else ma_copy_pcm_frames(frames_out[0], frames_in[0], min(*frame_count_in, *frame_count_out), ma_format_f32, get_engine()->get_channels());
@@ -2408,9 +2458,8 @@ public:
 	~basic_panner_impl() { destroy_node(); }
 	void process(const float** frames_in, unsigned int* frame_count_in, float** frames_out, unsigned int* frame_count_out) override {
 		ma_uint32 frameCount = *frame_count_out;
-		if (!spatializer) goto fail;
 		audio_spatialization_parameters params;
-		if (!spatializer->get_parameters(params)) goto fail;
+		if (!spatial_parameters(params)) goto fail;
 		ma_panner_set_pan(&panner, pan_db_to_linear(pan_amount((params.listener_direction_x * params.listener_distance) * params.directional_attenuation_factor * 1.75)));
 		if (frameCount > *frame_count_in) frameCount = *frame_count_in;
 		ma_panner_process_pcm_frames(&panner, frames_out[0], frames_in[0], frameCount);
@@ -2462,7 +2511,7 @@ public:
 		const unsigned int frames = min(*frame_count_in, *frame_count_out), channels = get_engine()->get_channels();
 		if (silence.rest(frames_in[0], frames_out[0], frames, channels, [this] { hrtf.reset(); })) return;
 		audio_spatialization_parameters params;
-		if (!spatializer || !spatializer->get_parameters(params)) {
+		if (!spatial_parameters(params)) {
 			ma_copy_pcm_frames(frames_out[0], frames_in[0], frames, ma_format_f32, channels);
 			return;
 		}
@@ -2500,7 +2549,7 @@ public:
 	void process(const float** frames_in, unsigned int* frame_count_in, float** frames_out, unsigned int* frame_count_out) override {
 		const ma_uint32 frames = min(*frame_count_out, *frame_count_in);
 		audio_spatialization_parameters params;
-		if (spatializer && spatializer->get_parameters(params)) ramp.apply(frames_in[0], frames_out[0], frames, volume_with_cones(curve(params, params.listener_distance), params));
+		if (spatial_parameters(params)) ramp.apply(frames_in[0], frames_out[0], frames, volume_with_cones(curve(params, params.listener_distance), params));
 		else ma_copy_pcm_frames(frames_out[0], frames_in[0], frames, ma_format_f32, get_engine()->get_channels());
 	}
 };
@@ -2526,7 +2575,7 @@ public:
 		})) return;
 		curve_attenuator_impl::process(frames_in, frame_count_in, frames_out, frame_count_out);
 		audio_spatialization_parameters params;
-		if (!spatializer || !spatializer->get_parameters(params)) return;
+		if (!spatial_parameters(params)) return;
 		const float farthest = params.max_distance > params.min_distance ? params.max_distance : params.min_distance; // Past which the distance attenuates no more, rather than darkening on for good where min_gain keeps the sound heard.
 		const float distance = (params.listener_distance < farthest ? params.listener_distance : farthest) * meters_per_unit;
 		if (distance != air_distance) {

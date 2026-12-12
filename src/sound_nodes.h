@@ -525,7 +525,7 @@ public:
 class spatializer_component_node : public virtual effect_node {
 public:
 	virtual audio_spatializer* get_spatializer() const = 0;
-	virtual void forget_spatializer() {} // Its spatializer is going; after this the component passes audio through.
+	virtual void forget_spatializer() {} // Its spatializer is going; after this the component passes audio through. A component its spatializer let go of keeps working by it until then.
 	virtual void apply_cones() {} // Made as an attenuator: a plugin's, which knows nothing of the cones' volume (see audio_spatialization_parameters::cone_volume), has NVGT apply it.
 };
 
