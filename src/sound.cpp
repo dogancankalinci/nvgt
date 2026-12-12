@@ -527,6 +527,17 @@ static bool audio_device_id(ma_device_type type, int index, ma_device_id &id) {
 	id = list[index].id;
 	return true;
 }
+// The id of the system's default output device, from the list taken anew; false where it can't be listed or no device is marked the default.
+static bool default_output_device_id(ma_device_id &id) {
+	if (!refresh_audio_devices()) return false;
+	std::lock_guard<std::mutex> lock(g_devices_mutex);
+	for (const ma_device_info &info : g_sound_output_devices) {
+		if (!info.isDefault) continue;
+		id = info.id;
+		return true;
+	}
+	return false;
+}
 // The index of an open device in its list, or -1. A device that isn't there, as one plugged in after the lists were taken, has them taken anew once; one still missing then isn't looked for anew until another device goes missing.
 static bool on_an_audio_thread();
 static int audio_device_index(ma_device_type type, const ma_device_id &id) {
@@ -862,6 +873,9 @@ class audio_engine_impl final : public audio_node_impl, public virtual audio_eng
 	std::unique_ptr<ma_resource_manager> resource_manager;
 	std::unique_ptr<ma_device> device;
 	bool device_follows_default = true; // Whether the device was opened as the system's default rather than by its id, as the constructor and assigning -1 do.
+	// The default device as it was when set_device(-1) last opened it, if known. Assigning -1 again leaves the device alone only while the default is still that device, where reopening would change nothing but leave a gap; otherwise it is opened anew, as it always was, so that on a backend whose default-opened stream stays where it is when the system's default changes, playback moves to the new default (6670164f left it alone whenever it followed the default).
+	ma_device_id default_when_opened;
+	bool default_when_opened_known = false;
 	std::atomic<bool> started{false}; // Whether the engine is meant to run: started by the constructor or start(), until stop(). set_device() starts the new device only then.
 	// set_device(), start() and stop() of the engine, one at a time: two threads changing its device at once, as by assigning sound_output_device, uninitialised and opened its one ma_device under each other, and both waited for good.
 	mutable std::mutex device_mutex;
@@ -1091,12 +1105,14 @@ public:
 			g_soundsystem_last_error = MA_INVALID_ARGS;
 			return false;
 		}
+		ma_device_id current_default;
+		const bool current_default_known = device == -1 && default_output_device_id(current_default); // Before the lock, as the list is taken for a device in use under it.
 		std::lock_guard<std::mutex> lock(device_mutex);
 		ma_device *old_dev = ma_engine_get_device(&*engine);
 		bool old_open = old_dev && ma_device_get_state(old_dev) != ma_device_state_uninitialized;
 		if (!old_dev) return false;
-		// Nothing to change: the default asked for while following it, or a device asked for that is open as that device, and running if the engine is. A device open as the default follows the system's default, even while it is the device asked for by its index, so that one is opened anew as the device itself; and one the backend stopped, as after a reroute that failed, is opened anew too, which asking for it again is a script's way to recover.
-		if (old_open && (!started || ma_device_is_started(old_dev)) && (device == -1? device_follows_default : !device_follows_default && ma_device_id_equal(&old_dev->playback.id, &requested_id))) return (g_soundsystem_last_error = MA_SUCCESS) == MA_SUCCESS;
+		// Nothing to change: the default asked for while following it and still the device it was opened as (see default_when_opened), or a device asked for that is open as that device, and running if the engine is. A device open as the default follows the system's default, even while it is the device asked for by its index, so that one is opened anew as the device itself; and one the backend stopped, as after a reroute that failed, is opened anew too, which asking for it again is a script's way to recover.
+		if (old_open && (!started || ma_device_is_started(old_dev)) && (device == -1? device_follows_default && current_default_known && default_when_opened_known && ma_device_id_equal(&default_when_opened, &current_default) : !device_follows_default && ma_device_id_equal(&old_dev->playback.id, &requested_id))) return (g_soundsystem_last_error = MA_SUCCESS) == MA_SUCCESS;
 		ma_engine_stop(&*engine);
 		// As the constructor opens the device, with the engine's own format, which stays the same whichever device it is on and is still known after a device couldn't be opened.
 		ma_device_config cfg = ma_device_config_init(ma_device_type_playback);
@@ -1118,6 +1134,8 @@ public:
 		if ((g_soundsystem_last_error = ma_device_init(&g_sound_context, &cfg, old_dev)) == MA_SUCCESS) {
 			if (!started || (g_soundsystem_last_error = ma_engine_start(&*engine)) == MA_SUCCESS) { // An engine that was never started, or that the script stopped, stays stopped on the new device.
 				device_follows_default = device == -1;
+				default_when_opened_known = current_default_known;
+				if (current_default_known) default_when_opened = current_default;
 				return true;
 			}
 			uninit_device(old_dev); // Opened but couldn't start, as a busy device or an AAudio one can: taken as one that couldn't be opened, rather than left in use silent while it read back as the device asked for.
@@ -1132,6 +1150,7 @@ public:
 			uninit_device(old_dev);
 			return false;
 		};
+		default_when_opened_known = false; // Whichever device opens below, the next -1 opens the default anew, as it always did.
 		bool reopened = old_open && reopen(previous_default? nullptr : &previous_id);
 		if (!reopened && !(old_open && previous_default)) {
 			reopened = reopen(nullptr);
