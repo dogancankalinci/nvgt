@@ -1,0 +1,1 @@
+iOS stubs + legacy_sound for iOS, private nvgt_config.h and legacy_sound config.h, built from 38f05a0c742fdddcaf6ab6c0e83e58922ebcb36f at 2026-12-12T14:39:45Z
