@@ -833,7 +833,8 @@ static unsigned char* sound_read_pack_member(legacy_pack* p, const std::string& 
 // Inserts (or finds) a cache entry for filename holding the given bytes and takes a reference
 // on it. Ownership of data passes to the cache on success; on failure it is freed and NULL is
 // returned so the caller can fall back to plain streaming.
-static sound_preload* sound_preload_insert(const std::string& filename, unsigned char* data, unsigned int size, bool from_file = false, unsigned long long mtime = 0, unsigned int fsize = 0) {
+// standalone_if_full: where the cache has no room, the entry is made anyway, out of the cache, for the caller alone (freed once it lets go), rather than its bytes freed.
+static sound_preload* sound_preload_insert(const std::string& filename, unsigned char* data, unsigned int size, bool from_file = false, unsigned long long mtime = 0, unsigned int fsize = 0, bool standalone_if_full = false) {
 	std::lock_guard<std::recursive_mutex> scopelock(preload_mutex);
 	auto it = sound_preloads.find(filename);
 	if (it != sound_preloads.end()) {
@@ -843,7 +844,11 @@ static sound_preload* sound_preload_insert(const std::string& filename, unsigned
 		it->second->t = ticks(false);
 		return it->second;
 	}
-	if (!sound_preload_make_room(size)) { free(data); return NULL; }
+	bool standalone = false;
+	if (!sound_preload_make_room(size)) {
+		if (!standalone_if_full) { free(data); return NULL; }
+		standalone = true;
+	}
 	sound_preload* pre = (sound_preload*)malloc(sizeof(sound_preload));
 	if (!pre) { free(data); return NULL; }
 	memset(pre, 0, sizeof(sound_preload));
@@ -859,6 +864,10 @@ static sound_preload* sound_preload_insert(const std::string& filename, unsigned
 	}
 	pre->ref = 1;
 	pre->t = ticks(false);
+	if (standalone) { // As an entry taken out of the cache: freed by the last release.
+		pre->orphaned = true;
+		return pre;
+	}
 	sound_preloads[filename] = pre;
 	sound_preload_total += size;
 	return pre;
@@ -1006,7 +1015,8 @@ static sound_preload* sound_preload_capture_pcm(HSTREAM channel, const std::stri
 	if (got == (DWORD) -1 || !got) { free(samples); return NULL; }
 	wav_header h = make_wav_header(got + 44, ci.freq, 32, ci.chans, 3);
 	memcpy(samples, &h, 44);
-	sound_preload* pre = sound_preload_insert(filename, samples, got + 44);
+	// Not rewound, the entry is made for this sound even where the cache is full: refused then, its bytes were freed and the sound played its own stream, which this read to its end, silent.
+	sound_preload* pre = sound_preload_insert(filename, samples, got + 44, false, 0, 0, !rewound);
 	if (pre && rewound) { sound_preload_release(pre); return NULL; } // this sound plays from its own stream; the cache keeps the copy
 	return pre;
 }
