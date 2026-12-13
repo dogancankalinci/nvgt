@@ -220,6 +220,7 @@ vcpkg_from_github(
         fix-handle-comparison-operand-variable.patch
         fix-chained-handle-assignment-hold.patch
         fix-variadic-native-behaviour-calls.patch
+        fix-refused-callback-convs-keep-previous.patch
 )
 
 vcpkg_cmake_configure(

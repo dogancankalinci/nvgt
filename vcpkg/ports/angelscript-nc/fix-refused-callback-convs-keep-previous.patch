@@ -1,0 +1,51 @@
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+index 776fb07..9ba1cad 100644
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -6873,16 +6873,14 @@ void asCContext::CallLineCallback()
+ // interface
+ int asCContext::SetExceptionCallback(const asSFuncPtr &callback, void *obj, int callConv)
+ {
++	// ALTERED: a refused calling convention leaves the callback as it was. It was left enabled with the new object, so the
++	// next script exception called the function kept from before with that object (one cleared before was called again),
++	// or a null function pointer if no callback had been set.
++	if( (unsigned)callConv == asCALL_GENERIC || (unsigned)callConv == asCALL_THISCALL_OBJFIRST || (unsigned)callConv == asCALL_THISCALL_OBJLAST )
++		return asNOT_SUPPORTED;
+ 	m_exceptionCallback = true;
+ 	m_exceptionCallbackObj = obj;
+ 	bool isObj = false;
+-	if( (unsigned)callConv == asCALL_GENERIC || (unsigned)callConv == asCALL_THISCALL_OBJFIRST || (unsigned)callConv == asCALL_THISCALL_OBJLAST )
+-	{
+-		// ALTERED: the callback was left enabled, so the next script exception called the function kept from before (with
+-		// the new object), or a null function pointer if no callback had been set
+-		m_exceptionCallback = false;
+-		return asNOT_SUPPORTED;
+-	}
+ 	if( (unsigned)callConv >= asCALL_THISCALL )
+ 	{
+ 		isObj = true;
+diff --git a/sdk/angelscript/source/as_scriptengine.cpp b/sdk/angelscript/source/as_scriptengine.cpp
+index 569508c..b81b3ca 100644
+--- a/sdk/angelscript/source/as_scriptengine.cpp
++++ b/sdk/angelscript/source/as_scriptengine.cpp
+@@ -7768,16 +7768,13 @@ int asCScriptEngine::SetTranslateAppExceptionCallback(const asSFuncPtr &callback
+ 	}
+ 
+ 	// Detect the new callback
++	// ALTERED: a refused calling convention leaves the callback as it was, see asCContext::SetExceptionCallback (here the next
++	// C++ exception from a registered function called the kept function with the new object, or a null function pointer)
++	if ((unsigned)callConv == asCALL_GENERIC || (unsigned)callConv == asCALL_THISCALL_OBJFIRST || (unsigned)callConv == asCALL_THISCALL_OBJLAST)
++		return asNOT_SUPPORTED;
+ 	translateExceptionCallback = true;
+ 	translateExceptionCallbackObj = param;
+ 	bool isObj = false;
+-	if ((unsigned)callConv == asCALL_GENERIC || (unsigned)callConv == asCALL_THISCALL_OBJFIRST || (unsigned)callConv == asCALL_THISCALL_OBJLAST)
+-	{
+-		// ALTERED: the callback was left enabled, see asCContext::SetExceptionCallback (here the next C++ exception from
+-		// a registered function called the kept function, or a null function pointer)
+-		translateExceptionCallback = false;
+-		return asNOT_SUPPORTED;
+-	}
+ 	if ((unsigned)callConv >= asCALL_THISCALL)
+ 	{
+ 		isObj = true;
