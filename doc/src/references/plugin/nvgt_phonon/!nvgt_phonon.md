@@ -13,3 +13,5 @@ The plugin adds these to the script engine:
 * the `sound_environment` and `sound_environment_source` classes, with the `sound_environment_reflection_type` and `sound_environment_occlusion_type` enums,
 * the `audio_panner_phonon_hrtf` and `audio_attenuator_phonon` values for selecting Steam Audio's panner and attenuator,
 * the `phonon_binaural_node` class.
+
+They are registered in the namespace NVGT's sound system is in: with `#pragma namespace sound upcoming`, as a script using legacy_sound beside it does, they are `upcoming::sound_environment` and so on.

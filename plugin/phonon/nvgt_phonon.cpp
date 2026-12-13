@@ -118,7 +118,18 @@ plugin_main(nvgt_plugin_shared* shared) {
 	if (!prepare_plugin(shared)) return false;
 	if (steam_audio_is_shared_library()) nvgt_bundle_shared_library("phonon");
 	nvgt_register_shutdown_notification(phonon_shutdown);
-	RegisterPhononNodes(shared->script_engine);
-	RegisterSoundEnvironment(shared->script_engine);
+	// In the namespace NVGT's sound system was registered in, which #pragma namespace sound <name> moves it into, as a script using legacy_sound beside it does: registered in the global namespace, every declaration naming audio_engine, sound or mixer failed to compile there, and the plugin couldn't be used at all.
+	asIScriptEngine* engine = shared->script_engine;
+	const std::string previous = engine->GetDefaultNamespace();
+	for (asUINT i = 0; i < engine->GetObjectTypeCount(); i++) {
+		asITypeInfo* type = engine->GetObjectTypeByIndex(i);
+		if (type && std::string(type->GetName()) == "audio_engine") {
+			engine->SetDefaultNamespace(type->GetNamespace());
+			break;
+		}
+	}
+	RegisterPhononNodes(engine);
+	RegisterSoundEnvironment(engine);
+	engine->SetDefaultNamespace(previous.c_str());
 	return true;
 }
