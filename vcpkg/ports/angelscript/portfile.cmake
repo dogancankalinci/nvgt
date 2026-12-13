@@ -219,6 +219,7 @@ vcpkg_from_github(
         fix-line-callback-change-after-exception.patch
         fix-handle-comparison-operand-variable.patch
         fix-chained-handle-assignment-hold.patch
+        fix-variadic-native-behaviour-calls.patch
 )
 
 vcpkg_cmake_configure(

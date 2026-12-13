@@ -1,0 +1,43 @@
+diff --git a/sdk/angelscript/source/as_callfunc.cpp b/sdk/angelscript/source/as_callfunc.cpp
+index 39c0287..9f886b1 100644
+--- a/sdk/angelscript/source/as_callfunc.cpp
++++ b/sdk/angelscript/source/as_callfunc.cpp
+@@ -1023,6 +1023,17 @@ int CallSystemFunction(int id, asCContext *context)
+ 	}
+ #endif
+ 
++	// ALTERED: a variadic behaviour registered with a native calling convention (RegisterObjectBehaviour accepts one, unlike
++	// RegisterGlobalFunction and RegisterObjectMethod) isn't called. It got the count and the variadic arguments where its
++	// declared parameters should be, and only those were taken off the stack, which left the script's stack pointer off. The
++	// call raises an exception and its arguments are freed, as for any call that isn't made; the registration and every
++	// script that doesn't call the behaviour stay as they were.
++	if( descr->IsVariadic() )
++	{
++		context->SetInternalException(TXT_INVALID_CALLING_CONVENTION);
++		return int(args - context->m_regs.stackPointer) + CleanArgsOfUnmadeCall(context, descr, args);
++	}
++
+ 	// ALTERED: a null reference to an object is refused before anything is taken from the stack, see PrepareObjectRefArgs
+ 	// ALTERED: a call that isn't made returns the size of the arguments it consumed (the object pointer and what
+ 	// CleanArgsOfUnmadeCall walked), as a call that is made does. It returned 0, and asBC_ALLOC, which takes the address of
+diff --git a/sdk/angelscript/source/as_scriptengine.cpp b/sdk/angelscript/source/as_scriptengine.cpp
+index 6c16631..569508c 100644
+--- a/sdk/angelscript/source/as_scriptengine.cpp
++++ b/sdk/angelscript/source/as_scriptengine.cpp
+@@ -2347,16 +2347,6 @@ int asCScriptEngine::RegisterBehaviourToObjectType(asCObjectType *objectType, as
+ 	}
+ 	func.name.Format("$beh%d", behaviour);
+ 
+-	// ALTERED: as for global functions and methods, a variadic behaviour is only supported with the generic calling
+-	// convention. With a native one the variadic arguments and their count were passed as if they were the declared
+-	// parameters, and only the declared parameters popped, so the script's stack pointer was left off.
+-	if( func.IsVariadic() && callConv != asCALL_GENERIC )
+-	{
+-		if( listPattern )
+-			listPattern->Destroy(this);
+-		return ConfigError(asNOT_SUPPORTED, "RegisterObjectBehaviour", objectType->name.AddressOf(), decl);
+-	}
+-
+ 	if( behaviour != asBEHAVE_FACTORY && behaviour != asBEHAVE_LIST_FACTORY )
+ 	{
+ 		func.objectType = objectType;
