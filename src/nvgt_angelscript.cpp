@@ -452,8 +452,12 @@ void Exit(int retcode = 0) {
 	if (g_ctxMgr) g_ctxMgr->AbortAll(); // Gone once the script ended, while the destructors that discarding its module runs can still call exit(). Called on a script thread, it only aborts what the main thread is executing and leaves the rest to it.
 }
 asPWORD script_exit_count() { return g_exit_count; }
+bool thread_is_main(); // threading.cpp
+bool script_thread_aborting(); // threading.cpp
 // Whether a registered function that runs script callbacks one after another, called by ctx, must run no more of them: exit() was called since ctx began (by a callback, by a thread, or by the script), so ctx is ending. Passing the abort on (pop_nested_state) isn't enough to stop them, as the next nested call puts it aside until it returns, and a callback with a context of its own isn't aborted at all. A context taken from the pool after exit() was called, like the one on_exit() or a destructor runs in, runs its callbacks.
 bool script_callbacks_stopped(asIScriptContext* ctx) {
+	// exit() ends what the main thread executes. A script thread (a thread object's, a pool's or an async call's run) goes on after it, until the script is over (script_threads_stop()), and so do the callbacks its registered functions run, as they always did: stopped by the exit count, a thread sorting or finding a path while on_exit() waited for it got an unsorted array or no path. It runs no more of them once what it executes is being aborted.
+	if (!thread_is_main()) return ctx && script_thread_aborting();
 	asPWORD exits = g_exit_count;
 	return exits && ctx && asPWORD(ctx->GetUserData(EXIT_COUNT_USER_DATA)) != exits;
 }
