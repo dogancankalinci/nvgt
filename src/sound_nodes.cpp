@@ -108,7 +108,7 @@ static bool q_in_range(double q) { return node_value_in_range(q > 0 || std::isin
 static double clamped_gain(double gain_db) { return gain_db; }
 static float clamped_decay(float value) { return std::clamp(value, -1.0f, 1.0f); }
 static float clamped_room_size(float value) { return std::clamp(value, -6.0f, 1.07f); }
-static float clamped_damping(float value) { return std::clamp(value, 0.0f, 1.25f); }
+static float clamped_damping(float value) { return std::clamp(value, 0.0f, std::nextafter(1.25f, 0.0f)); } // Just under 1.25, where verblib's damping of 0.8 * value reaches 1 and its combs keep what they hold for good.
 // MiniAudio divides a biquad filter's coefficients by a0 and keeps them as floats, and one that wasn't finite there made the filter's output NaN for good, as above: a q so near 0 that sin(w) / 2q overflowed did that. At a frequency so low that w is tiny, the poles lie so close to 1 that rounding a1 and a2 to floats could put one outside the unit circle: below about 1.35 Hz at 48 kHz, about half the frequencies made the output grow from the first sample until it was infinite, then NaN for good. And a pole the rounding left just inside it, within a fraction of a hertz of 0 or of half the sample rate, no longer had its zeros cancel it, so the filter's own rounding was amplified to hundreds of times full scale. Settings are refused unless MiniAudio's coefficients, worked out as it does, all come out finite, and the float filter's poles, the roots of z^2 + a1 z + a2, both lie at least 1e-5 inside the unit circle.
 static constexpr double filter_pi = 3.14159265358979323846264; // MiniAudio's MA_PI_D.
 static bool biquad_in_range(double b0, double b1, double b2, double a0, double a1, double a2) {
