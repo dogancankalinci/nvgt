@@ -1562,19 +1562,25 @@ legacy_sound::~legacy_sound() {
 		return;
 	close();
 	// close() only tears down what a loaded sound owns and keeps the rest for the next load. set_hrtf() and set_fx() can create the binaural effect and the per-sound mixer before anything was ever loaded (or after a load failed), and nothing else frees them once the object goes away.
-	LOCK_MIXER_GRAPH();
-	if (output_mixer) {
-		// The mixer's destructor detaches its stream from the parent while the handle is still set, so the audio thread stops pulling it (and running a positioning DSP that points at this sound) before the stream itself is freed.
-		HSTREAM dead_mixer = output_mixer->channel;
-		delete output_mixer;
-		output_mixer = NULL;
-		sound_reaper_push(dead_mixer);
+	sound_environment* detaching = NULL;
+	{
+		LOCK_MIXER_GRAPH();
+		if (output_mixer) {
+			// The mixer's destructor detaches its stream from the parent while the handle is still set, so the audio thread stops pulling it (and running a positioning DSP that points at this sound) before the stream itself is freed.
+			HSTREAM dead_mixer = output_mixer->channel;
+			delete output_mixer;
+			output_mixer = NULL;
+			sound_reaper_push(dead_mixer);
+		}
+		if (hrtf_effect)
+			iplBinauralEffectRelease(&hrtf_effect);
+		hrtf_effect = NULL;
+		// From the environment too, once nothing plays it: close() detaches a loaded sound, but one from new_sound() never loaded, or whose load failed, stayed attached, its source in the simulator and the environment's reference never given back, which kept the environment and its thread running for good.
+		detaching = env;
+		if (detaching && !detaching->detach_begin(this)) detaching = NULL;
 	}
-	if (hrtf_effect)
-		iplBinauralEffectRelease(&hrtf_effect);
-	hrtf_effect = NULL;
-	// From the environment too, once nothing plays it: close() detaches a loaded sound, but one from new_sound() never loaded, or whose load failed, stayed attached, its source in the simulator and the environment's reference never given back, which kept the environment and its thread running for good.
-	if (env) env->detach(this);
+	// Waited for after the graph lock, as close() waits: under it, every other thread's sound calls waited for the environment's next simulation. Nothing reaches this sound any more, out of the live sounds and its mixer.
+	if (detaching) detaching->detach_finish(this);
 	if (home_env) home_env->release();
 	home_env = NULL;
 }
