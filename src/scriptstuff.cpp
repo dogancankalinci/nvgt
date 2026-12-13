@@ -468,7 +468,7 @@ static void add_statement_limit_reason(std::string& reason, const script_functio
 	reason += std::to_string(data.max_statement_count);
 	reason += " exceeded";
 }
-// Stores a value of script_function.call()'s result. A number is kept as an int64 or a double, as the script's own dictionary::set() keeps it, since get() converts only from those: the result of a function returning an int, a float or another size, kept under its own type, couldn't be read back by any get().
+// Stores the final value of an &out or &inout argument in script_function.call()'s result. A number is kept as an int64 or a double, as the script's own dictionary::set() keeps it. (The return value keeps the type the function returns, as it always did; get() reads any number type as an int64 or a double, see OtherNumberToInt64 in scriptdictionary.cpp.)
 static void set_call_result(CScriptDictionary* d, const std::string& key, void* value, int type_id) {
 	switch (type_id) {
 		case asTYPEID_INT8: d->Set(key, asINT64(*(asINT8*)value)); break;
@@ -856,7 +856,8 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 		void* ret = ctx->GetAddressOfReturnValue();
 		// For a function returning a reference that is where the reference is kept, not the value it refers to, which was read from there: an int & gave the reference's low bits, a string & a string taken from the reference itself.
 		if (ret && (ret_tmods & asTM_INOUTREF)) ret = *(void**)ret;
-		if (ret) set_call_result(results, "0", ret, ret_type_id);
+		// Kept under the type the function returns, as it always was (print() and serialize() show that type, a uint64 above 2^63 included); get() reads it as an int64 or a double (see OtherNumberToInt64 in scriptdictionary.cpp), which it couldn't before.
+		if (ret) results->Set("0", ret, ret_type_id);
 	}
 	// Copying a result runs script code too (a script class's copy constructor or opAssign): results cut short by the limit are incomplete, and the call fails.
 	if (call_data.exceeded) {

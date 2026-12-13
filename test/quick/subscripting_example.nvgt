@@ -43,7 +43,7 @@ alert("test", people[0].name);
 }
 // This function needs arguments.
 int64 add(int n1, int n2) {
-	return n1 + n2; // Any number type can be returned too; call() stores numbers as int64 or double, as dictionary::set() does.
+	return n1 + n2; // Any number type can be returned too; get() reads the result as an int64 or a double whatever the function's number type.
 }
 // This function will be used to demonstrate how to catch script exceptions.
 void throw_exception() {
