@@ -485,13 +485,28 @@ static asINT64 call_real_to_int64(double d) {
 }
 static bool get_call_number(CScriptDictionary::CIterator& k, void* dest, int type_id) {
 	if (k.GetValue(dest, type_id)) return true;
-	if (type_id == asTYPEID_VOID || type_id == asTYPEID_BOOL || type_id > asTYPEID_DOUBLE || (k.GetTypeId() & asTYPEID_MASK_OBJECT)) return false; // GetValue() handles every bool and enum
+	if (type_id == asTYPEID_VOID || type_id == asTYPEID_BOOL || type_id > asTYPEID_DOUBLE) return false; // GetValue() handles every bool and enum
 	bool real = k.GetTypeId() == asTYPEID_DOUBLE || k.GetTypeId() == asTYPEID_FLOAT;
 	asINT64 i = 0;
 	double d = 0;
-	if (real ? !k.GetValue(d) : !k.GetValue(i)) return false;
+	if (real ? !k.GetValue(d) : !k.GetValue(i)) {
+		// An int or a float parameter, the two number types call() converted from the start, takes a value the dictionary can't convert to a number (a string, an object, a handle, a number kept under another type) as the 0 that conversion gives, as it always did, and the call is made. Any other number type refuses it, as before.
+		if (type_id == asTYPEID_INT32) {
+			*(int*)dest = 0;
+			return true;
+		}
+		if (type_id == asTYPEID_FLOAT) {
+			*(float*)dest = 0;
+			return true;
+		}
+		return false;
+	}
 	// A uint64 holds the reals from 2^63 up to 2^64, beyond an int64: they were clamped to 2^63 - 1 (1e19 arrived as 9223372036854775807, while a direct call passes 10000000000000000000).
 	if (real && type_id == asTYPEID_UINT64 && d >= 9223372036854775808.0) i = asINT64(d < 18446744073709551616.0 ? asQWORD(d) : ~asQWORD(0));
+	// An int parameter has always taken a real as the dictionary converts it to an int64 (what an int64 parameter still gets, through GetValue() above), cut to 32 bits: a real beyond the int64 range gave 0 on x86 (the conversion's INT64_MIN), which call_real_to_int64's clamp turned into -1.
+	else if (real && type_id == asTYPEID_INT32) {
+		if (!k.GetValue(i)) return false;
+	}
 	else if (real && type_id != asTYPEID_FLOAT) i = call_real_to_int64(d);
 	switch (type_id) {
 		case asTYPEID_INT8: *(asINT8*)dest = asINT8(i); break;
@@ -832,6 +847,8 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 	}
 	// What follows is the call's clean up, which runs no statement of the call (see failure): emptying args releases the caller's objects, whose destructors ran under the limit and failed a call whose function had completed.
 	scope.end();
+	// What call() made or held for the arguments is let go of before args is emptied, as the results are already gathered: the args dictionary's objects that call() held while the function ran then die as args is emptied, before the results go in and before the nested state is popped, as they always did, rather than after both.
+	release_made_arguments(made_objects, made_handles);
 	if (args) {
 		args->DeleteAll();
 		*args = *results;
@@ -846,7 +863,6 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 	unwind.armed = false;
 	if (new_context) g_ScriptEngine->ReturnContext(ctx);
 	else pop_nested_state(ctx);
-	release_made_arguments(made_objects, made_handles);
 	message_sink.End();
 	if (errors)
 		errors->Release();
