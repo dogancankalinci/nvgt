@@ -1456,6 +1456,8 @@ void ReturnContextCallback(asIScriptEngine *engine, asIScriptContext *ctx, void*
 	}
 }
 void ExceptionHandlerCallback(asIScriptContext *ctx, void* obj) {
+	// Not for a context marked so (see scriptarray.h), which had no exception callback: the exception of a comparison that find() or == ran there and let go of didn't take the place of the call stack get_last_exception_call_stack gave.
+	if (ctx->GetUserData(OWN_CALLBACK_CONTEXT_USER_DATA)) return;
 	// The call stack of the context raising the exception, not of asGetActiveContext(): a pooled context whose Prepare() fails (a function needing more stack than scripting.max_stack_size allows) raises a stack overflow before it runs, when no context may be active at all (preglobals(), or a destructor run when the module is discarded), and with another context active that context's call stack was recorded instead.
 	// Building the call stack's text can run out of memory, as when the exception is the add-on's "Out of memory": the bad_alloc left
 	// the engine through the catch blocks that called this callback, past the script's own try/catch, and ended the script

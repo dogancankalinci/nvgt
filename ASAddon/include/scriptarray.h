@@ -25,6 +25,13 @@
 
 BEGIN_AS_NAMESPACE
 
+// ALTERED: context user data marking a context that runs script callbacks for code of its own, which used to make it without
+// the application's callbacks: == and find() take one from the engine's pool when the script's context can't take a nested call,
+// and NVGT's script random generators make one for choice() and shuffle(). The application (NVGT) counts its statements towards
+// a script_function.call()'s statement limit, but leaves it out of its debugger, its profiler and the call stack it records for
+// an exception, as it was before.
+const asPWORD OWN_CALLBACK_CONTEXT_USER_DATA = 1005;
+
 struct SArrayBuffer;
 struct SArrayCache;
 

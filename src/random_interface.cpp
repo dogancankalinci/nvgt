@@ -659,7 +659,10 @@ void* random_script_array_choice(CScriptArray* array, asIScriptObject* scriptRng
 		return array->At(default_random()->range(0, array->GetSize() - 1));
 	asIScriptEngine* engine = scriptRng->GetEngine();
 	asIScriptContext* ctx = engine->CreateContext();
-	if (ctx) ctx->SetLineCallback(asFUNCTION(nvgt_line_callback), NULL, asCALL_CDECL); // See script_random_wrapper.
+	if (ctx) {
+		ctx->SetLineCallback(asFUNCTION(nvgt_line_callback), NULL, asCALL_CDECL); // See script_random_wrapper.
+		ctx->SetUserData((void*)1, OWN_CALLBACK_CONTEXT_USER_DATA); // Counted, but left out of the debugger and the profiler as before (see scriptarray.h).
+	}
 	asIScriptFunction* rangeFunc = scriptRng->GetObjectType()->GetMethodByDecl("int range(int, int)");
 	if (rangeFunc && ctx) {
 		ctx->Prepare(rangeFunc);
@@ -694,7 +697,10 @@ void random_script_array_shuffle(CScriptArray* array, asIScriptObject* scriptRng
 	shuffle_hold hold(array, nullptr); // The generator is held by the call (@+); see random_array_shuffle().
 	asIScriptEngine* engine = scriptRng->GetEngine();
 	asIScriptContext* ctx = engine->CreateContext();
-	if (ctx) ctx->SetLineCallback(asFUNCTION(nvgt_line_callback), NULL, asCALL_CDECL); // See script_random_wrapper.
+	if (ctx) {
+		ctx->SetLineCallback(asFUNCTION(nvgt_line_callback), NULL, asCALL_CDECL); // See script_random_wrapper.
+		ctx->SetUserData((void*)1, OWN_CALLBACK_CONTEXT_USER_DATA); // Counted, but left out of the debugger and the profiler as before (see scriptarray.h).
+	}
 	asIScriptFunction* rangeFunc = scriptRng->GetObjectType()->GetMethodByDecl("int range(int, int)");
 	asIScriptContext* ACtx = asGetActiveContext();
 	if (rangeFunc && ctx) {

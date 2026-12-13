@@ -1552,6 +1552,8 @@ bool CScriptArray::operator==(const CScriptArray &other) const
 					callerCtx->SetException("Out of memory");
 				return false;
 			}
+			// ALTERED: see OWN_CALLBACK_CONTEXT_USER_DATA (the context made here had no callbacks of the application's)
+			cmpContext->SetUserData((void*)1, OWN_CALLBACK_CONTEXT_USER_DATA);
 		}
 	}
 
@@ -1584,7 +1586,10 @@ bool CScriptArray::operator==(const CScriptArray &other) const
 				cmpContext->Abort();
 		}
 		else
+		{
+			cmpContext->SetUserData(0, OWN_CALLBACK_CONTEXT_USER_DATA); // ALTERED: see above
 			objType->GetEngine()->ReturnContext(cmpContext);
+		}
 	}
 
 	return isEqual;
@@ -1835,6 +1840,7 @@ int CScriptArray::Find(asUINT startAt, const void *value) const
 					callerCtx->SetException("Out of memory");
 				return -1;
 			}
+			cmpContext->SetUserData((void*)1, OWN_CALLBACK_CONTEXT_USER_DATA); // ALTERED: see operator==
 		}
 	}
 
@@ -1870,7 +1876,10 @@ int CScriptArray::Find(asUINT startAt, const void *value) const
 				cmpContext->Abort();
 		}
 		else
+		{
+			cmpContext->SetUserData(0, OWN_CALLBACK_CONTEXT_USER_DATA); // ALTERED: see above
 			objType->GetEngine()->ReturnContext(cmpContext);
+		}
 	}
 
 	return ret;
