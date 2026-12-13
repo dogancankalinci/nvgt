@@ -1,0 +1,188 @@
+diff --git a/sdk/angelscript/source/as_scriptengine.cpp b/sdk/angelscript/source/as_scriptengine.cpp
+index b81b3ca..136b4a4 100644
+--- a/sdk/angelscript/source/as_scriptengine.cpp
++++ b/sdk/angelscript/source/as_scriptengine.cpp
+@@ -5531,6 +5531,126 @@ void asCScriptEngine::CallObjectMethod(void *obj, void *param, asSSystemFunction
+ #endif
+ }
+ 
++// ALTERED: CallObjectMethod(obj, param, i, s) for a method that returns a pointer (a handle), which it gives back. Used for a
++// registered opAssign that returns a handle when it is a type's copy behaviour, see CallCopyBehaviour.
++void *asCScriptEngine::CallObjectMethodRetPtr(void *obj, void *param, asSSystemFunctionInterface *i, asCScriptFunction *s) const
++{
++#if defined(__GNUC__) || defined(AS_PSVITA)
++	if( i->callConv == ICC_CDECL_OBJLAST )
++	{
++		void *(*f)(void *, void *) = (void *(*)(void *, void *))(i->func);
++		return f(param, obj);
++	}
++	else if( i->callConv == ICC_GENERIC_METHOD )
++	{
++		asCGeneric gen(const_cast<asCScriptEngine*>(this), s, obj, (asDWORD*)&param);
++		void (*f)(asIScriptGeneric *) = (void (*)(asIScriptGeneric *))(i->func);
++		f(&gen);
++		return gen.objectRegister;
++	}
++#ifndef AS_NO_CLASS_METHODS
++	else if( i->callConv == ICC_VIRTUAL_THISCALL || i->callConv == ICC_THISCALL )
++	{
++		union
++		{
++			asSIMPLEMETHOD_t mthd;
++			struct
++			{
++				asFUNCTION_t func;
++				asPWORD baseOffset;  // Same size as the pointer
++			} f;
++		} p;
++		p.f.func = (asFUNCTION_t)(i->func);
++		p.f.baseOffset = asPWORD(i->baseOffset);
++
++		obj = (void*) ((char*) obj +  i->compositeOffset);
++		if(i->isCompositeIndirect)
++			obj = *((void**)obj);
++
++		void *(asCSimpleDummy::*f)(void*) = (void *(asCSimpleDummy::*)(void*))(p.mthd);
++		return (((asCSimpleDummy*)obj)->*f)(param);
++	}
++	else if( i->callConv >= ICC_THISCALL_OBJLAST )
++	{
++		union
++		{
++			asSIMPLEMETHOD_t mthd;
++			struct
++			{
++				asFUNCTION_t func;
++				asPWORD baseOffset;
++			} f;
++		} p;
++		p.f.func = (asFUNCTION_t)(i->func);
++		p.f.baseOffset = asPWORD(i->baseOffset);
++		void *(asCSimpleDummy::*f)(void*, void*) = (void *(asCSimpleDummy::*)(void*, void*))(p.mthd);
++		if( i->callConv == ICC_THISCALL_OBJLAST || i->callConv == ICC_VIRTUAL_THISCALL_OBJLAST )
++			return (((asCSimpleDummy*)i->auxiliary)->*f)(param, obj);
++		else
++			return (((asCSimpleDummy*)i->auxiliary)->*f)(obj, param);
++	}
++#endif
++	else /*if( i->callConv == ICC_CDECL_OBJFIRST */
++	{
++		void *(*f)(void *, void *) = (void *(*)(void *, void *))(i->func);
++		return f(obj, param);
++	}
++#else
++#ifndef AS_NO_CLASS_METHODS
++	if( i->callConv == ICC_THISCALL )
++	{
++		union
++		{
++			asSIMPLEMETHOD_t mthd;
++			asFUNCTION_t func;
++		} p;
++		p.func = (asFUNCTION_t)(i->func);
++		void *(asCSimpleDummy::*f)(void *) = (void *(asCSimpleDummy::*)(void *))(p.mthd);
++
++		obj = (void*) ((char*) obj +  i->compositeOffset);
++		if(i->isCompositeIndirect)
++			obj = *((void**)obj);
++
++		obj = (void*)(asPWORD(obj) + i->baseOffset);
++		return (((asCSimpleDummy*)obj)->*f)(param);
++	}
++	else if( i->callConv == ICC_THISCALL_OBJFIRST || i->callConv == ICC_THISCALL_OBJLAST )
++	{
++		union
++		{
++			asSIMPLEMETHOD_t mthd;
++			asFUNCTION_t func;
++		} p;
++		p.func = (asFUNCTION_t)(i->func);
++		void *(asCSimpleDummy::*f)(void *, void *) = (void *(asCSimpleDummy::*)(void *, void *))p.mthd;
++		void *aux = (void*)(asPWORD(i->auxiliary) + i->baseOffset);
++		if( i->callConv == ICC_THISCALL_OBJLAST )
++			return (((asCSimpleDummy*)aux)->*f)(param, obj);
++		else
++			return (((asCSimpleDummy*)aux)->*f)(obj, param);
++	}
++	else
++#endif
++	if( i->callConv == ICC_CDECL_OBJLAST )
++	{
++		void *(*f)(void *, void *) = (void *(*)(void *, void *))(i->func);
++		return f(param, obj);
++	}
++	else if( i->callConv == ICC_GENERIC_METHOD )
++	{
++		asCGeneric gen(const_cast<asCScriptEngine*>(this), s, obj, (asDWORD*)&param);
++		void (*f)(asIScriptGeneric *) = (void (*)(asIScriptGeneric *))(i->func);
++		f(&gen);
++		return gen.objectRegister;
++	}
++	else /*if( i->callConv == ICC_CDECL_OBJFIRST )*/
++	{
++		void *(*f)(void *, void *) = (void *(*)(void *, void *))(i->func);
++		return f(obj, param);
++	}
++#endif
++}
++
+ void asCScriptEngine::CallGlobalFunction(void *param1, void *param2, asSSystemFunctionInterface *i, asCScriptFunction *s) const
+ {
+ 	if( i->callConv == ICC_CDECL )
+@@ -6293,17 +6413,39 @@ int asCScriptEngine::CallCopyBehaviour(void *dst, void *src, int funcId)
+ 		asCScriptObject *dstObj = reinterpret_cast<asCScriptObject*>(dst);
+ 		return dstObj->CopyFromAs(reinterpret_cast<asCScriptObject*>(src), CastToObjectType(reinterpret_cast<asCTypeInfo*>(dstObj->GetObjectType()))) < 0 ? asERROR : asSUCCESS;
+ 	}
+-	// ALTERED: not for an opAssign that returns a handle either (such as R@ opAssign(const R &in)), whose returned
+-	// reference CallObjectMethod dropped, so every such assignment leaked one reference to the destination. The context
+-	// releases the returned handle when it is unprepared.
+-	if( func->parameterTypes[0].IsReference() && !func->DoesReturnOnStack() && !func->returnType.IsObjectHandle() )
++	// ALTERED: an opAssign that returns a handle (such as R@ opAssign(const R &in)) is called directly too, as it always was, but
++	// the reference it returns is let go of: CallObjectMethod dropped it, so every such assignment leaked one reference to
++	// the destination. Called through a context instead, it ran as a nested call, where it saw a call stack of its own, and an
++	// exception it raised was reported at the opAssign, line 0, rather than at the script's line. A reference to a handle
++	// (R@ &opAssign) carries no reference and is called as any other.
++	bool returnsHandle = func->returnType.IsObjectHandle() && !func->returnType.IsReference();
++	if( func->parameterTypes[0].IsReference() && !func->DoesReturnOnStack() )
+ 	{
+ 		// ALTERED: a registered opAssign reports a failure by raising a script exception in the active context (as the
+ 		// default opAssign of a script class does when a member's copy fails, see asCScriptObject::CopyFromAs), which is
+ 		// a failed copy here: it was reported as made, to AssignScriptObject's caller and to the copy of a class's members.
+ 		asIScriptContext *active = asGetActiveContext();
+ 		bool hadException = active && active->GetState() == asEXECUTION_EXCEPTION;
+-		CallObjectMethod(dst, src, func->sysFuncIntf, func);
++		if( returnsHandle )
++		{
++			void *ret = CallObjectMethodRetPtr(dst, src, func->sysFuncIntf, func);
++			// The caller owns the returned reference, unless the function returns an auto handle (@+), which carries none
++			// (for a generic function only in the generic call mode that handles auto handles, as CallGeneric does)
++			bool isGeneric = func->sysFuncIntf->callConv == ICC_GENERIC_FUNC || func->sysFuncIntf->callConv == ICC_GENERIC_METHOD;
++			if( ret && !(func->sysFuncIntf->returnAutoHandle && (!isGeneric || ep.genericCallMode == 1)) )
++			{
++				if( func->returnType.IsFuncdef() )
++					reinterpret_cast<asCScriptFunction*>(ret)->Release();
++				else
++				{
++					asCObjectType *ot = CastToObjectType(func->returnType.GetTypeInfo());
++					if( ot && ot->beh.release )
++						CallObjectMethod(ret, ot->beh.release);
++				}
++			}
++		}
++		else
++			CallObjectMethod(dst, src, func->sysFuncIntf, func);
+ 		if( active && !hadException && active->GetState() == asEXECUTION_EXCEPTION )
+ 			return asERROR;
+ 		return asSUCCESS;
+diff --git a/sdk/angelscript/source/as_scriptengine.h b/sdk/angelscript/source/as_scriptengine.h
+index f70efdc..b696a01 100644
+--- a/sdk/angelscript/source/as_scriptengine.h
++++ b/sdk/angelscript/source/as_scriptengine.h
+@@ -242,6 +242,7 @@ public:
+ 	void  CallObjectMethod(void *obj, void *param, int func) const;
+ 	void  CallObjectMethod(void *obj, asSSystemFunctionInterface *func, asCScriptFunction *desc) const;
+ 	void  CallObjectMethod(void *obj, void *param, asSSystemFunctionInterface *func, asCScriptFunction *desc) const;
++	void *CallObjectMethodRetPtr(void *obj, void *param, asSSystemFunctionInterface *func, asCScriptFunction *desc) const; // ALTERED: see CallCopyBehaviour
+ 	bool  CallObjectMethodRetBool(void *obj, int func) const;
+ 	int   CallObjectMethodRetInt(void *obj, int func) const;
+ 	void *CallObjectMethodRetPtr(void *obj, int func) const;

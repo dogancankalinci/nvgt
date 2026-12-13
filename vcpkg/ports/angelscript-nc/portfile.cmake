@@ -223,6 +223,7 @@ vcpkg_from_github(
         fix-variadic-native-behaviour-calls.patch
         fix-refused-callback-convs-keep-previous.patch
         fix-later-by-value-args-call.patch
+        fix-copy-behaviour-handle-return-direct.patch
 )
 
 vcpkg_cmake_configure(
