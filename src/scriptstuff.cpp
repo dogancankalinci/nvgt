@@ -501,7 +501,8 @@ static bool get_call_number(CScriptDictionary::CIterator& k, void* dest, int typ
 		case asTYPEID_UINT16: *(asWORD*)dest = asWORD(i); break;
 		case asTYPEID_UINT32: *(asDWORD*)dest = asDWORD(i); break;
 		case asTYPEID_UINT64: *(asQWORD*)dest = asQWORD(i); break;
-		case asTYPEID_FLOAT: *(float*)dest = real ? float(d) : float(i); break;
+		// An integer for a float goes through a double, as call() always converted it: directly, an int64 beyond 2^53 can round to the other neighbouring float.
+		case asTYPEID_FLOAT: *(float*)dest = real ? float(d) : float(double(i)); break;
 		default: return false;
 	}
 	return true;
