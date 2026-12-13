@@ -536,7 +536,7 @@ public:
 					// A null handle, held here like any other, as the function may store one there.
 					ref_handles.emplace_back((void**)&ref_values[i], param_type);
 					success = ctx->SetArgAddress(i, &ref_values[i]);
-				} else if (by_ref) success = asINVALID_TYPE; // There is no value to refer to, and the function read or wrote through address 0.
+				} else if (by_ref) success = async_null_ref_arg(engine, i, param_typeid, param_type); // There is no value to refer to, and the function read or wrote through address 0.
 				else success = ctx->SetArgAddress(i, nullptr);
 			}
 			else if (arg_typeid & asTYPEID_MASK_OBJECT && !(arg_type && param_type && (arg_type == param_type || arg_type->DerivesFrom(param_type) || arg_type->Implements(param_type)))) success = asINVALID_TYPE;
@@ -574,12 +574,12 @@ public:
 					if (obj) engine->AddRefScriptObject(obj, arg_type);
 					ref_handles.emplace_back((void**)&ref_values[i], param_type);
 					success = ctx->SetArgAddress(i, &ref_values[i]);
-				} else if (!obj && !param_is_handle) success = asINVALID_TYPE; // A null handle for an object, refused like null itself (above): the function got a null reference or object.
+				} else if (!obj && !param_is_handle && by_ref) success = async_null_ref_arg(engine, i, param_typeid, param_type); // A null handle for a reference to an object, given room as null itself is (above): the function got a null reference. One for an object taken by value is passed as the null it is, as it always was: the function gets a null object, which raises "Null pointer access" in it only if it is used.
 				else {
 					success = ctx->SetArgObject(i, obj);
 					// An object passed by value is copied by SetArgObject(), which leaves the argument null when the copy fails (the copy constructor of a script class raised an exception): the function ran with a null object.
 					// With AngelScript's fix-setargobject-failed-copy it fails with asOUT_OF_MEMORY instead, which gave "Angelscript error -27 while setting argument": the same message as before.
-					if (!by_ref && !param_is_handle && (success == asOUT_OF_MEMORY || (success >= 0 && !*(void**)ctx->GetAddressOfArg(i)))) {
+					if (obj && !by_ref && !param_is_handle && (success == asOUT_OF_MEMORY || (success >= 0 && !*(void**)ctx->GetAddressOfArg(i)))) {
 						async_arg_failed(aCtx, format("Cannot copy object for argument %u of async function call", i + 1));
 						engine->ReturnContext(ctx);
 						return false;
@@ -713,6 +713,15 @@ public:
 		if (life) life->finished.set();
 		// This thread's AngelScript data (the list of active contexts and more) was never freed, a leak with every async call made on a thread of its own, which then ends. It is freed last, after release(), which can delete this object and run script destructors here.
 		asThreadCleanup();
+	}
+	// The argument of a reference parameter given null, or a null handle for a reference to an object: a null pointer, which the function read or wrote through (a crash), so the call was refused. It was passed, and a function not using the parameter ran as it always did: it gets room of its own instead, holding 0 or an empty object, kept until the call is over. An object of a script class isn't made, as its constructor is script code: it stays null, as it always was.
+	int async_null_ref_arg(asIScriptEngine* engine, asUINT i, int param_typeid, asITypeInfo* param_type) {
+		if (!(param_typeid & asTYPEID_MASK_OBJECT)) return ctx->SetArgAddress(i, &ref_values[i]);
+		if (!param_type || (param_type->GetFlags() & asOBJ_SCRIPT_OBJECT)) return ctx->SetArgAddress(i, nullptr);
+		void* obj = engine->CreateScriptObject(param_type);
+		if (!obj) return asINVALID_TYPE; // No default constructor, or no memory: refused, as before.
+		value_args.emplace_back(obj, param_type); // Room reserved for every parameter in call().
+		return ctx->SetArgAddress(i, obj);
 	}
 	void release_value_args() {
 		for (const auto& obj : value_args) g_ScriptEngine->ReleaseScriptObject(obj.first, obj.second);
