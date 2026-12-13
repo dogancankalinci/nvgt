@@ -171,13 +171,8 @@ public:
 		engine->duplicate();
 		audio_settings = {(IPLint32)engine->get_sample_rate(), SOUNDSYSTEM_FRAMESIZE};
 		threads = max(1, (int)thread::hardware_concurrency() / 2);
-		if (phonon_audio_settings().samplingRate == audio_settings.samplingRate) hrtf.reset(phonon_hrtf_retained());
-		else {
-			IPLHRTFSettings hrtf_settings{};
-			hrtf_settings.type = IPL_HRTFTYPE_DEFAULT;
-			hrtf_settings.volume = 1.0f;
-			context->createHRTF(&audio_settings, &hrtf_settings, hrtf.put());
-		}
+		hrtf.reset(phonon_hrtf_retained_at(audio_settings.samplingRate)); // Shared with the nodes of engines at the same rate (see phonon_hrtf_retained_at()).
+		if (!hrtf) hrtf.reset(phonon_hrtf_retained()); // A rate Steam Audio makes no HRTF at: the shared one, as nodes take it, rather than no environment. Its reflections may then not be decoded (see prepare()), as before.
 		// Neither checked before, so that a failure, as on running out of memory, left the decoding effects made later with no HRTF and clear() writing to a buffer never allocated: refused as the environment's other failures are, with what was taken given back, as the destructor doesn't run.
 		if (!hrtf || !listener_group.send.allocate(context, 1, audio_settings.frameSize)) {
 			hrtf.reset();

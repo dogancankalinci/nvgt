@@ -10,6 +10,7 @@
  * 3. This notice may not be removed or altered from any source distribution.
 */
 
+#include <map>
 #include "../../src/nvgt_plugin.h"
 #include <mutex>
 #include "../../src/sound.h"
@@ -60,6 +61,32 @@ api::IHRTF* phonon_hrtf_retained() {
 	std::lock_guard<std::mutex> l(g_init_mutex);
 	return g_hrtf ? g_hrtf->retain() : nullptr;
 }
+// The default HRTF made at another sample rate, one for each rate, made on first use and released at shutdown, referenced for the caller as above: made for each panner or node, every positioned sound on such an engine held an HRTF of its own.
+static std::map<int, api::IHRTF*> g_hrtfs_at_rates;
+api::IHRTF* phonon_hrtf_retained_at(int sample_rate) {
+	std::lock_guard<std::mutex> l(g_init_mutex);
+	if (!g_context) return nullptr;
+	if (sample_rate == g_audio_settings.samplingRate) return g_hrtf ? g_hrtf->retain() : nullptr;
+	auto found = g_hrtfs_at_rates.find(sample_rate);
+	if (found != g_hrtfs_at_rates.end()) return found->second? found->second->retain() : nullptr; // Null: Steam Audio made none at that rate, not asked again.
+	IPLAudioSettings settings{sample_rate, g_audio_settings.frameSize};
+	IPLHRTFSettings hrtf_settings{};
+	hrtf_settings.type = IPL_HRTFTYPE_DEFAULT; // As the shared one (see phonon_init()).
+	hrtf_settings.volume = 1.0f;
+	api::IHRTF* made = nullptr;
+	if (g_context->createHRTF(&settings, &hrtf_settings, &made) != IPL_STATUS_SUCCESS || !made) {
+		try {
+			g_hrtfs_at_rates[sample_rate] = nullptr;
+		} catch (...) {}
+		return nullptr;
+	}
+	try {
+		g_hrtfs_at_rates[sample_rate] = made;
+	} catch (...) { // No memory to keep it: the caller's alone.
+		return made;
+	}
+	return made->retain();
+}
 const IPLAudioSettings& phonon_audio_settings() { return g_audio_settings; }
 
 static bool steam_audio_is_shared_library() { // Whether Steam Audio was linked as a shared library that must ship with a compiled game, rather than statically.
@@ -79,6 +106,8 @@ static bool steam_audio_is_shared_library() { // Whether Steam Audio was linked 
 static void phonon_shutdown() { // Objects still holding references keep the context alive until they are released.
 	std::lock_guard<std::mutex> l(g_init_mutex);
 	if (g_hrtf) g_hrtf->release();
+	for (auto& at_rate : g_hrtfs_at_rates) if (at_rate.second) at_rate.second->release();
+	g_hrtfs_at_rates.clear();
 	if (g_context) g_context->release();
 	g_hrtf = nullptr;
 	g_context = nullptr;

@@ -35,16 +35,12 @@ struct phonon_hold {
 		if (!context.get()) throw runtime_error("Steam Audio was shut down");
 		settings = phonon_audio_settings();
 		if (engine) settings.samplingRate = (IPLint32)engine->get_sample_rate();
-		if (settings.samplingRate == phonon_audio_settings().samplingRate) {
+		hrtf.reset(phonon_hrtf_retained_at(settings.samplingRate)); // One for each rate, shared (see phonon_hrtf_retained_at()).
+		if (!hrtf.get()) { // A rate Steam Audio makes no HRTF at, as 22050 Hz: the shared HRTF and its settings, as every engine had before, rather than no node at all.
+			settings = phonon_audio_settings();
 			hrtf.reset(phonon_hrtf_retained());
-			if (!hrtf.get()) throw runtime_error("Steam Audio was shut down");
 		}
-		else {
-			IPLHRTFSettings hrtf_settings{};
-			hrtf_settings.type = IPL_HRTFTYPE_DEFAULT; // As the shared one is made (see phonon_init()).
-			hrtf_settings.volume = 1.0f;
-			if (context->createHRTF(&settings, &hrtf_settings, hrtf.put()) != IPL_STATUS_SUCCESS || !hrtf.get()) throw runtime_error("Steam Audio's HRTF could not be made at the engine's sample rate");
-		}
+		if (!hrtf.get()) throw runtime_error("Steam Audio was shut down");
 	}
 };
 

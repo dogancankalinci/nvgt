@@ -72,6 +72,7 @@ inline IPLSpeakerLayout speaker_layout_for_channels(int channels) {
 bool phonon_init();
 api::IContext* phonon_context_retained();
 api::IHRTF* phonon_hrtf_retained();
+api::IHRTF* phonon_hrtf_retained_at(int sample_rate); // The default HRTF at a sample rate, referenced for the caller; null on failure or after shutdown.
 const IPLAudioSettings& phonon_audio_settings();
 audio_engine* phonon_default_engine();
 
