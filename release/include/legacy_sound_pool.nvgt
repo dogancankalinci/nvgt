@@ -637,6 +637,7 @@ class sound_pool {
 
 	int get_sound_by_owner(string owner, int priority = 0) {
 		for (int i = 0; i <= highest_slot; i++) {
+			if (!verify_slot(i)) continue; // An empty slot's owner is "" and its priority 0, which an empty owner matched.
 			if (items[i].owner.substr(0, owner.length()) == owner and items[i].priority == priority)
 				return i;
 		}
