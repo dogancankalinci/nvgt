@@ -532,16 +532,20 @@ static bool audio_device_id(ma_device_type type, int index, ma_device_id &id) {
 	id = list[index].id;
 	return true;
 }
-// The id of the system's default output device, from the list taken anew; false where it can't be listed or no device is marked the default.
+// The id of the system's default output device, looked up in a list of its own: the lists scripts read are left as they were, as their indexes are of the lists as last read (taken anew, an index read before could name another device). False where the devices can't be listed or none is marked the default.
 static bool default_output_device_id(ma_device_id &id) {
-	if (!refresh_audio_devices()) return false;
-	std::lock_guard<std::mutex> lock(g_devices_mutex);
-	for (const ma_device_info &info : g_sound_output_devices) {
-		if (!info.isDefault) continue;
-		id = info.id;
-		return true;
-	}
-	return false;
+	if (!init_sound_context()) return false;
+	struct found_default { ma_device_id id; bool found = false; } found;
+	ma_result result = ma_context_enumerate_devices(&g_sound_context, [](ma_context*, ma_device_type type, const ma_device_info* info, void* user) -> ma_bool32 {
+		found_default* f = (found_default*)user;
+		if (type != ma_device_type_playback || !info->isDefault) return MA_TRUE;
+		f->id = info->id;
+		f->found = true;
+		return MA_FALSE;
+	}, &found);
+	if (result != MA_SUCCESS || !found.found) return false;
+	id = found.id;
+	return true;
 }
 // The index of an open device in its list, or -1. A device that isn't there, as one plugged in after the lists were taken, has them taken anew once; one still missing then isn't looked for anew until another device goes missing.
 static bool on_an_audio_thread();
