@@ -2229,7 +2229,11 @@ protected:
 		queue->emptied(); // What was queued is gone already; skipping it later would drop frames written after this.
 	}
 public:
-	unsigned int get_advised_read_frame_count() const override { return get_available_read(); }
+	unsigned int get_advised_read_frame_count() const override { // What is queued, while the queue is its own current source; reading another source, as a chain's head set to read on (see frames_to_take()), a block, as any source is advised.
+		ma_data_source* current = ma_data_source_get_current(const_cast<ma_data_source*>(static_cast<const ma_data_source*>(get_ma_data_source())));
+		if (current && current != get_ma_data_source()) return SOUNDSYSTEM_FRAMESIZE;
+		return get_available_read();
+	}
 	unsigned int write(const float* frames_in, unsigned int frame_count) override {
 		if (!rb) return 0;
 		// ma_pcm_rb_acquire_write only returns the CONTIGUOUS free region up to the end of the
