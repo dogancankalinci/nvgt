@@ -36,20 +36,29 @@ public:
 		p = retained;
 	}
 };
-// An IPLAudioBuffer that frees itself.
+// An IPLAudioBuffer that frees itself, holding a reference to the context it was allocated from until then: freed through a context its owner had already let go of, as the environment's objects release theirs before their buffers are destroyed, it called a context that could be gone at exit.
 struct ipl_buffer {
 	api::IContext* context = nullptr;
 	IPLAudioBuffer b{};
+	ipl_buffer() = default;
+	ipl_buffer(const ipl_buffer&) = delete;
+	ipl_buffer& operator=(const ipl_buffer&) = delete;
 	~ipl_buffer() { free(); }
 	bool allocate(api::IContext* ctx, int channels, int samples) {
 		if (b.data && b.numChannels == channels && b.numSamples == samples) return true;
 		free();
-		context = ctx;
-		return context->allocateAudioBuffer(channels, samples, &b) == IPL_STATUS_SUCCESS;
+		if (!ctx || ctx->allocateAudioBuffer(channels, samples, &b) != IPL_STATUS_SUCCESS) {
+			b = {};
+			return false;
+		}
+		context = ctx->retain();
+		return true;
 	}
 	void free() {
 		if (b.data) context->freeAudioBuffer(&b);
 		b = {};
+		if (context) context->release();
+		context = nullptr;
 	}
 	void clear() { for (int i = 0; i < b.numChannels; i++) for (int j = 0; j < b.numSamples; j++) b.data[i][j] = 0.0f; }
 };
