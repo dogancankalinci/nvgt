@@ -320,8 +320,9 @@ std::streampos chacha_istreambuf::seek_block(std::streampos pos) {
 		// At the end itself, when the data ends on a block boundary: there is nothing to read there, which is what a seek to the end means, so that seek succeeds with the source put back at that boundary, rather than failing as it did for one stream in 64.
 		if (skip != 0) return -1;
 		source->clear();
-		source->seekg(counter * 64 + source_offset);
-		if (!source->good()) return -1;
+		// Only the end itself: a block boundary past the end is as far out of reach as any other position there, and a seek to it fails as it always did (a source that can seek past its end took it).
+		source->seekg(0, std::ios_base::end);
+		if (!source->good() || std::streamoff(source->tellg()) != std::streamoff(counter * 64) + source_offset) return -1;
 		this->setg(NULL, NULL, NULL);
 		return counter * 64;
 	}
