@@ -409,7 +409,7 @@ class sound_pool {
 				items[slot].handle.seek(items[slot].start_offset);
 			if (start_pan != 0.0)
 				items[slot].handle.set_pan(start_pan);
-			if (start_volume < 0.0)
+			if (start_volume != 0.0) // A boost too, which the default engine takes up to +100 dB, as a sound reloaded in earshot and update_sound_start_values() apply it: only a cut was applied on the first play, so that a boosted looping sound played at 0 dB until it left earshot and came back.
 				items[slot].apply_volume(start_volume);
 			items[slot].apply_pitch(start_pitch);
 		}
