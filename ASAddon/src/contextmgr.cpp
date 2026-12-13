@@ -42,14 +42,16 @@ void ScriptSleep(asUINT milliSeconds)
 	{
 		// Get the context manager from the user data
 		CContextMgr *ctxMgr = reinterpret_cast<CContextMgr*>(ctx->GetUserData(CONTEXT_MGR));
-		// Not in a nested call, such as a callback that a registered function runs on the script's own context: that
-		// function resumes the call until it ends, so it can't sleep (as in a context from the pool, which has no
-		// manager), and setting the sleep time would have held back the interrupted execution's next yield() instead.
-		if( ctxMgr && !ctx->IsNested() )
+		if( ctxMgr )
 		{
 			// Suspend its execution. The VM will continue until the current
 			// statement is finished and then return from the Execute() method
-			ctx->Suspend();
+			// ALTERED: not in a nested call (a callback that a registered function runs on the script's own context), which
+			// can't stay suspended: a function popping it while suspended crashed, and the callers resume it until it ends,
+			// as AngelScript's own nested calls do. The sleep time is still set, as it was when such a call was resumed: the
+			// interrupted execution's next yield() waits for the rest of it.
+			if( !ctx->IsNested() )
+				ctx->Suspend();
 
 			// Tell the context manager when the context is to continue execution
 			ctxMgr->SetSleeping(ctx, milliSeconds);
