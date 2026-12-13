@@ -2569,13 +2569,15 @@ int legacy_mixer::set_fx(const std::string& fx, int idx) {
 	} else if(args[0]=="volume"&&args.size()>1) {
 		float volume=ff(args[1]);
 		float amp=pow(10.0f, (volume*100.0-100)/20.0);
-		if (!std::isfinite(amp)) t_ff_not_finite = true; // A volume so high its gain overflows, infinite as a parsed infinity is.
+		if (!(amp <= 100000)) t_ff_not_finite = true; // A volume whose gain overflows, or passes +100 dB, the most NVGT's engine takes a gain at: such a gain overflowed the sound's mixer, and every mixer it fed, to infinity and NaN.
 		e.type=BASS_FX_BFX_VOLUME;
 		BASS_BFX_VOLUME settings= {-1, amp};
 		memcpy(&effect_settings, &settings, sizeof(BASS_BFX_VOLUME));
 	} else if(args[0]=="lvolume"&&args.size()>1) {
 		e.type=BASS_FX_BFX_VOLUME;
-		BASS_BFX_VOLUME settings= {-1, ff(args[1])};
+		const float amp = ff(args[1]);
+		if (!(amp <= 100000)) t_ff_not_finite = true; // As for volume.
+		BASS_BFX_VOLUME settings= {-1, amp};
 		memcpy(&effect_settings, &settings, sizeof(BASS_BFX_VOLUME));
 	} else if(args[0]=="highpass"&&args.size()>3) {
 		e.type=BASS_FX_BFX_BQF;
