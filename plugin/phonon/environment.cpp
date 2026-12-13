@@ -124,7 +124,10 @@ bool environment_core::rebuild() { // Script thread, only while the worker is id
 	const int pool = max_sources;
 	while (group_count < pool) {
 		reflection_group* g = new reflection_group();
-		g->send.allocate(context, 1, audio_settings.frameSize);
+		if (!g->send.allocate(context, 1, audio_settings.frameSize)) { // Out of memory: fewer groups, rather than one the audio thread summed into through a null buffer.
+			delete g;
+			break;
+		}
 		g->send.clear();
 		groups[group_count] = g;
 		group_count++;
