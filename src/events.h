@@ -90,7 +90,7 @@ public:
 };
 
 // Must be in the header because of being a template.
-// Returns true to stop the event: the listener said so, or the script is ending (exit() was called, or the listener's execution was aborted), whereupon no more listeners run.
+// Returns true to stop the event: the listener said so, or the script is ending (exit() was called), whereupon no more listeners run. A listener aborted otherwise (the debugger's abort, an application's Abort(), a script_function.call() statement limit) returns false like any listener that didn't finish, and the event's other listeners run, as they did before; such an abort ends that listener only (see pop_nested_state()).
 template<typename... Args> inline bool engine_event_listener::fire(Args&&... args) {
 	asIScriptContext* ACtx = asGetActiveContext();
 	if (script_callbacks_stopped(ACtx)) return true;
@@ -111,7 +111,6 @@ template<typename... Args> inline bool engine_event_listener::fire(Args&&... arg
 	bool ret = false; // pass to next event.
 	if (func->GetReturnTypeId() == asTYPEID_VOID) angelscript_call(ctx, std::forward<Args>(args)...);
 	else ret = angelscript_call<bool>(ctx, std::forward<Args>(args)...);
-	if (ctx->GetState() == asEXECUTION_ABORTED) ret = true;
 	// The abort of a listener calling exit() is passed on to the execution that fired the event, which went on running after exit() when the nested state was popped with PopState().
 	new_context? g_ScriptEngine->ReturnContext(ctx) : pop_nested_state(ctx);
 	if (obj_strong) obj->GetRefType()->GetEngine()->ReleaseScriptObject(obj_strong, obj->GetRefType());
