@@ -224,6 +224,7 @@ vcpkg_from_github(
         fix-refused-callback-convs-keep-previous.patch
         fix-later-by-value-args-call.patch
         fix-copy-behaviour-handle-return-direct.patch
+        fix-abort-wins-over-call-exception.patch
 )
 
 vcpkg_cmake_configure(

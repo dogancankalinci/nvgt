@@ -1,0 +1,39 @@
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+index 9ba1cad..9d58006 100644
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -3621,6 +3621,12 @@ static const void *const dispatch_table[256] = {
+ 					m_regs.stackPointer      = l_sp;
+ 					m_regs.stackFramePointer = l_fp;
+ 
++					// ALTERED: an abort requested before the exception still ends the execution here, as it did when the suspend
++					// request was checked first: the exception isn't caught by a try block of the script, so no catch block runs
++					// before the abort. Execute then reports the abort, after an exception (see m_abortedAfterException).
++					if( m_doAbort && m_status.load(std::memory_order_relaxed) == asEXECUTION_EXCEPTION )
++						m_exceptionWillBeCaught = false;
++
+ 					return;
+ 				}
+ 				// Should the execution be suspended?
+@@ -3843,6 +3849,10 @@ static const void *const dispatch_table[256] = {
+ 						m_engine->CallFree(mem);
+ 						if( a ) *a = 0;
+ 
++						// ALTERED: an abort requested before the exception ends the execution here, see asBC_CALLSYS
++						if( m_doAbort && m_status.load(std::memory_order_relaxed) == asEXECUTION_EXCEPTION )
++							m_exceptionWillBeCaught = false;
++
+ 						return;
+ 					}
+ 					// Should the execution be suspended?
+@@ -5661,6 +5671,10 @@ static const void *const dispatch_table[256] = {
+ 					m_regs.stackPointer      = l_sp;
+ 					m_regs.stackFramePointer = l_fp;
+ 
++					// ALTERED: an abort requested before the exception ends the execution here, see asBC_CALLSYS
++					if( m_doAbort && m_status.load(std::memory_order_relaxed) == asEXECUTION_EXCEPTION )
++						m_exceptionWillBeCaught = false;
++
+ 					return;
+ 				}
+ 				// Should the execution be suspended?
