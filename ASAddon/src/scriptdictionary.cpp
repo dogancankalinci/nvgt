@@ -143,6 +143,37 @@ static int EnumUnderlyingTypeId(asIScriptEngine *engine, int enumTypeId)
 	asITypeInfo *ti = engine->GetTypeInfoById(enumTypeId);
 	return ti ? ti->GetUnderlyingTypeId() : asTYPEID_INT32;
 }
+// ALTERED: a number kept under a type of its own rather than as an int64 or a double (one set from C++ with that type, or read
+// by deserialize() from data written with it, such as a script class's int and float members, which its dictionary factory
+// reads) converts as an int64 or a double does: get() and the conversions gave nothing for it.
+static bool OtherNumberToInt64(int typeId, const void *src, asINT64 *out)
+{
+	switch( typeId )
+	{
+	case asTYPEID_INT8:   *out = *(const asINT8*)src; return true;
+	case asTYPEID_INT16:  *out = *(const asINT16*)src; return true;
+	case asTYPEID_INT32:  *out = *(const int*)src; return true;
+	case asTYPEID_UINT8:  *out = *(const asBYTE*)src; return true;
+	case asTYPEID_UINT16: *out = *(const asWORD*)src; return true;
+	case asTYPEID_UINT32: *out = *(const asDWORD*)src; return true;
+	case asTYPEID_UINT64: *out = asINT64(*(const asQWORD*)src); return true;
+	case asTYPEID_FLOAT:  *out = asINT64(*(const float*)src); return true;
+	default:              return false;
+	}
+}
+static bool OtherNumberToDouble(int typeId, const void *src, double *out)
+{
+	asINT64 i;
+	if( typeId == asTYPEID_FLOAT )
+		*out = *(const float*)src;
+	else if( typeId == asTYPEID_UINT64 )
+		*out = double(*(const asQWORD*)src);
+	else if( OtherNumberToInt64(typeId, src, &i) )
+		*out = double(i);
+	else
+		return false;
+	return true;
+}
 static void Int64ToEnum(asIScriptEngine *engine, int enumTypeId, asINT64 value, void *dst)
 {
 	switch( engine->GetSizeOfPrimitiveType(enumTypeId) )
@@ -1131,6 +1162,8 @@ bool CScriptDictValue::Get(void *value, int typeId) const
 		{
 			if( m_typeId == asTYPEID_INT64 )
 				*(double*)value = double(m_valueInt);
+			else if( OtherNumberToDouble(m_typeId, &m_valueInt, (double*)value) ) // ALTERED: see OtherNumberToInt64
+				;
 			else if (m_typeId == asTYPEID_BOOL)
 			{
 				// Use memcpy instead of type cast to make sure the code is endianess agnostic
@@ -1153,6 +1186,8 @@ bool CScriptDictValue::Get(void *value, int typeId) const
 		{
 			if( m_typeId == asTYPEID_DOUBLE )
 				*(asINT64*)value = asINT64(m_valueFlt);
+			else if( OtherNumberToInt64(m_typeId, &m_valueInt, (asINT64*)value) ) // ALTERED: see OtherNumberToInt64
+				;
 			else if (m_typeId == asTYPEID_BOOL)
 			{
 				// Use memcpy instead of type cast to make sure the code is endianess agnostic
@@ -1178,12 +1213,15 @@ bool CScriptDictValue::Get(void *value, int typeId) const
 			// ALTERED: a real into an enum whose underlying type is int (every enum declared without another) is converted
 			// straight to an int, as it always was and as the script's own double to int conversion does: going through an
 			// int64 kept the low 32 bits of a value beyond the int range (3e9 gave -1294967296, 1e20 gave 0) instead.
+			asINT64 other;
 			if( m_typeId == asTYPEID_DOUBLE && EnumUnderlyingTypeId(m_engine, typeId) == asTYPEID_INT32 )
 				*(int*)value = int(m_valueFlt);
 			else if( m_typeId == asTYPEID_DOUBLE )
 				Int64ToEnum(m_engine, typeId, asINT64(m_valueFlt), value);
 			else if( m_typeId == asTYPEID_INT64 )
 				Int64ToEnum(m_engine, typeId, m_valueInt, value);
+			else if( OtherNumberToInt64(m_typeId, &m_valueInt, &other) ) // ALTERED: see OtherNumberToInt64
+				Int64ToEnum(m_engine, typeId, other, value);
 			else if (m_typeId == asTYPEID_BOOL)
 			{
 				// Use memcpy instead of type cast to make sure the code is endianess agnostic
