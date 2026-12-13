@@ -850,6 +850,15 @@ template <class t> asINT64 diff_seconds(t &first, t &second) {
 	return make_diff_timespan(first, second).totalMicroseconds() / Timespan::SECONDS;
 }
 /**
+ * The length of the year the given object is in, and how far into that year it is as a fraction of it. Used internally by diff_years.
+*/
+template <class t> Timespan::TimeDiff get_duration_of_year(t &dt) {
+	return t(dt.year() + 1, 1, 1).utcTime() - t(dt.year(), 1, 1).utcTime();
+}
+template <class t> double time_since_year_start(t &dt) {
+	return (dt.utcTime() - t(dt.year(), 1, 1).utcTime()) / (double)get_duration_of_year(dt);
+}
+/**
  * The given date and time moved to another year, February 29th becoming the 28th in a year that has none, as add_years() moves it.
  * Used internally by diff_years.
 */
@@ -857,7 +866,7 @@ template <class t> t date_in_year(t &dt, int year) {
 	return t(year, dt.month(), min(dt.day(), DateTime::daysOfMonth(year, dt.month())), dt.hour(), dt.minute(), dt.second(), dt.millisecond(), dt.microsecond());
 }
 /**
- * The whole years from the earlier time to its last anniversary before the later one, plus the time since that anniversary as a fraction of the year to the next, so that an anniversary gives a whole number.
+ * The whole years from the earlier time to its last anniversary before the later one, plus the time since that anniversary as a fraction of a year, so that an anniversary gives a whole number: the fraction of the year both are in, or of either of two years of the same length, when the earlier time is no further into its year than the later one (as diff_years() always measured it there); otherwise the fraction of the year from that anniversary to the next.
 */
 template <class t> double diff_years(t &first, t &second) {
 	t *high, * low;
@@ -869,6 +878,12 @@ template <class t> double diff_years(t &first, t &second) {
 		low = &first;
 	}
 	int years = high->year() - low->year();
+	// Within one year, or between two years of the same length when the earlier time is no further into its year than the later one, the difference of how far each is into its year is the time since the last anniversary as a fraction of the year, which diff_years() gave and still gives. Only elsewhere did that go wrong: it took a year off and then added the difference instead of the rest of the year, or mixed fractions of years of different lengths, and missed whole numbers on anniversaries. There the anniversaries are counted below. (The year after 9999 can't be made, so a time in that year is always measured below.)
+	if (high->year() < 9999 && get_duration_of_year(*low) == get_duration_of_year(*high)) {
+		double delta = time_since_year_start(*low) - time_since_year_start(*high);
+		if (years == 0 || delta <= 0)
+			return years + abs(delta);
+	}
 	t anniversary = date_in_year(*low, low->year() + years);
 	if (anniversary.utcTime() > high->utcTime())
 		anniversary = date_in_year(*low, low->year() + --years);
