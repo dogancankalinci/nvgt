@@ -638,7 +638,8 @@ bool legacy_pack::stream_close(pack_stream* stream, bool while_reading) {
 	bool ret;
 	{
 		std::lock_guard<std::mutex> g(streams_mutex);
-		ret = !while_reading & pack_streams.find(stream->stridx) != pack_streams.end() && pack_streams.erase(stream->stridx);
+		const bool found = pack_streams.erase(stream->stridx) > 0; // Whatever while_reading says: `!while_reading & found && erase()` left the entry of a stream closed while reading in the map, pointing at the stream deleted below.
+		ret = found && !while_reading;
 	}
 	stream->stridx = 0;
 	if (stream->reader)
