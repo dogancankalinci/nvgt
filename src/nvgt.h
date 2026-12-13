@@ -28,6 +28,7 @@ extern std::string g_platform;
 extern bool g_make_console;
 extern bool g_script_uses_iap;
 extern bool g_script_uses_microphone;
+extern bool g_script_uses_midi;
 
 #if !defined(_WIN32) && !defined(__APPLE__) && !defined(TRUE)
 	typedef int BOOL;

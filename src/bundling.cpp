@@ -906,7 +906,7 @@ public:
 		stubpath.pushDirectory("stub");
 		xplatform_correct_path_to_stubs(stubpath);
 		alter_stub_path(stubpath);
-		stubpath = format("%snvgt_%s%s%s.bin", stubpath.toString(), platform, (stub != "" ? string("_") + stub : ""), (g_script_uses_iap ? string("_iap") : string("")));
+		stubpath = format("%snvgt_%s%s%s%s.bin", stubpath.toString(), platform, (stub != "" ? string("_") + stub : ""), (g_script_uses_iap ? string("_iap") : string("")), (g_script_uses_midi && (platform == "ios" || platform == "mac") ? string("_midi") : string("")));
 		string outpath_str = config.getString("build.output_basename", "");
 		if (outpath_str.empty()) outpath_str = Path(input_file).setExtension("").makeAbsolute().toString();
 		replaceInPlace(outpath_str, "$platform"s, platform);

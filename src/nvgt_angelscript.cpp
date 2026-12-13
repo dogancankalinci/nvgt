@@ -52,6 +52,7 @@
 #include "graphics.h"
 #include "hash.h"
 #include "iap.h"
+#include "midi_in.h"
 #include "input.h"
 #include "internet.h"
 #include "library.h"
@@ -137,6 +138,7 @@ std::atomic<bool> g_shutting_down{false};
 std::string g_stub = "";
 bool g_script_uses_iap = false;
 bool g_script_uses_microphone = false;
+bool g_script_uses_midi = false; // the script calls midi_input_*: Apple targets get a _midi stub (CoreMIDI), see bundling.cpp
 std::string g_scriptpath = "";
 std::string g_platform = "auto";
 bool g_make_console = false;
@@ -664,6 +666,9 @@ int ConfigureEngine(asIScriptEngine *engine) {
 	engine->BeginConfigGroup("iap");
 	RegisterIAP(engine);
 	engine->EndConfigGroup();
+	engine->BeginConfigGroup("midi_in");
+	RegisterMidiIn(engine); // MIDI keyboards on Android and iOS / macOS (midi_in.cpp)
+	engine->EndConfigGroup();
 	engine->SetDefaultAccessMask(NVGT_SUBSYSTEM_UNCLASSIFIED);
 	g_ctxMgr->RegisterThreadSupport(engine);
 	g_ctxMgr->RegisterCoRoutineSupport(engine);
@@ -740,6 +745,10 @@ int CompileScript(asIScriptEngine *engine, const string &scriptFile) {
 	if (g_platform != "auto") builder.DefineWord(g_platform.c_str());
 	if (g_platform == "ios" || g_platform == "android") builder.DefineWord("mobile");
 	else builder.DefineWord("desktop");
+	// The midi_input_* functions (midi_in.cpp) are registered everywhere, but only Android, iOS and macOS have a backend, so
+	// only there the word nvgt_midi_input is defined: scripts that must also build with older engines test it with #if,
+	// and on Windows / Linux such a script keeps its own path (winmm through the library object, or none).
+	if (g_platform == "android" || g_platform == "ios" || g_platform == "mac") builder.DefineWord("nvgt_midi_input");
 	asIScriptModule *mod = builder.GetModule();
 	if (mod)
 		mod->SetAccessMask(NVGT_SUBSYSTEM_EVERYTHING);
@@ -790,6 +799,33 @@ int CompileScript(asIScriptEngine *engine, const string &scriptFile) {
 					if (tc == asTC_IDENTIFIER && tlen >= 4 && p[0] == 'i' && p[1] == 'a' && p[2] == 'p' && p[3] == '_')
 						if (iap_names.count(std::string(p, tlen)))
 							g_script_uses_iap = true;
+					p += tlen;
+					rem -= tlen;
+				}
+			}
+		}
+		// Detect MIDI input usage the same way as IAP above: an identifier that is one of the registered midi_input_*
+		// functions. On iOS and macOS the bundler then picks the _midi stub, the only one that links CoreMIDI.
+		{
+			std::set<std::string> midi_names;
+			for (asUINT fi = 0; fi < (asUINT)engine->GetGlobalFunctionCount(); fi++) {
+				std::string fname = engine->GetGlobalFunctionByIndex(fi)->GetName();
+				if (fname.size() >= 11 && fname.compare(0, 11, "midi_input_") == 0)
+					midi_names.insert(fname);
+			}
+			for (asUINT si = 0; si < builder.GetSectionCount() && !g_script_uses_midi && !midi_names.empty(); si++) {
+				std::string section_name = builder.GetSectionName(si);
+				if (section_name.empty()) continue;
+				std::string src = read_section_source(section_name);
+				const char* p = src.c_str();
+				asUINT rem = (asUINT)src.size();
+				while (rem > 0 && !g_script_uses_midi) {
+					asUINT tlen = 0;
+					asETokenClass tc = engine->ParseToken(p, rem, &tlen);
+					if (tlen == 0) break;
+					if (tc == asTC_IDENTIFIER && tlen >= 11 && memcmp(p, "midi_input_", 11) == 0)
+						if (midi_names.count(std::string(p, tlen)))
+							g_script_uses_midi = true;
 					p += tlen;
 					rem -= tlen;
 				}

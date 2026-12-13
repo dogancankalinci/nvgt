@@ -419,8 +419,9 @@ if env["NVGT_TARGET"] == "windows":
 	env.Append(CPPDEFINES = ["_SILENCE_CXX20_OLD_SHARED_PTR_ATOMIC_SUPPORT_DEPRECATION_WARNING"], LINKFLAGS = ["/ignore:4099"] + deb_rel_flags)
 elif env["NVGT_TARGET"] in ("macos", "ios"):
 	sources.append("apple.mm")
+	sources.append("midi_in_apple.mm") # CoreMIDI backend of midi_in.cpp
 	# We must link Apple frameworks here rather than above in the system libraries section to insure that they don't get linked with random plugins.
-	env.Append(FRAMEWORKS = ["AudioToolbox", "AVFoundation", "CoreAudio", "CoreFoundation", "CoreHaptics", "CoreMedia", "CoreVideo", "GameController", "IOKit", "Metal", "QuartzCore", "Security"])
+	env.Append(FRAMEWORKS = ["AudioToolbox", "AVFoundation", "CoreAudio", "CoreFoundation", "CoreHaptics", "CoreMedia", "CoreMIDI", "CoreVideo", "GameController", "IOKit", "Metal", "QuartzCore", "Security"])
 	if env["NVGT_TARGET"] == "macos":
 		env.Append(CPPDEFINES = ["NVGT_NO_IAP"])
 		env.Append(FRAMEWORKS = ["AppKit", "Carbon", "Cocoa", "CoreServices", "ForceFeedback", "UniformTypeIdentifiers"])
@@ -713,37 +714,47 @@ if ARGUMENTS.get("no_stubs", "0") == "0" and env["NVGT_TARGET"] not in ("android
 	if env["NVGT_TARGET"] == "windows": stub_env.Append(LINKFLAGS = ["/subsystem:windows"])
 	if ARGUMENTS.get("stub_obfuscation", "0") == "1": stub_env["CPPDEFINES"].remove("NO_OBFUSCATE")
 	if env["NVGT_TARGET"] in ("macos", "ios"):
-		# Apple platforms: produce separate IAP and non-IAP stub variants.
-		# IAP stub: full sources including iap_apple.mm, StoreKit linked.
-		VariantDir("build/obj_stub_iap", "src", duplicate = 0)
-		stub_iap_env = stub_env.Clone()
-		stub_iap_sources = list(sources)
-		if env["NVGT_TARGET"] == "macos":
-			stub_iap_sources.append("iap_apple.mm")
-			stub_iap_env["CPPDEFINES"] = [d for d in stub_iap_env.get("CPPDEFINES", []) if d != "NVGT_NO_IAP"]
-			stub_iap_env.Append(FRAMEWORKS = ["StoreKit"])
-		stub_iap_objects = stub_iap_env.Object([os.path.join("build/obj_stub_iap", s) for s in stub_iap_sources]) + extra_objects
-		stub_iap = stub_iap_env.Program(f"release/stub/nvgt_{stub_platform}_iap", stub_iap_objects)
-		stub_iap_env.AddPostAction(stub_iap, fix_stub)
-		stublibs_iap = list(stub_iap_env["LIBS"])
-		if "angelscript" in stublibs_iap:
-			stublibs_iap[stublibs_iap.index("angelscript")] = "angelscript_nc"
-			stub_nc_iap = stub_iap_env.Program(f"release/stub/nvgt_{stub_platform}_nc_iap", stub_iap_objects, LIBS = stublibs_iap)
-			stub_iap_env.AddPostAction(stub_nc_iap, fix_stub)
-		# Non-IAP stub: exclude iap_apple.mm, remove StoreKit, define NVGT_NO_IAP.
-		sources_no_iap = [s for s in sources if s != "iap_apple.mm"]
-		VariantDir("build/obj_stub", "src", duplicate = 0)
-		no_iap_stub_env = stub_env.Clone()
-		no_iap_stub_env.Append(CPPDEFINES = ["NVGT_NO_IAP"])
-		no_iap_stub_env["FRAMEWORKS"] = [f for f in no_iap_stub_env.get("FRAMEWORKS", []) if f != "StoreKit"]
-		stub_objects = no_iap_stub_env.Object([os.path.join("build/obj_stub", s) for s in sources_no_iap]) + extra_objects
-		stub = no_iap_stub_env.Program(f"release/stub/nvgt_{stub_platform}", stub_objects)
-		no_iap_stub_env.AddPostAction(stub, fix_stub)
-		stublibs = list(no_iap_stub_env["LIBS"])
-		if "angelscript" in stublibs:
-			stublibs[stublibs.index("angelscript")] = "angelscript_nc"
-			stub_nc = no_iap_stub_env.Program(f"release/stub/nvgt_{stub_platform}_nc", stub_objects, LIBS = stublibs)
-			no_iap_stub_env.AddPostAction(stub_nc, fix_stub)
+		# Apple platforms: separate IAP / non-IAP and MIDI / non-MIDI stub variants. The bundler picks _iap when a script
+		# calls iap_* and (13.12.2026) _midi when it calls midi_input_* (src/bundling.cpp), so StoreKit and CoreMIDI reach
+		# only the apps that use them: nvgt_<p>, nvgt_<p>_iap, nvgt_<p>_midi, nvgt_<p>_iap_midi, each also as _nc.
+		# The two IAP groups compile their objects once; only midi_in.cpp is compiled per MIDI variant (NVGT_NO_MIDI
+		# in the non-MIDI ones turns it into the no-backend version) and midi_in_apple.mm is linked only into _midi.
+		midi_srcs = ("midi_in.cpp", "midi_in_apple.mm")
+		def apple_stub_group(iap):
+			genv = stub_env.Clone()
+			if iap:
+				gsources = list(sources)
+				if env["NVGT_TARGET"] == "macos":
+					gsources.append("iap_apple.mm")
+					genv["CPPDEFINES"] = [d for d in genv.get("CPPDEFINES", []) if d != "NVGT_NO_IAP"]
+					genv.Append(FRAMEWORKS = ["StoreKit"])
+			else:
+				# Non-IAP stub: exclude iap_apple.mm, remove StoreKit, define NVGT_NO_IAP.
+				gsources = [s for s in sources if s != "iap_apple.mm"]
+				genv.Append(CPPDEFINES = ["NVGT_NO_IAP"])
+				genv["FRAMEWORKS"] = [f for f in genv.get("FRAMEWORKS", []) if f != "StoreKit"]
+			objdir = "build/obj_stub_iap" if iap else "build/obj_stub"
+			VariantDir(objdir, "src", duplicate = 0)
+			common = genv.Object([os.path.join(objdir, s) for s in gsources if s not in midi_srcs]) + extra_objects
+			for midi in (False, True):
+				venv = genv.Clone()
+				if midi:
+					midi_objects = venv.Object([os.path.join(objdir, s) for s in midi_srcs])
+				else:
+					venv.Append(CPPDEFINES = ["NVGT_NO_MIDI"])
+					venv["FRAMEWORKS"] = [f for f in venv.get("FRAMEWORKS", []) if f != "CoreMIDI"]
+					midi_objects = venv.Object(objdir + "_nomidi/midi_in", "src/midi_in.cpp")
+				suffix = ("_iap" if iap else "") + ("_midi" if midi else "")
+				objects = common + midi_objects
+				stub = venv.Program(f"release/stub/nvgt_{stub_platform}{suffix}", objects)
+				venv.AddPostAction(stub, fix_stub)
+				stublibs = list(venv["LIBS"])
+				if "angelscript" in stublibs:
+					stublibs[stublibs.index("angelscript")] = "angelscript_nc"
+					stub_nc = venv.Program(f"release/stub/nvgt_{stub_platform}_nc{suffix}", objects, LIBS = stublibs)
+					venv.AddPostAction(stub_nc, fix_stub)
+		apple_stub_group(True)
+		apple_stub_group(False)
 	else:
 		VariantDir("build/obj_stub", "src", duplicate = 0)
 		stub_objects = stub_env.Object([os.path.join("build/obj_stub", s) for s in sources]) + extra_objects

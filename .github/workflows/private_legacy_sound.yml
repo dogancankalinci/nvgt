@@ -123,6 +123,9 @@ jobs:
         cp build/build_macos.sh .
         chmod +x build_macos.sh
         ./build_macos.sh ci
+    # 13.12.2026: CoreMIDI only in the _midi stubs, StoreKit only in the iOS _iap stubs (load commands, otool -L).
+    - name: check the frameworks of the Apple stubs
+      run: bash build/check_apple_stub_frameworks.sh release/stub
     - name: encrypt the plugin
       shell: bash
       env:
