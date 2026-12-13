@@ -221,6 +221,7 @@ vcpkg_from_github(
         fix-chained-handle-assignment-hold.patch
         fix-variadic-native-behaviour-calls.patch
         fix-refused-callback-convs-keep-previous.patch
+        fix-later-by-value-args-call.patch
 )
 
 vcpkg_cmake_configure(

@@ -1,0 +1,99 @@
+diff --git a/sdk/angelscript/source/as_callfunc.cpp b/sdk/angelscript/source/as_callfunc.cpp
+index 9f886b1..b33a966 100644
+--- a/sdk/angelscript/source/as_callfunc.cpp
++++ b/sdk/angelscript/source/as_callfunc.cpp
+@@ -685,10 +685,12 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
+ 	{
+ 		if( func->parameterTypes[n].IsObject() && !func->parameterTypes[n].IsObjectHandle() && !func->parameterTypes[n].IsReference() )
+ 		{
++			// ALTERED: refused as before only for the first object passed by value, see below
++			bool firstObjByVal = !internal->takesObjByVal;
+ 			internal->takesObjByVal = true;
+ 
+ 			// Can't pass objects by value unless the application type is informed
+-			if( !(func->parameterTypes[n].GetTypeInfo()->flags & (asOBJ_APP_CLASS | asOBJ_APP_PRIMITIVE | asOBJ_APP_FLOAT | asOBJ_APP_ARRAY)) )
++			if( firstObjByVal && !(func->parameterTypes[n].GetTypeInfo()->flags & (asOBJ_APP_CLASS | asOBJ_APP_PRIMITIVE | asOBJ_APP_FLOAT | asOBJ_APP_ARRAY)) )
+ 			{
+ 				engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, func->GetDeclarationStr().AddressOf());
+ 
+@@ -716,17 +718,26 @@ int PrepareSystemFunction(asCScriptFunction *func, asSSystemFunctionInterface *i
+ #endif
+ 			    !(func->parameterTypes[n].GetTypeInfo()->flags & (asOBJ_APP_PRIMITIVE | asOBJ_APP_FLOAT | asOBJ_APP_CLASS_ALLINTS | asOBJ_APP_CLASS_ALLFLOATS)) )
+ 			{
+-				engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, func->GetDeclarationStr().AddressOf());
++				if( !firstObjByVal )
++					internal->byValArgNotPassed = true; // ALTERED: see below
++				else
++				{
++					engine->WriteMessage("", 0, 0, asMSGTYPE_INFORMATION, func->GetDeclarationStr().AddressOf());
+ 
+-				asCString str;
+-				str.Format(TXT_DONT_SUPPORT_TYPE_s_BY_VAL, func->parameterTypes[n].GetTypeInfo()->name.AddressOf());
+-				engine->WriteMessage("", 0, 0, asMSGTYPE_ERROR, str.AddressOf());
+-				engine->ConfigError(asINVALID_CONFIGURATION, 0, 0, 0);
++					asCString str;
++					str.Format(TXT_DONT_SUPPORT_TYPE_s_BY_VAL, func->parameterTypes[n].GetTypeInfo()->name.AddressOf());
++					engine->WriteMessage("", 0, 0, asMSGTYPE_ERROR, str.AddressOf());
++					engine->ConfigError(asINVALID_CONFIGURATION, 0, 0, 0);
++				}
+ 			}
+ #endif
+-			// ALTERED: no break here any more. The loop stopped at the first object passed by value, so the checks above
+-			// were never made for the others, and one the native calling code can't pass was accepted and then left out
+-			// of the call (on x86-64 SysV, a small object that is neither all ints nor all floats).
++			// ALTERED: no break here any more. The loop stopped at the first object passed by value, so the check above was
++			// never made for the others, and one the native calling code can't pass was accepted and then left out of the
++			// call (on x86-64 SysV, a small object that is neither all ints nor all floats): the function read the wrong
++			// arguments and the object's memory leaked. Such a later object is still accepted, as a configuration registering
++			// the function went on working for every script that doesn't call it, and a type of its own that is not
++			// informed (the first check) is still passed by its size on the platforms that don't split objects. The
++			// function is marked instead, and a call of it raises an exception and frees its arguments (CallSystemFunction).
+ 		}
+ 	}
+ 
+@@ -1012,6 +1023,15 @@ int CallSystemFunction(int id, asCContext *context)
+ #endif // AS_NO_THISCALL_FUNCTOR_METHOD
+ 	}
+ 
++	// ALTERED: a function taking an object by value, after the first one, that the native calling code can't pass (see
++	// PrepareSystemFunction), isn't called: that object was left out of the call, so the function read the wrong arguments. The
++	// call raises an exception and its arguments are freed, as for any call that isn't made.
++	if( sysFunc->byValArgNotPassed )
++	{
++		context->SetInternalException(TXT_INVALID_CALLING_CONVENTION);
++		return int(args - context->m_regs.stackPointer) + CleanArgsOfUnmadeCall(context, descr, args);
++	}
++
+ #ifdef AS_NATIVE_ARGS_LIMITED
+ 	// ALTERED: a function refused by PrepareSystemFunction as the native calling code can't pass its arguments isn't called.
+ 	// It can still be reached through a context it was prepared on directly, which doesn't check whether the configuration
+diff --git a/sdk/angelscript/source/as_callfunc.h b/sdk/angelscript/source/as_callfunc.h
+index 7b5334c..6faf6cc 100644
+--- a/sdk/angelscript/source/as_callfunc.h
++++ b/sdk/angelscript/source/as_callfunc.h
+@@ -134,6 +134,9 @@ struct asSSystemFunctionInterface
+ 	int                  hostReturnSize;
+ 	int                  paramSize;
+ 	bool                 takesObjByVal;
++	// ALTERED: an object passed by value after the first one is of a type the native calling code can't pass (see
++	// PrepareSystemFunction). CallSystemFunction doesn't call such a function.
++	bool                 byValArgNotPassed;
+ 	asCArray<bool>       paramAutoHandles; // TODO: Should be able to remove this array. Perhaps the flags can be stored together with the inOutFlags in asCScriptFunction?
+ 	bool                 returnAutoHandle;
+ 	int                  compositeOffset;
+@@ -177,6 +180,7 @@ struct asSSystemFunctionInterface
+ 		hostReturnSize      = 0;
+ 		paramSize           = 0;
+ 		takesObjByVal       = false;
++		byValArgNotPassed   = false;
+ 		returnAutoHandle    = false;
+ 		compositeOffset     = 0;
+ 		isCompositeIndirect = false;
+@@ -198,6 +202,7 @@ struct asSSystemFunctionInterface
+ 		hostReturnSize      = in.hostReturnSize;
+ 		paramSize           = in.paramSize;
+ 		takesObjByVal       = in.takesObjByVal;
++		byValArgNotPassed   = in.byValArgNotPassed;
+ 		returnAutoHandle    = in.returnAutoHandle;
+ 		compositeOffset     = in.compositeOffset;
+ 		isCompositeIndirect = in.isCompositeIndirect;
