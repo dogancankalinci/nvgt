@@ -40,9 +40,25 @@ template <class set_args, class take_result> static int call_as_script(mixer* m,
 	asITypeInfo* type = ctx->GetEngine()->GetTypeInfoByName(snd ? "sound" : "mixer");
 	asIScriptFunction* method = type ? type->GetMethodByName(name) : nullptr;
 	if (!method || ctx->PushState() < 0) return -1;
-	const bool done = ctx->Prepare(method) >= 0 && ctx->SetObject(snd ? static_cast<void*>(snd) : static_cast<void*>(m)) >= 0 && args(ctx) && ctx->Execute() == asEXECUTION_FINISHED;
+	const int r = ctx->Prepare(method) >= 0 && ctx->SetObject(snd ? static_cast<void*>(snd) : static_cast<void*>(m)) >= 0 && args(ctx) ? ctx->Execute() : -1;
+	const bool done = r == asEXECUTION_FINISHED;
 	if (done) take(ctx);
+	// An exception of the method (it ran out of memory) and an abort that came with one are passed on to the script that called, as
+	// NVGT's pop_nested_state() and AngelScript's own nested calls pass them on: the nested execution's end consumed them, so the
+	// script never saw the exception it saw when the method was called directly, and went on running after exit() (or the end of
+	// the program) aborted it. The text is taken before PopState(), which clears it; nothing here may throw while the state is pushed.
+	std::string exception;
+	bool exception_kept = false;
+	if (r == asEXECUTION_EXCEPTION) {
+		try {
+			const char* text = ctx->GetExceptionString();
+			exception = text ? text : "";
+			exception_kept = true;
+		} catch (...) {}
+	}
 	ctx->PopState();
+	if (r == asEXECUTION_EXCEPTION) ctx->SetException(exception_kept ? exception.c_str() : "Out of memory");
+	else if (r == asEXECUTION_ABORTED) ctx->Abort();
 	return done ? 1 : 0;
 }
 
