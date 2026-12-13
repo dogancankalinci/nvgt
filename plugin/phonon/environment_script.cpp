@@ -32,12 +32,14 @@ public:
 	void update_attachment(reverb3d* verb, audio_node* attachment, const audio_spatialization_parameters& params) override { if (environment_source* s = environment_source::from_node(attachment)) s->update_position(params); }
 };
 
+static asITypeInfo* g_script_sound_type = nullptr, *g_script_mixer_type = nullptr; // Set once sound_environment is registered (see RegisterSoundEnvironment()).
 // A sound's or mixer's method called as a script calls it, through NVGT's registration of it, which holds the node's lock for scripts' calls (api_call() in NVGT's sound.cpp) and, on an audio thread, refuses when it can't have it in time: called directly, it ran beside another thread's close() or load() of the same sound, which free and replace what it reads, and blocked a processing callback behind them. -1 where it can't be called so, outside a script call or where the method isn't found, for the caller to call it directly as before; 0 where the call failed; 1 once take() had its result.
 template <class set_args, class take_result> static int call_as_script(mixer* m, const char* name, set_args args, take_result take) {
 	asIScriptContext* ctx = asGetActiveContext();
 	if (!ctx) return -1;
 	sound* snd = dynamic_cast<sound*>(m);
-	asITypeInfo* type = ctx->GetEngine()->GetTypeInfoByName(snd ? "sound" : "mixer");
+	asITypeInfo* type = snd ? g_script_sound_type : g_script_mixer_type; // The types attach() was registered with: looked up by name, the default namespace's could be legacy_sound's, or none, under #pragma namespace.
+	if (!type) type = ctx->GetEngine()->GetTypeInfoByName(snd ? "sound" : "mixer");
 	asIScriptFunction* method = type ? type->GetMethodByName(name) : nullptr;
 	if (!method || ctx->PushState() < 0) return -1;
 	const int r = ctx->Prepare(method) >= 0 && ctx->SetObject(snd ? static_cast<void*>(snd) : static_cast<void*>(m)) >= 0 && args(ctx) ? ctx->Execute() : -1;
@@ -493,4 +495,16 @@ void RegisterSoundEnvironment(asIScriptEngine* engine) {
 	ENV_PROPERTY(bool, pathing)
 	ENV_PROPERTY(float, pathing_level)
 	#undef ENV_PROPERTY
+	// The script types of sounds and mixers, as attach() took them where it was registered.
+	if (asITypeInfo* environment = engine->GetTypeInfoByName("sound_environment")) {
+		for (asUINT i = 0; i < environment->GetMethodCount(); i++) {
+			asIScriptFunction* method = environment->GetMethodByIndex(i);
+			int type_id = 0;
+			if (!method || std::string(method->GetName()) != "attach" || method->GetParamCount() != 1 || method->GetParam(0, &type_id) < 0) continue;
+			asITypeInfo* type = engine->GetTypeInfoById(type_id & ~(asTYPEID_OBJHANDLE | asTYPEID_HANDLETOCONST));
+			if (!type) continue;
+			if (std::string(type->GetName()) == "sound") g_script_sound_type = type;
+			else if (std::string(type->GetName()) == "mixer") g_script_mixer_type = type;
+		}
+	}
 }
