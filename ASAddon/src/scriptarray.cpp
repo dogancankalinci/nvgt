@@ -38,6 +38,23 @@ static bool ArrayCallbacksStopped(asIScriptContext *callerCtx, asIScriptContext 
 	return false;
 }
 
+// ALTERED: whether a search or a sort with opEquals or opCmp makes no more comparisons: the script is ending, as exit() was
+// called since the script that asked for them began (NVGT's script_callbacks_stopped). Any other abort of a comparison (the
+// debugger's, a plugin's, a script_function.call() statement limit) ends only that comparison, as it always did, and the
+// remaining ones are still made; it is passed on to the script once the search or the sort is over, where it was lost unless
+// the last comparison was the aborted one. A plugin's copy of this add-on can't tell exit() from another abort, so it stops
+// at an aborted comparison.
+static bool ArrayScriptEnding(asIScriptContext *callerCtx, asIScriptContext *cmpCtx)
+{
+#ifndef NVGT_PLUGIN_INCLUDE
+	(void)cmpCtx;
+	return script_callbacks_stopped(callerCtx);
+#else
+	(void)callerCtx;
+	return cmpCtx && cmpCtx->GetState() == asEXECUTION_ABORTED;
+#endif
+}
+
 // ALTERED: holds an array while script callbacks run for it (comparisons, sort callbacks). A callback can let go of the last
 // handle to the array, which was then freed while the comparisons, the sort or the search went on using it: AngelScript
 // doesn't hold the object of a registered method for the call (only when the method returns a reference).
@@ -1823,6 +1840,7 @@ int CScriptArray::Find(asUINT startAt, const void *value) const
 
 	// Find the matching element
 	int ret = -1;
+	bool aborted = false; // ALTERED: a comparison was aborted, see ArrayScriptEnding
 
 	// ALTERED: the size is read again after each comparison, as an opEquals can shrink the array; the element past its new
 	// end was read as null, a crash for an array of handles
@@ -1834,10 +1852,11 @@ int CScriptArray::Find(asUINT startAt, const void *value) const
 			ret = (int)i;
 			break;
 		}
-		// An aborted comparison (exit() in opEquals) ends the search, so the abort is passed on below and isn't
-		// cleared by the next comparison's Prepare()
-		// ALTERED: as does exit() in a comparison run in a context of the add-on's own, see ArrayCallbacksStopped
-		if( cmpContext && ArrayCallbacksStopped(callerCtx, cmpContext) )
+		// ALTERED: an aborted comparison is remembered, so that the abort is passed on below although the next comparison's
+		// Prepare() clears it, and exit() ends the search, see ArrayScriptEnding
+		if( cmpContext && cmpContext->GetState() == asEXECUTION_ABORTED )
+			aborted = true;
+		if( cmpContext && ArrayScriptEnding(callerCtx, cmpContext) )
 			break;
 	}
 
@@ -1847,7 +1866,7 @@ int CScriptArray::Find(asUINT startAt, const void *value) const
 		{
 			asEContextState state = cmpContext->GetState();
 			cmpContext->PopState();
-			if( state == asEXECUTION_ABORTED )
+			if( state == asEXECUTION_ABORTED || aborted ) // ALTERED: see aborted above
 				cmpContext->Abort();
 		}
 		else
@@ -2020,11 +2039,13 @@ void CScriptArray::Sort(asUINT startAt, asUINT count, bool asc)
 		}
 
 		// Do the sorting
+		bool aborted = false; // ALTERED: a comparison was aborted, see ArrayScriptEnding
 		struct {
 			bool               asc;
 			asIScriptContext  *cmpContext;
 			asIScriptFunction *cmpFunc;
 			asIScriptContext  *callerCtx;
+			bool              *aborted;
 			bool operator()(void *a, void *b) const
 			{
 				if( !asc )
@@ -2043,9 +2064,8 @@ void CScriptArray::Sort(asUINT startAt, asUINT count, bool asc)
 				if( a == 0 ) return b != 0;
 				if( b == 0 ) return false;
 
-				// No more comparisons once one was aborted (exit() in opCmp), so the abort is passed on afterwards
-				// ALTERED: or exit() was called in a context of the add-on's own, see ArrayCallbacksStopped
-				if( cmpFunc && ArrayCallbacksStopped(callerCtx, cmpContext) ) return false;
+				// ALTERED: no more comparisons once the script is ending (exit()), see ArrayScriptEnding
+				if( cmpFunc && ArrayScriptEnding(callerCtx, cmpContext) ) return false;
 
 				// Execute object opCmp
 				if( cmpFunc )
@@ -2060,11 +2080,15 @@ void CScriptArray::Sort(asUINT startAt, asUINT count, bool asc)
 					{
 						return (int)cmpContext->GetReturnDWord() < 0;
 					}
+					// ALTERED: remembered, so that the abort is passed on afterwards although the next comparison's Prepare()
+					// clears it, see ArrayScriptEnding
+					if( r == asEXECUTION_ABORTED )
+						*aborted = true;
 				}
 
 				return false;
 			}
-		} customLess = {asc, cmpContext, cache ? cache->cmpFunc : 0, callerCtx};
+		} customLess = {asc, cmpContext, cache ? cache->cmpFunc : 0, callerCtx, &aborted};
 		// ALTERED: the sort works on a copy of the elements' pointers, each object held by a reference, not on the array's
 		// buffer: an opCmp that changed the array (resized it, removed or replaced an element) freed the buffer or the
 		// objects that the sort was still reading and writing. The sorted order is written back only if the array still
@@ -2133,8 +2157,8 @@ void CScriptArray::Sort(asUINT startAt, asUINT count, bool asc)
 			for( void *p : before )
 				if( p ) engine->ReleaseScriptObject(p, subType);
 		}
-		// ALTERED: not when the script is ending, whose abort is passed on below
-		bool stopped = cmpContext && ArrayCallbacksStopped(callerCtx, cmpContext);
+		// ALTERED: not when the script is ending, whose abort is passed on below (an aborted comparison, see ArrayScriptEnding, too)
+		bool stopped = (cmpContext && ArrayCallbacksStopped(callerCtx, cmpContext)) || aborted;
 
 		// Clean up
 		if( cmpContext )
@@ -2143,7 +2167,7 @@ void CScriptArray::Sort(asUINT startAt, asUINT count, bool asc)
 			{
 				asEContextState state = cmpContext->GetState();
 				cmpContext->PopState();
-				if( state == asEXECUTION_ABORTED )
+				if( state == asEXECUTION_ABORTED || aborted ) // ALTERED: see aborted above
 					cmpContext->Abort();
 			}
 			else
