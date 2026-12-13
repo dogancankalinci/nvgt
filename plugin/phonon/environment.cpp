@@ -432,19 +432,32 @@ void environment_core::update() { // Script thread.
 // A second order Butterworth high-pass filter for each channel of interleaved audio, from the Audio EQ Cookbook.
 struct highpass_filter {
 	float cutoff = 0.0f, b0 = 1.0f, b1 = 0.0f, b2 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+	// The larger magnitude of the roots of z^2 + a1 z + a2, the filter's poles, from the float coefficients.
+	static double pole_radius(float a1, float a2) {
+		const double d = double(a1) * a1 - 4.0 * a2;
+		if (d < 0) return std::sqrt(double(a2));
+		const double r = std::sqrt(d);
+		return std::max(std::fabs((-a1 + r) / 2), std::fabs((-a1 - r) / 2));
+	}
 	vector<float> state; // Two values per channel.
 	void configure(float frequency, float sample_rate, int channels) {
 		if (state.size() != (size_t)channels * 2) state.assign(channels * 2, 0.0f);
 		if (frequency == cutoff) return;
 		cutoff = frequency;
-		const float w0 = 2.0f * 3.14159265f * frequency / sample_rate, cosw = cos(w0), alpha = sin(w0) / (2.0f * 0.70710678f), a0 = 1.0f + alpha;
-		b0 = (1.0f + cosw) / 2.0f / a0;
-		b1 = -(1.0f + cosw) / a0;
-		b2 = b0;
-		a1 = -2.0f * cosw / a0;
-		a2 = (1.0f - alpha) / a0;
+		// Worked out in double and checked as the floats they run as: in float, a cutoff below about 2 Hz (at 44.1 kHz, more at higher rates) put the poles on or past the unit circle, and the reflections went NaN for good. Such a cutoff runs as the lowest one above it whose float poles stay inside with a margin, which is still below what can be heard.
+		double f = frequency;
+		for (int attempt = 0; attempt < 64; attempt++, f *= 1.25) {
+			const double w0 = 2.0 * 3.14159265358979323846 * f / sample_rate, cosw = std::cos(w0), alpha = std::sin(w0) / (2.0 * 0.70710678118654752), a0 = 1.0 + alpha;
+			b0 = float((1.0 + cosw) / 2.0 / a0);
+			b1 = float(-(1.0 + cosw) / a0);
+			b2 = b0;
+			a1 = float(-2.0 * cosw / a0);
+			a2 = float((1.0 - alpha) / a0);
+			if (pole_radius(a1, a2) < 1 - 1e-4) break; // A margin the float state's rounding can't eat, as NVGT's own filters keep: about 1 Hz at 44.1 kHz.
+		}
 	}
 	void process(float* audio, unsigned int frames, int channels) {
+		for (float& value : state) if (!std::isfinite(value)) value = 0.0f; // A NaN or infinity let in kept the filter's output so for good.
 		for (unsigned int i = 0; i < frames; i++) {
 			for (int c = 0; c < channels; c++) {
 				float& z1 = state[c * 2];
