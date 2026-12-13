@@ -176,6 +176,53 @@ int ExecuteString(asIScriptEngine *engine, const char *code, asIScriptModule *mo
 	return ExecuteString(engine, code, 0, asTYPEID_VOID, mod, ctx);
 }
 
+// ALTERED: the declaration of a type written from the global namespace ("::Foo", "const ::ns::Foo@", "::array<::Foo@>"), which names
+// that same type in whatever namespace it is compiled in. GetTypeDeclaration() names a type from the global namespace without saying
+// so ("Foo", "sub::Bar"), and compiled in another namespace such a name is looked for there and in its parents first: see ExecuteString.
+static string GlobalTypeDeclaration(asIScriptEngine *engine, int typeId);
+static string GlobalTypeName(asIScriptEngine *engine, asITypeInfo *type)
+{
+	string name;
+	if( asITypeInfo *parent = type->GetParentType() )
+		name = GlobalTypeName(engine, parent) + "::"; // a funcdef declared in a class
+	else
+	{
+		name = "::";
+		const char *ns = type->GetNamespace();
+		if( ns && ns[0] )
+		{
+			name += ns;
+			name += "::";
+		}
+	}
+	name += type->GetName();
+	asUINT subTypes = type->GetSubTypeCount();
+	if( subTypes )
+	{
+		name += "<";
+		for( asUINT n = 0; n < subTypes; n++ )
+		{
+			if( n ) name += ", ";
+			name += GlobalTypeDeclaration(engine, type->GetSubTypeId(n));
+		}
+		name += " >";
+	}
+	return name;
+}
+static string GlobalTypeDeclaration(asIScriptEngine *engine, int typeId)
+{
+	asITypeInfo *type = engine->GetTypeInfoById(typeId);
+	if( type == 0 )
+		return engine->GetTypeDeclaration(typeId, true); // a primitive type, which no namespace changes
+	string decl;
+	if( (typeId & asTYPEID_OBJHANDLE) && (typeId & asTYPEID_HANDLETOCONST) )
+		decl = "const ";
+	decl += GlobalTypeName(engine, type);
+	if( typeId & asTYPEID_OBJHANDLE )
+		decl += "@";
+	return decl;
+}
+
 int ExecuteString(asIScriptEngine *engine, const char *code, void *ref, int refTypeId, asIScriptModule *mod, asIScriptContext *ctx, const char *nameSpace)
 {
 	// Wrap the code in a function so that it can be compiled and executed
@@ -184,7 +231,11 @@ int ExecuteString(asIScriptEngine *engine, const char *code, void *ref, int refT
 	funcCode += "\n;}";
 
 	// Determine the return type based on the type of the ref arg
-	funcCode = engine->GetTypeDeclaration(refTypeId, true) + funcCode;
+	// ALTERED: written from the global namespace when the statements are compiled in another one (below). A type's name as
+	// GetTypeDeclaration() gives it ("Foo" for ::Foo, "sub::Bar" for ::sub::Bar) was looked for in that namespace and its parents first,
+	// and a type of the same name there (ns::Foo, ns::sub::Bar) taken for the return type: a default value that compiled in the global
+	// namespace (::Foo(), ::E::b) failed to convert to it, and one converting to it was copied out as the type asked for.
+	funcCode = (nameSpace && nameSpace[0] ? GlobalTypeDeclaration(engine, refTypeId) : string(engine->GetTypeDeclaration(refTypeId, true))) + funcCode;
 
 	// ALTERED: built under the application's build lock, see GetScriptBuildMutex
 	std::unique_lock<std::recursive_mutex> buildLock(GetScriptBuildMutex());
