@@ -4387,6 +4387,7 @@ static ma_data_source* float_source(ma_data_source* source, unique_ptr<float_vie
 	ma_uint32 channels = 0;
 	ma_channel channel_map[MA_MAX_CHANNELS];
 	if (ma_data_source_get_data_format(source, &format, &channels, nullptr, channel_map, MA_MAX_CHANNELS) != MA_SUCCESS || format == ma_format_unknown || !channels) return source;
+	if (channels > MA_MAX_CHANNELS) return source; // More than a channel map holds, as a stream_pcm() queue can have: as given, converted by MiniAudio's own engine node, as it always was, rather than by a view whose maps hold no more.
 	if (default_map || ma_channel_map_is_blank(channel_map, channels)) ma_channel_map_init_standard(ma_standard_channel_map_default, channel_map, MA_MAX_CHANNELS, channels); // A stream, whose decoder isn't held yet, and gives its input's map for its output's (see held_decoder_get_data_format()); or one that names none, as raw PCM.
 	ma_channel map_out[MA_MAX_CHANNELS];
 	if (engine_channels) ma_channel_map_init_standard(ma_standard_channel_map_default, map_out, MA_MAX_CHANNELS, engine_channels);
@@ -6103,7 +6104,7 @@ public:
 		if (format != ma_format_unknown) {
 			if (!buffer_size) buffer_size = size_in_frames > UINT_MAX / 2? UINT_MAX : size_in_frames * 2; // Twice it, which wrapped in 32 bits past 2^31 frames to a ring of a frame or two the rest was queued through, a frame at a time.
 			if (!channels) channels = get_engine()->get_channels();
-			if (!buffer_size || channels > MA_MAX_CHANNELS) { // Nothing to size a buffer by, or more channels than a node can describe, as for a ring buffer: refused before the sound loaded already goes.
+			if (!buffer_size) { // Nothing to size a buffer by: refused before the sound loaded already goes. More than MA_MAX_CHANNELS channels are taken, as they always were (549537e5 refused them): a sound's queue is no node, whose channel count MiniAudio keeps in 8 bits, and MiniAudio's engine node converts it (see float_source()).
 				g_soundsystem_last_error = MA_INVALID_ARGS;
 				return false;
 			}
