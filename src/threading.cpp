@@ -383,7 +383,8 @@ class async_result : public RefCountedObject, public Runnable {
 	bool succeeded;
 public:
 	std::shared_ptr<Event> progress; // Public so that some functions in this object can be called directly from Angelscript such as wait and tryWait. Shared, as run() signals it after letting go of this object (see there).
-	async_result(asITypeInfo* t) : value(nullptr), subtype(t), subtypeid(subtype->GetSubTypeId()), progress(std::make_shared<Event>(Event::EVENT_MANUALRESET)), task(nullptr), ctx(nullptr), returns_reference(false), succeeded(false) {}
+	// The object holds its type: AngelScript frees a template instance with the last module that uses it, whatever objects of it are left (async<C@> of a class C of a module built at run time is that module's alone), and the call's own thread lets go of this object after it returned the context, which was all that kept that module, so a discard of the module and a collection on another thread in between left the destructor reading the freed type.
+	async_result(asITypeInfo* t) : value(nullptr), subtype(t), subtypeid(subtype->GetSubTypeId()), progress(std::make_shared<Event>(Event::EVENT_MANUALRESET)), task(nullptr), ctx(nullptr), returns_reference(false), succeeded(false) { subtype->AddRef(); }
 	~async_result() {
 		release_value_args();
 		if (value) {
@@ -392,6 +393,7 @@ public:
 		}
 		// Last: run() can drop the last reference on the call's own thread, where the releases above can run script destructors, and thread_current there gave this object after it was freed.
 		if (task) thread_release(task);
+		subtype->Release();
 	}
 	void* get_value() {
 		if (!ctx) throw NullValueException("Object not initialized");
