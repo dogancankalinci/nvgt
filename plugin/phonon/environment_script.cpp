@@ -345,7 +345,7 @@ public:
 	float get_simulation_interval() const { return core->interval; }
 	void set_simulation_interval(float v) { core->interval = max(0.0f, v); }
 	float get_hybrid_transition_time() const { return core->hybrid_transition_time; }
-	void set_hybrid_transition_time(float v) { core->hybrid_transition_time = max(0.0f, v); }
+	void set_hybrid_transition_time(float v) { if (v == v) core->hybrid_transition_time = clamp(v, 0.0f, 10.0f); } // Held at the longest reflection_duration, past which the whole response is convolved anyway: Steam Audio counts it in 32-bit samples, which an infinite or huge time overflowed, crashing the simulation. NaN refused.
 	float get_hybrid_overlap() const { return core->hybrid_overlap; }
 	void set_hybrid_overlap(float v) { if (v == v) core->hybrid_overlap = clamp(v, 0.0f, 1.0f); } // NaN, which clamp() passes, refused here and below.
 	bool get_use_listener_reverb() const { return core->use_listener_reverb; }
