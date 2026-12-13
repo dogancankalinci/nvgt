@@ -6649,11 +6649,19 @@ public:
 	}
 	// Returns the fade's length as limited, none for a stop at 0, which is a plain stop.
 	ma_uint64 schedule_stop_with_fade(ma_uint64 stop, ma_uint64 fade) {
-		reset_stop_fade();
 		if (fade > stop) fade = stop; // As MiniAudio limits it.
 		fade = std::min<ma_uint64>(fade, UINT_MAX); // MiniAudio's limit for a fade, which the fade is given at most (see give_deferred_fade()): longer, it began that much before the stop, reached silence UINT_MAX frames later and played on silent, as playing, until the stop. As schedule_pause_fade() limits it.
-		if (fade > 0) schedule_stop_and_fade(stop, fade);
-		else ma_node_set_state_time(&*snd, ma_node_state_stopped, stop);
+		if (fade > 0) {
+			reset_stop_fade(); // Replaced by this one, as MiniAudio's one fader is.
+			schedule_stop_and_fade(stop, fade);
+		} else { // No fade, which MiniAudio sets none for: a plain stop, which leaves an earlier stop's fade as set_stop_time() does, forgotten only when this stop is later (reset whatever the times, a stop at or before it made the volume jump back to full until then).
+			const ma_uint64 previous = ma_node_get_state_time(&*snd, ma_node_state_stopped);
+			ma_node_set_state_time(&*snd, ma_node_state_stopped, stop);
+			if (stop > previous) {
+				forget_stop_fade();
+				fade_from_stop = false;
+			}
+		}
 		return fade;
 	}
 	// A stop at stop with a fade of fade frames before it, from the volume the sound is at. The fade waits in the sound before the stop is set, so the audio thread never takes the stop without it. While the audio thread processes a block, the engine's time is that block's start, and the sound may have been processed in it already, without the fade, which it then gives in its next block: a stop before that block was taken there without processing the sound, the fade never heard and the sound cut at full volume, as a pause_fade() or a TTS interruption shorter than a block mostly were with the engine read on another thread, and a fade beginning before it was heard only in part. The fade then begins at that next block, the stop its length after. The audio thread records the block before it tries the fade's lock, so a block it gave nothing in, the script holding the lock, is seen too.
@@ -6722,10 +6730,9 @@ public:
 		reset_stop_fade();
 		fade_paused = false;
 	}
-	// After a stop with a fade was scheduled, its fade being this many frames long. MiniAudio sets no fade of no length, so such a stop is a plain one, after which play() mustn't reset the script's own fade, and which replaced a stop with a fade along with that stop's fade, as set_stop_time() does.
+	// After a stop with a fade was scheduled, its fade being this many frames long. MiniAudio sets no fade of no length, so such a stop is a plain one, after which play() mustn't reset the script's own fade, and which replaces a stop with a fade, forgetting that stop's fade only when it is later, as set_stop_time() does.
 	void stop_fade_set(ma_uint64 fade_frames) {
-		if (!fade_frames) forget_stop_fade();
-		fade_from_stop = fade_frames > 0;
+		if (fade_frames) fade_from_stop = true; // One of no length leaves what came before (see schedule_stop_with_fade()), as a plain stop does.
 	}
 	void set_looping(bool looping) override {
 		if (looping && (pcm_stream || datasource_opened && audio_data_source_impl::live_queue(datasource))) { // As play_looped() refuses it: a queue has no end to loop from, and looping read true while nothing looped.
