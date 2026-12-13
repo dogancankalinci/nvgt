@@ -137,6 +137,12 @@ static asINT64 EnumToInt64(asIScriptEngine *engine, int enumTypeId, const void *
 	default:              return *(const int*)src;
 	}
 }
+// ALTERED: the underlying type of an enum, int for one declared without another
+static int EnumUnderlyingTypeId(asIScriptEngine *engine, int enumTypeId)
+{
+	asITypeInfo *ti = engine->GetTypeInfoById(enumTypeId);
+	return ti ? ti->GetUnderlyingTypeId() : asTYPEID_INT32;
+}
 static void Int64ToEnum(asIScriptEngine *engine, int enumTypeId, asINT64 value, void *dst)
 {
 	switch( engine->GetSizeOfPrimitiveType(enumTypeId) )
@@ -1169,7 +1175,12 @@ bool CScriptDictValue::Get(void *value, int typeId) const
 		{
 			// The desired type is an enum
 			// ALTERED: of its underlying type's size, see EnumToInt64
-			if( m_typeId == asTYPEID_DOUBLE )
+			// ALTERED: a real into an enum whose underlying type is int (every enum declared without another) is converted
+			// straight to an int, as it always was and as the script's own double to int conversion does: going through an
+			// int64 kept the low 32 bits of a value beyond the int range (3e9 gave -1294967296, 1e20 gave 0) instead.
+			if( m_typeId == asTYPEID_DOUBLE && EnumUnderlyingTypeId(m_engine, typeId) == asTYPEID_INT32 )
+				*(int*)value = int(m_valueFlt);
+			else if( m_typeId == asTYPEID_DOUBLE )
 				Int64ToEnum(m_engine, typeId, asINT64(m_valueFlt), value);
 			else if( m_typeId == asTYPEID_INT64 )
 				Int64ToEnum(m_engine, typeId, m_valueInt, value);
