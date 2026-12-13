@@ -67,16 +67,20 @@ static void ScriptYield()
 	{
 		// Get the context manager from the user data
 		CContextMgr *ctxMgr = reinterpret_cast<CContextMgr*>(ctx->GetUserData(CONTEXT_MGR));
-		// Not in a nested call, see ScriptSleep: moving on to the next co-routine there made the manager take that one for
-		// the interrupted execution once it ended, and remove it instead.
-		if( ctxMgr && !ctx->IsNested() )
+		if( ctxMgr )
 		{
 			// Let the context manager know that it should run the next co-routine
+			// ALTERED: in a nested call too, as before, so that the co-routine order stays as it was: the next yield() of the
+			// interrupted execution moves on from there. The manager removes a co-routine that ends from its own place in the
+			// list (see ExecuteScripts), so the moved position no longer makes it remove the next co-routine instead.
 			ctxMgr->NextCoRoutine();
 
 			// The current context must be suspended so that VM will return from
 			// the Execute() method where the context manager will continue.
-			ctx->Suspend();
+			// ALTERED: not in a nested call, such as a callback that a registered function runs on the script's own context:
+			// that function resumes the call until it ends (see ScriptSleep), so it can't be suspended there.
+			if( !ctx->IsNested() )
+				ctx->Suspend();
 		}
 	}
 }
