@@ -2131,10 +2131,12 @@ BOOL legacy_sound::is_paused() {
 }
 
 BOOL legacy_sound::is_playing() {
+	LOCK_MIXER_GRAPH(); // close() on another thread deletes output_mixer under it, which these read: unlocked, a sound closed on one thread while another read or set its volume used the freed mixer.
 	return channel > 0 && parent_mixer && output_mixer && BASS_ChannelIsActive(channel) == BASS_ACTIVE_PLAYING && BASS_Mixer_ChannelGetMixer(channel) == output_mixer->channel && BASS_Mixer_ChannelGetMixer(output_mixer->channel) == parent_mixer->channel && !(BASS_Mixer_ChannelFlags(channel, 0, 0)&BASS_MIXER_CHAN_PAUSE);
 }
 
 BOOL legacy_sound::is_sliding() {
+	LOCK_MIXER_GRAPH(); // As is_playing().
 	return channel > 0 && BASS_ChannelIsSliding(channel, 0) || output_mixer && output_mixer->channel && BASS_ChannelIsSliding(output_mixer->channel, 0);
 }
 
@@ -2147,6 +2149,7 @@ BOOL legacy_sound::is_pitch_sliding() {
 }
 
 BOOL legacy_sound::is_volume_sliding() {
+	LOCK_MIXER_GRAPH(); // As is_playing().
 	return channel > 0 && output_mixer && BASS_ChannelIsSliding(output_mixer->channel, BASS_ATTRIB_VOL);
 }
 
@@ -2215,6 +2218,7 @@ float legacy_sound::get_pitch_alt() {
 }
 
 float legacy_sound::get_volume() {
+	LOCK_MIXER_GRAPH(); // As is_playing().
 	if (!channel)
 		return 0;
 	float volume = 0;
@@ -2277,6 +2281,7 @@ BOOL legacy_sound::slide_pitch_alt(float pitch, unsigned int time) {
 }
 
 BOOL legacy_sound::set_volume(float volume) {
+	LOCK_MIXER_GRAPH(); // As is_playing().
 	if (!channel)
 		return FALSE;
 	if (!std::isfinite(volume)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
@@ -2292,6 +2297,7 @@ BOOL legacy_sound::set_volume_alt(float volume) {
 }
 
 BOOL legacy_sound::slide_volume(float volume, unsigned int time) {
+	LOCK_MIXER_GRAPH(); // As is_playing().
 	if (!channel)
 		return FALSE;
 	if (!std::isfinite(volume)) return FALSE; // NaN passes the range checks below, which compare false for it, and reached BASS.
