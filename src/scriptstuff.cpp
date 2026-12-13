@@ -730,32 +730,33 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 				continue;
 			}
 		}
-		// No value for it in args. It gets its default, evaluated as the script compiler would and as async does; an &out parameter without one gets room for its result; a primitive or handle passed by value is left 0 or null, as it always was; anything else is refused, as a reference parameter left a null pointer the function read or wrote through (a crash) and an object passed by value a null object.
-		bool has_default;
-		has_default = arg_default && std::string_view(arg_default) != "void";
-		if (has_default || (arg_tmods & asTM_INOUTREF) == asTM_OUTREF) {
+		// No value for it in args. It gets its default, evaluated as the script compiler would and as async does (the user's decision). One without a default is left 0, null or empty, as a parameter left out always was: a number or a handle passed by value is 0 or null; a reference parameter gets room of its own holding 0, a null handle or an empty object (it was a null pointer, which the function read or wrote through: a crash), whose final value comes back in the result when it is &out or &inout; an object passed by value is an empty one (it was a null object). Nor is an object of a script class made for one without a default, which runs its constructor: it stays null, as it always was. An object that can't be made (no default constructor, no memory) fails the call.
+		{
+			bool has_default = arg_default && std::string_view(arg_default) != "void";
 			asITypeInfo* arg_type = g_ScriptEngine->GetTypeInfoById(arg_type_id);
-			void* target;
+			void* target = nullptr;
 			if (is_value_object) {
-				void* obj = g_ScriptEngine->CreateScriptObject(arg_type);
-				if (!obj) {
-					failure_reason = "ERROR: Can't create a value for parameter ";
-					failure_reason += std::to_string(p + 1);
-					add_statement_limit_reason(failure_reason, call_data);
-					goto failure;
+				if (has_default || (arg_type && !(arg_type->GetFlags() & asOBJ_SCRIPT_OBJECT))) {
+					void* obj = g_ScriptEngine->CreateScriptObject(arg_type);
+					if (!obj) {
+						failure_reason = "ERROR: Can't create a value for parameter ";
+						failure_reason += std::to_string(p + 1);
+						add_statement_limit_reason(failure_reason, call_data);
+						goto failure;
+					}
+					if (by_ref) {
+						made_objects.emplace_back(obj, arg_type);
+						ctx->SetArgAddress(p, obj);
+					} else *(void**)ctx->GetAddressOfArg(p) = obj; // The function owns an object passed by value, as if it were a copy made by SetArgObject().
+					target = obj;
 				}
-				if (by_ref) {
-					made_objects.emplace_back(obj, arg_type);
-					ctx->SetArgAddress(p, obj);
-				} else *(void**)ctx->GetAddressOfArg(p) = obj; // The function owns an object passed by value, as if it were a copy made by SetArgObject().
-				target = obj;
 			} else if (by_ref) {
 				target = &ref_values[p];
 				if (arg_type_id & asTYPEID_OBJHANDLE) made_handles.emplace_back((void**)target, arg_type);
 				ctx->SetArgAddress(p, target);
 			} else target = ctx->GetAddressOfArg(p);
-			if (arg_tmods & asTM_OUTREF) out_args.emplace_back(p, target, arg_type_id);
-			if (!has_default) continue;
+			if (target && (arg_tmods & asTM_OUTREF)) out_args.emplace_back(p, target, arg_type_id);
+			if (!has_default || !target) continue;
 			// A default is evaluated as part of the call, so the statements it runs count towards the call's limit (and those of the calls it is made in), as the call's own do (see above).
 			if (!defCtx) defCtx = g_ScriptEngine->RequestContext();
 			int dr;
@@ -770,10 +771,6 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 				} else add_statement_limit_reason(failure_reason, call_data);
 				goto failure;
 			}
-		} else if (by_ref || is_value_object) {
-			failure_reason = "ERROR: Missing argument ";
-			failure_reason += std::to_string(p + 1);
-			goto failure;
 		}
 	}
 	if (defCtx) {
