@@ -134,6 +134,11 @@ static bool sections_in_range(pass_filter kind, double frequency, int order, ma_
 	}
 	return true;
 }
+// A biquad given b0 = a0 = 1 and nothing else, which passes its input through and lets go of what its state held within two samples: the passthrough an infinite q or slope makes (see q_number()) has its poles on the unit circle, cancelled by its zeros only for new input, so that what a filter running before held went on ringing for good when switched to one.
+static void pass_through(ma_biquad& bq, ma_uint32 channels) {
+	ma_biquad_config config = ma_biquad_config_init(ma_format_f32, channels, 1, 0, 0, 1, 0, 0);
+	ma_biquad_reinit(&config, &bq);
+}
 static bool notch_in_range(double q, double frequency, ma_uint32 sample_rate) {
 	if (std::isinf(q)) return true; // Passes through (see q_number()).
 	double w = 2 * filter_pi * frequency / sample_rate, c = std::cos(w), a = std::sin(w) / (2 * q);
@@ -783,6 +788,7 @@ class notch_filter_node_impl : public audio_node_impl, public virtual notch_filt
 		if (!finite_node_values({frequency}) || !q_number(q) || !q_in_range(q) || !(frequency = usable_frequency(frequency, get_engine()->get_sample_rate(), [&](double f) { return notch_in_range(q, f, get_engine()->get_sample_rate()); }, std::isinf(q)))) throw std::invalid_argument("filter setting out of range");
 		cfg = ma_notch_node_config_init(get_engine()->get_channels(), get_engine()->get_sample_rate(), q, frequency);
 		if ((g_soundsystem_last_error = ma_notch_node_init(ma_engine_get_node_graph(get_engine()->get_ma_engine()), &cfg, nullptr, &*fn)) != MA_SUCCESS) throw std::runtime_error("ma_notch_filter_node was not initialized");
+		if (std::isinf(cfg.notch.q)) pass_through(fn->notch.bq, get_engine()->get_channels());
 		node = (ma_node_base*)&*fn;
 	}
 	~notch_filter_node_impl() {
@@ -797,6 +803,7 @@ class notch_filter_node_impl : public audio_node_impl, public virtual notch_filt
 		auto previous = cfg.notch.q;
 		cfg.notch.q = q;
 		if ((g_soundsystem_last_error = ma_notch_node_reinit(&cfg.notch, &*fn)) != MA_SUCCESS) cfg.notch.q = previous;
+		if (std::isinf(cfg.notch.q)) pass_through(fn->notch.bq, get_engine()->get_channels());
 	}
 	double get_q() const override { return cfg.notch.q; }
 	void set_frequency(double freq) override {
@@ -805,6 +812,7 @@ class notch_filter_node_impl : public audio_node_impl, public virtual notch_filt
 		auto previous = cfg.notch.frequency;
 		cfg.notch.frequency = freq;
 		if ((g_soundsystem_last_error = ma_notch_node_reinit(&cfg.notch, &*fn)) != MA_SUCCESS) cfg.notch.frequency = previous;
+		if (std::isinf(cfg.notch.q)) pass_through(fn->notch.bq, get_engine()->get_channels());
 	}
 	double get_frequency() const override { return cfg.notch.frequency; }
 };
@@ -819,6 +827,7 @@ class peak_filter_node_impl : public audio_node_impl, public virtual peak_filter
 		if (!finite_node_values({gain_db, frequency}) || !q_number(q) || !q_in_range(q) || !(frequency = usable_frequency(frequency, get_engine()->get_sample_rate(), [&](double f) { return peak_in_range(gain_db, q, f, get_engine()->get_sample_rate()); }, std::isinf(q)))) throw std::invalid_argument("filter setting out of range");
 		cfg = ma_peak_node_config_init(get_engine()->get_channels(), get_engine()->get_sample_rate(), gain_db, q, frequency);
 		if ((g_soundsystem_last_error = ma_peak_node_init(ma_engine_get_node_graph(get_engine()->get_ma_engine()), &cfg, nullptr, &*fn)) != MA_SUCCESS) throw std::runtime_error("ma_peak_filter_node was not initialized");
+		if (std::isinf(cfg.peak.q)) pass_through(fn->peak.bq, get_engine()->get_channels());
 		node = (ma_node_base*)&*fn;
 	}
 	~peak_filter_node_impl() {
@@ -834,6 +843,7 @@ class peak_filter_node_impl : public audio_node_impl, public virtual peak_filter
 		auto previous = cfg.peak.gainDB;
 		cfg.peak.gainDB = gain;
 		if ((g_soundsystem_last_error = ma_peak_node_reinit(&cfg.peak, &*fn)) != MA_SUCCESS) cfg.peak.gainDB = previous;
+		if (std::isinf(cfg.peak.q)) pass_through(fn->peak.bq, get_engine()->get_channels());
 	}
 	double get_gain() const override { return cfg.peak.gainDB; }
 	void set_q(double q) override {
@@ -842,6 +852,7 @@ class peak_filter_node_impl : public audio_node_impl, public virtual peak_filter
 		auto previous = cfg.peak.q;
 		cfg.peak.q = q;
 		if ((g_soundsystem_last_error = ma_peak_node_reinit(&cfg.peak, &*fn)) != MA_SUCCESS) cfg.peak.q = previous;
+		if (std::isinf(cfg.peak.q)) pass_through(fn->peak.bq, get_engine()->get_channels());
 	}
 	double get_q() const override { return cfg.peak.q; }
 	void set_frequency(double freq) override {
@@ -850,6 +861,7 @@ class peak_filter_node_impl : public audio_node_impl, public virtual peak_filter
 		auto previous = cfg.peak.frequency;
 		cfg.peak.frequency = freq;
 		if ((g_soundsystem_last_error = ma_peak_node_reinit(&cfg.peak, &*fn)) != MA_SUCCESS) cfg.peak.frequency = previous;
+		if (std::isinf(cfg.peak.q)) pass_through(fn->peak.bq, get_engine()->get_channels());
 	}
 	double get_frequency() const override { return cfg.peak.frequency; }
 };
@@ -864,6 +876,7 @@ class low_shelf_filter_node_impl : public audio_node_impl, public virtual low_sh
 		if (!finite_node_values({gain_db, frequency}) || !q_number(q) || !q_in_range(q) || !(frequency = usable_frequency(frequency, get_engine()->get_sample_rate(), [&](double f) { return shelf_in_range(false, gain_db, q, f, get_engine()->get_sample_rate()); }, std::isinf(q) && gain_db == 0))) throw std::invalid_argument("filter setting out of range");
 		cfg = ma_loshelf_node_config_init(get_engine()->get_channels(), get_engine()->get_sample_rate(), gain_db, q, frequency);
 		if ((g_soundsystem_last_error = ma_loshelf_node_init(ma_engine_get_node_graph(get_engine()->get_ma_engine()), &cfg, nullptr, &*fn)) != MA_SUCCESS) throw std::runtime_error("ma_low_shelf_filter_node was not initialized");
+		if (std::isinf(cfg.loshelf.shelfSlope) && cfg.loshelf.gainDB == 0) pass_through(fn->loshelf.bq, get_engine()->get_channels());
 		node = (ma_node_base*)&*fn;
 	}
 	~low_shelf_filter_node_impl() {
@@ -879,6 +892,7 @@ class low_shelf_filter_node_impl : public audio_node_impl, public virtual low_sh
 		auto previous = cfg.loshelf.gainDB;
 		cfg.loshelf.gainDB = gain;
 		if ((g_soundsystem_last_error = ma_loshelf_node_reinit(&cfg.loshelf, &*fn)) != MA_SUCCESS) cfg.loshelf.gainDB = previous;
+		if (std::isinf(cfg.loshelf.shelfSlope) && cfg.loshelf.gainDB == 0) pass_through(fn->loshelf.bq, get_engine()->get_channels());
 	}
 	double get_gain() const override { return cfg.loshelf.gainDB; }
 	void set_q(double q) override {
@@ -887,6 +901,7 @@ class low_shelf_filter_node_impl : public audio_node_impl, public virtual low_sh
 		auto previous = cfg.loshelf.shelfSlope;
 		cfg.loshelf.shelfSlope = q;
 		if ((g_soundsystem_last_error = ma_loshelf_node_reinit(&cfg.loshelf, &*fn)) != MA_SUCCESS) cfg.loshelf.shelfSlope = previous;
+		if (std::isinf(cfg.loshelf.shelfSlope) && cfg.loshelf.gainDB == 0) pass_through(fn->loshelf.bq, get_engine()->get_channels());
 	}
 	double get_q() const override { return cfg.loshelf.shelfSlope; }
 	void set_frequency(double freq) override {
@@ -895,6 +910,7 @@ class low_shelf_filter_node_impl : public audio_node_impl, public virtual low_sh
 		auto previous = cfg.loshelf.frequency;
 		cfg.loshelf.frequency = freq;
 		if ((g_soundsystem_last_error = ma_loshelf_node_reinit(&cfg.loshelf, &*fn)) != MA_SUCCESS) cfg.loshelf.frequency = previous;
+		if (std::isinf(cfg.loshelf.shelfSlope) && cfg.loshelf.gainDB == 0) pass_through(fn->loshelf.bq, get_engine()->get_channels());
 	}
 	double get_frequency() const override { return cfg.loshelf.frequency; }
 };
@@ -909,6 +925,7 @@ class high_shelf_filter_node_impl : public audio_node_impl, public virtual high_
 		if (!finite_node_values({gain_db, frequency}) || !q_number(q) || !q_in_range(q) || !(frequency = usable_frequency(frequency, get_engine()->get_sample_rate(), [&](double f) { return shelf_in_range(true, gain_db, q, f, get_engine()->get_sample_rate()); }, std::isinf(q) && gain_db == 0))) throw std::invalid_argument("filter setting out of range");
 		cfg = ma_hishelf_node_config_init(get_engine()->get_channels(), get_engine()->get_sample_rate(), gain_db, q, frequency);
 		if ((g_soundsystem_last_error = ma_hishelf_node_init(ma_engine_get_node_graph(get_engine()->get_ma_engine()), &cfg, nullptr, &*fn)) != MA_SUCCESS) throw std::runtime_error("ma_high_shelf_filter_node was not initialized");
+		if (std::isinf(cfg.hishelf.shelfSlope) && cfg.hishelf.gainDB == 0) pass_through(fn->hishelf.bq, get_engine()->get_channels());
 		node = (ma_node_base*)&*fn;
 	}
 	~high_shelf_filter_node_impl() {
@@ -924,6 +941,7 @@ class high_shelf_filter_node_impl : public audio_node_impl, public virtual high_
 		auto previous = cfg.hishelf.gainDB;
 		cfg.hishelf.gainDB = gain;
 		if ((g_soundsystem_last_error = ma_hishelf_node_reinit(&cfg.hishelf, &*fn)) != MA_SUCCESS) cfg.hishelf.gainDB = previous;
+		if (std::isinf(cfg.hishelf.shelfSlope) && cfg.hishelf.gainDB == 0) pass_through(fn->hishelf.bq, get_engine()->get_channels());
 	}
 	double get_gain() const override { return cfg.hishelf.gainDB; }
 	void set_q(double q) override {
@@ -932,6 +950,7 @@ class high_shelf_filter_node_impl : public audio_node_impl, public virtual high_
 		auto previous = cfg.hishelf.shelfSlope;
 		cfg.hishelf.shelfSlope = q;
 		if ((g_soundsystem_last_error = ma_hishelf_node_reinit(&cfg.hishelf, &*fn)) != MA_SUCCESS) cfg.hishelf.shelfSlope = previous;
+		if (std::isinf(cfg.hishelf.shelfSlope) && cfg.hishelf.gainDB == 0) pass_through(fn->hishelf.bq, get_engine()->get_channels());
 	}
 	double get_q() const override { return cfg.hishelf.shelfSlope; }
 	void set_frequency(double freq) override {
@@ -940,6 +959,7 @@ class high_shelf_filter_node_impl : public audio_node_impl, public virtual high_
 		auto previous = cfg.hishelf.frequency;
 		cfg.hishelf.frequency = freq;
 		if ((g_soundsystem_last_error = ma_hishelf_node_reinit(&cfg.hishelf, &*fn)) != MA_SUCCESS) cfg.hishelf.frequency = previous;
+		if (std::isinf(cfg.hishelf.shelfSlope) && cfg.hishelf.gainDB == 0) pass_through(fn->hishelf.bq, get_engine()->get_channels());
 	}
 	double get_frequency() const override { return cfg.hishelf.frequency; }
 };
