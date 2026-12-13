@@ -482,6 +482,13 @@ static void set_call_result(CScriptDictionary* d, const std::string& key, void* 
 		default: d->Set(key, value, type_id);
 	}
 }
+// Unpins the args dictionary's objects script_function.call() gave reference parameters of a value type, once the function can no longer use them, and releases those that the dictionary let go of during the call (see ScriptDictPinValueObject).
+static void unpin_arguments(std::vector<std::pair<void*, asITypeInfo*>>& pinned) {
+	for (auto& o : pinned) {
+		if (ScriptDictUnpinValueObject(g_ScriptEngine, o.first)) g_ScriptEngine->ReleaseScriptObject(o.first, o.second);
+	}
+	pinned.clear();
+}
 // Releases what script_function.call() made for reference parameters, once the function can no longer use it.
 static void release_made_arguments(std::vector<std::pair<void*, asITypeInfo*>>& objects, std::vector<std::pair<void**, asITypeInfo*>>& handles) {
 	for (auto& o : objects) g_ScriptEngine->ReleaseScriptObject(o.first, o.second);
@@ -578,6 +585,8 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 	// What reference parameters are given, released once the call is over: objects made here (a copy of an argument of a value type, a default value, room for an &out result) or held here (an argument of a reference type), and the handles held in ref_values.
 	std::vector<std::pair<void*, asITypeInfo*>> made_objects;
 	std::vector<std::pair<void**, asITypeInfo*>> made_handles;
+	// The args dictionary's own objects given to reference parameters of a value type, pinned until the call is over (see unpin_arguments).
+	std::vector<std::pair<void*, asITypeInfo*>> pinned_objects;
 	// Where each &out or &inout argument's value is once the function has returned (parameter index, address, type id), given back in the result under the argument's number.
 	std::vector<std::tuple<asUINT, void*, int>> out_args;
 	// Room for every entry the lists can get, made before anything is taken or made: a parameter adds at most one entry to made_objects or
@@ -590,6 +599,7 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 		ref_values.assign(func->GetParamCount(), 0);
 		made_objects.reserve(func->GetParamCount());
 		made_handles.reserve(func->GetParamCount());
+		pinned_objects.reserve(func->GetParamCount());
 		out_args.reserve(func->GetParamCount());
 	} catch (...) {
 		if (args) args->Release();
@@ -631,6 +641,7 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 			g_ScriptEngine->ReturnContext(defCtx);
 			defCtx = nullptr;
 		}
+		unpin_arguments(pinned_objects);
 		release_made_arguments(made_objects, made_handles);
 		if (args) {
 			args->DeleteAll();
@@ -695,7 +706,7 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 						failure_reason += std::to_string(p + 1);
 						goto failure;
 					}
-					// A reference parameter never gets the dictionary's own value: the function can reach the dictionary (when it is passed a handle to it, or a global holds one) and empty or change it, which freed a value the function was still using (a value type lives inside the dictionary, and the dictionary may hold the only reference to an object), and an assignment to a handle parameter, even an &in one, released the dictionary's object behind its back. A handle goes in ref_values, a value type is copied, and an object of a reference type is the object itself, each held by call() until the call is over. The result of an &out or &inout one is read from there.
+					// A reference parameter can't be left with only the dictionary holding its value: the function can reach the dictionary (when it is passed a handle to it, or a global holds one) and empty or change it, which freed a value the function was still using (the dictionary may hold the only reference to an object, and a value type's object is the dictionary's own), and an assignment to a handle parameter, even an &in one, released the dictionary's object behind its back. A handle goes in ref_values, and an object of a reference type is the object itself, each held by call() until the call is over. An object of a value type is the dictionary's own, as it always was, so that the function and the dictionary see the same value while it runs (a change to an &inout parameter shows in the dictionary at once): it is pinned until the call is over, which keeps the dictionary from freeing it (see ScriptDictPinValueObject). The result of an &out or &inout one is read from there.
 					if (by_ref && (arg_type_id & asTYPEID_OBJHANDLE)) {
 						*(void**)&ref_values[p] = obj;
 						if (obj) g_ScriptEngine->AddRefScriptObject(obj, value_type);
@@ -703,16 +714,10 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 						ctx->SetArgAddress(p, &ref_values[p]);
 						if (arg_tmods & asTM_OUTREF) out_args.emplace_back(p, &ref_values[p], arg_type_id);
 					} else if (by_ref && (arg_type->GetFlags() & asOBJ_VALUE)) {
-						void* copy = g_ScriptEngine->CreateScriptObjectCopy(obj, arg_type);
-						if (!copy) {
-							failure_reason = "ERROR: Can't copy the value of parameter ";
-							failure_reason += std::to_string(p + 1);
-							add_statement_limit_reason(failure_reason, call_data);
-							goto failure;
-						}
-						made_objects.emplace_back(copy, arg_type);
-						ctx->SetArgAddress(p, copy);
-						if (arg_tmods & asTM_OUTREF) out_args.emplace_back(p, copy, arg_type_id);
+						ScriptDictPinValueObject(g_ScriptEngine, obj);
+						pinned_objects.emplace_back(obj, arg_type);
+						ctx->SetArgAddress(p, obj);
+						if (arg_tmods & asTM_OUTREF) out_args.emplace_back(p, obj, arg_type_id);
 					} else if (by_ref) {
 						if (call_can_hold(value_type)) {
 							g_ScriptEngine->AddRefScriptObject(obj, value_type);
@@ -863,6 +868,7 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 	// What follows is the call's clean up, which runs no statement of the call (see failure): emptying args releases the caller's objects, whose destructors ran under the limit and failed a call whose function had completed.
 	scope.end();
 	// What call() made or held for the arguments is let go of before args is emptied, as the results are already gathered: the args dictionary's objects that call() held while the function ran then die as args is emptied, before the results go in and before the nested state is popped, as they always did, rather than after both.
+	unpin_arguments(pinned_objects);
 	release_made_arguments(made_objects, made_handles);
 	if (args) {
 		args->DeleteAll();

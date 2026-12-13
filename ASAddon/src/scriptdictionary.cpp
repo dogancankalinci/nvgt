@@ -2,6 +2,8 @@
 #include <string.h>
 #include <atomic>
 #include <mutex>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 #include "scriptdictionary.h"
 #include "scriptarray.h"
@@ -47,6 +49,75 @@ static std::mutex &StructureLock(asIScriptEngine *engine, const void *dictionary
 	asPWORD address = reinterpret_cast<asPWORD>(dictionary);
 	return DictionaryLocks(engine).structure[((address >> 4) ^ (address >> 12)) & 63];
 }
+
+// ALTERED: the value objects pinned by NVGT's script_function.call(), see ScriptDictPinValueObject. Every copy of this file looks at the
+// engine's copy's pins through the engine's user data, as it does for the locks (see DictionaryLocks): pinned counts them, so that
+// FreeValue looks no further while there are none, and keepIfPinned is the engine's copy's function, which marks a pinned object let
+// go of by its dictionary and tells FreeValue to leave it.
+const asPWORD DICTIONARY_PINS = 1103;
+struct SDictionaryPins
+{
+	std::atomic<int> pinned;
+	bool (*keepIfPinned)(void *obj);
+};
+static std::mutex &PinLock()
+{
+	static std::mutex *lock = new std::mutex;
+	return *lock;
+}
+static std::unordered_map<void*, std::pair<asUINT, bool>> &PinMap() // the object's pin count, and whether its dictionary let go of it
+{
+	static std::unordered_map<void*, std::pair<asUINT, bool>> *pins = new std::unordered_map<void*, std::pair<asUINT, bool>>;
+	return *pins;
+}
+static bool KeepIfPinned(void *obj)
+{
+	std::lock_guard<std::mutex> guard(PinLock());
+	auto it = PinMap().find(obj);
+	if( it == PinMap().end() )
+		return false;
+	it->second.second = true;
+	return true;
+}
+static SDictionaryPins &OwnDictionaryPins()
+{
+	static SDictionaryPins *pins = new SDictionaryPins{{0}, KeepIfPinned};
+	return *pins;
+}
+static SDictionaryPins &DictionaryPins(asIScriptEngine *engine)
+{
+	static std::atomic<SDictionaryPins*> found(nullptr);
+	SDictionaryPins *pins = found.load(std::memory_order_acquire);
+	if( !pins )
+	{
+		pins = engine ? reinterpret_cast<SDictionaryPins*>(engine->GetUserData(DICTIONARY_PINS)) : nullptr;
+		if( !pins ) return OwnDictionaryPins(); // not registered yet: looked up again next time
+		found.store(pins, std::memory_order_release);
+	}
+	return *pins;
+}
+#ifndef NVGT_PLUGIN_INCLUDE
+void ScriptDictPinValueObject(asIScriptEngine *engine, void *obj)
+{
+	SDictionaryPins &pins = DictionaryPins(engine);
+	std::lock_guard<std::mutex> guard(PinLock());
+	std::pair<asUINT, bool> &pin = PinMap()[obj];
+	if( pin.first++ == 0 )
+		pins.pinned.fetch_add(1, std::memory_order_acq_rel);
+}
+bool ScriptDictUnpinValueObject(asIScriptEngine *engine, void *obj)
+{
+	SDictionaryPins &pins = DictionaryPins(engine);
+	std::lock_guard<std::mutex> guard(PinLock());
+	auto it = PinMap().find(obj);
+	if( it == PinMap().end() || --it->second.first > 0 )
+		return false;
+	bool letGo = it->second.second;
+	PinMap().erase(it);
+	pins.pinned.fetch_sub(1, std::memory_order_acq_rel);
+	return letGo;
+}
+#endif
 
 // ALTERED: a value (a dictionary's entry, or a dictionaryValue of its own) changed in place by a script (d['k'] = v, through
 // the reference opIndex returns) is not changed through its dictionary, so StructureLock can't be taken for it. Its value
@@ -991,6 +1062,14 @@ void CScriptDictValue::FreeValue()
 			m_typeId = 0;
 		}
 
+		// ALTERED: not an object pinned by script_function.call(), which lets go of it once the call is over, see ScriptDictPinValueObject
+		if( obj && !(typeId & asTYPEID_OBJHANDLE) )
+		{
+			SDictionaryPins &pins = DictionaryPins(m_engine);
+			if( pins.pinned.load(std::memory_order_acquire) > 0 && pins.keepIfPinned(obj) )
+				return;
+		}
+
 		// Let the engine release the object
 		m_engine->ReleaseScriptObject(obj, m_engine->GetTypeInfoById(typeId));
 	}
@@ -1674,6 +1753,7 @@ const void* CScriptDictionary::CIterator::GetAddressOfValue() const
 void RegisterScriptDictionary(asIScriptEngine *engine)
 {
 	engine->SetUserData(&OwnDictionaryLocks(), DICTIONARY_LOCKS); // see DictionaryLocks()
+	engine->SetUserData(&OwnDictionaryPins(), DICTIONARY_PINS); // ALTERED: see DictionaryPins()
 
 	if( strstr(asGetLibraryOptions(), "AS_MAX_PORTABILITY") )
 		RegisterScriptDictionary_Generic(engine);

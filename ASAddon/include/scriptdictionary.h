@@ -274,6 +274,15 @@ void RegisterScriptDictionary_Native(asIScriptEngine *engine);
 // are not supported on the target platform
 void RegisterScriptDictionary_Generic(asIScriptEngine *engine);
 
+// ALTERED: NVGT's script_function.call() gives a reference parameter of a value type the dictionary's own object, as it always did,
+// so the called function and the args dictionary see the same value while it runs. The function can delete or replace that entry
+// or empty the dictionary meanwhile, which freed the object it was still using. A pinned object isn't let go of by its dictionary
+// (any copy of this add-on, a plugin's too): it is left to the one who pinned it, who lets go of it once it is unpinned. Defined in
+// the application's copy only (not with NVGT_PLUGIN_INCLUDE). Unpin returns true when the dictionary let go of the object while it
+// was pinned, which the caller must then release (ReleaseScriptObject).
+void ScriptDictPinValueObject(asIScriptEngine *engine, void *obj);
+bool ScriptDictUnpinValueObject(asIScriptEngine *engine, void *obj);
+
 END_AS_NAMESPACE
 
 #endif
