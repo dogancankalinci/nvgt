@@ -174,6 +174,7 @@ random_xorshift* random_xorshift_factory_seed(uint64 seed);
 
 void* random_array_choice(CScriptArray* array, random_interface* rng);
 void random_array_shuffle(CScriptArray* array, random_interface* rng);
+void random_array_shuffle_default(CScriptArray* array); // array.shuffle(): each index from the default generator as it then is, as random() takes it
 void* random_script_array_choice(CScriptArray* array, asIScriptObject* scriptRng);
 void random_script_array_shuffle(CScriptArray* array, asIScriptObject* scriptRng);
 

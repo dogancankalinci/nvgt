@@ -84,7 +84,7 @@ static void random_choice_wrapper(asIScriptGeneric* gen) {
 		gen->SetReturnAddress(nullptr);
 }
 void random_shuffle(CScriptArray* array) {
-	random_array_shuffle(array, nullptr); // With the default generator, which random() uses.
+	random_array_shuffle_default(array); // With the default generator as random() uses it, read again for each index.
 }
 void rnd_pcg_construct(rnd_pcg_t* r) {
 	rnd_pcg_seed(r, random_seed());

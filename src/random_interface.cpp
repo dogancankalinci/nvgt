@@ -610,9 +610,13 @@ struct shuffle_hold {
 	shuffle_hold(CScriptArray* array, random_interface* rng) : array(array), rng(rng) { array->AddRef(); if (rng) rng->add_ref(); }
 	~shuffle_hold() { if (rng) rng->release(); array->Release(); }
 };
-void random_array_shuffle(CScriptArray* array, random_interface* rng) {
+// follow_default: array.shuffle() with no generator, which has always drawn each index from the default generator as it is
+// at that moment, as random() does (one that set_default_random() replaces while the shuffle runs, from a script generator's
+// range() or another thread, gives the indexes that are left; each is held only while its range() runs). The other callers
+// keep the generator they start with.
+static void array_shuffle(CScriptArray* array, random_interface* rng, bool follow_default) {
 	if (array->GetSize() < 2) return;
-	random_interface* default_rng = rng ? nullptr : acquire_default_random(); // let go of once the hold below has its own
+	random_interface* default_rng = rng || follow_default ? nullptr : acquire_default_random(); // let go of once the hold below has its own
 	if (!rng) rng = default_rng;
 	shuffle_hold hold(array, rng);
 	if (default_rng) default_rng->release();
@@ -630,7 +634,14 @@ void random_array_shuffle(CScriptArray* array, random_interface* rng) {
 	}
 	for (uint32 i = array->GetSize() - 2; i > 0; i--) {
 		if (script_callbacks_stopped(ACtx)) break; // exit() was called since the shuffle began, in the script's range() of a generator set with set_default_random() or in an element's opAssign: no more calls, see random_script_array_shuffle().
-		int32 j = rng->range(0, i);
+		int32 j;
+		if (follow_default) {
+			// Held while its range() runs: replaced meanwhile (set_default_random() in a script generator's range(), or on another thread), the
+			// generator went while it was still in use.
+			random_interface* current = acquire_default_random();
+			j = current->range(0, i);
+			current->release();
+		} else j = rng->range(0, i);
 		// A generator set with set_default_random() runs the script's range(), which can change the array, see random_script_array_shuffle().
 		if (array->GetSize() != size) {
 			if (asIScriptContext* active = asGetActiveContext()) active->SetException("the array was changed while it was being shuffled");
@@ -647,6 +658,12 @@ void random_array_shuffle(CScriptArray* array, random_interface* rng) {
 		}
 	}
 	array->Resize(array->GetSize() - 1);
+}
+void random_array_shuffle(CScriptArray* array, random_interface* rng) {
+	array_shuffle(array, rng, false);
+}
+void random_array_shuffle_default(CScriptArray* array) {
+	array_shuffle(array, nullptr, true);
 }
 
 void* random_script_array_choice(CScriptArray* array, asIScriptObject* scriptRng) {
