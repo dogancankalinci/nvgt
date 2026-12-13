@@ -318,11 +318,18 @@ std::string get_call_stack_ctx(asIScriptContext* ctx) {
 // Ends a script call made as a nested call of the script's own context (PushState()). exit() aborts the script's context, so a
 // callback calling it ends the nested execution as aborted, which consumes the abort; it was dropped here, and the script
 // went on running after exit() (with the manager no longer holding its context, see ExecuteScript). The abort is passed
-// on to the interrupted execution, as AngelScript's own nested calls do.
+// on to the interrupted execution, as AngelScript's own nested calls do. Only an abort meant for the whole execution is: exit()'s,
+// a script thread's or pool task's being stopped (script_threads_stop(), a pool let go of), any made while the program shuts down
+// (g_shutting_down: exit(), or the end of the program, which aborts the Android permission callbacks still running), and that of a
+// script_function.call() statement limit exceeded on this context (an outer call's, which ends that call's function). Any other
+// abort of the callback alone (the console debugger's "a", a plugin's Abort()) ends the callback only and the script goes on, as it
+// always did before abort passing was added.
+bool script_thread_aborting(); // threading.cpp
+static bool call_limit_aborted(asIScriptContext* ctx); // below
 void pop_nested_state(asIScriptContext* ctx) {
 	bool aborted = ctx->GetState() == asEXECUTION_ABORTED;
 	ctx->PopState();
-	if (aborted) ctx->Abort();
+	if (aborted && (script_callbacks_stopped(ctx) || script_thread_aborting() || g_shutting_down || call_limit_aborted(ctx))) ctx->Abort();
 }
 // Runs a script callback for a registered function, which is usually a nested call of the script's own context (the one
 // calling that function). A nested execution can't be left suspended: the context manager's sleep() or yield() in the
@@ -434,6 +441,14 @@ struct script_function_call_data {
 };
 // The innermost script_function.call() running on this thread, whose statements are counted by every context's line callback (see script_function_call_count_statement).
 static thread_local script_function_call_data* g_script_function_call = nullptr;
+// Whether the statement limit of a script_function.call() running on this thread aborted ctx (see script_function_call_count_statement):
+// that abort is meant for the call's whole function, which a nested call made in it passes it on to (pop_nested_state).
+static bool call_limit_aborted(asIScriptContext* ctx) {
+	for (script_function_call_data* d = g_script_function_call; d; d = d->outer) {
+		if (d->aborted_ctx && d->ctx == ctx) return true;
+	}
+	return false;
+}
 // Makes a call the innermost one on this thread until end(), which comes before the call cleans up (see script_function_call), or until it returns.
 struct script_function_call_scope {
 	script_function_call_data& data;
