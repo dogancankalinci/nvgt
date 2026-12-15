@@ -150,7 +150,7 @@ public final class MidiInput {
 				public void onDeviceOpened(MidiDevice dev) {
 					opened(gen, dev);
 				}
-			}, new Handler(Looper.getMainLooper()));
+			}, openedHandler());
 			return true;
 		} catch (Throwable t) {
 			synchronized (lock) {
@@ -161,6 +161,29 @@ public final class MidiInput {
 			}
 			return false;
 		}
+	}
+
+	// The thread an opened device is handed to, started at the first open. opened() asks the device for its output port, a binder
+	// call into the process that serves the device (the system's USB service, the Bluetooth MIDI service, another app's
+	// MidiDeviceService) that waits for its answer (IMidiDeviceServer.openOutputPort(), Android 6 to 16), and closes the port and the
+	// device over binder when the open is stale or fails: on the main thread, where MidiManager delivered it, a device process slow to
+	// answer held up the app's input and drawing, long enough to be reported as not responding. Nothing there needs the main thread
+	// (MidiOutputPort reads on a thread of its own), and the opens of a thread come one after the other, as on the main thread. With
+	// no thread to be had (the process at its limit of threads or of memory for their stacks) the main thread, as before; a later open
+	// tries again.
+	private static Handler openedHandler = null;
+
+	private static synchronized Handler openedHandler() {
+		if (openedHandler == null) {
+			android.os.HandlerThread thread = new android.os.HandlerThread("NVGT MIDI");
+			try {
+				thread.start();
+			} catch (OutOfMemoryError | RuntimeException e) {
+				return new Handler(Looper.getMainLooper());
+			}
+			openedHandler = new Handler(thread.getLooper());
+		}
+		return openedHandler;
 	}
 
 	@TargetApi(23)
