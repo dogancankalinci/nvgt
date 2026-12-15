@@ -29,6 +29,7 @@ vcpkg_from_github(
         android-joystick-lock-kept-and-device-list-read-under-it.patch
         android-manifest-environment-read-on-sdl-thread.patch
         android-events-hints-read-at-sdl-init.patch
+        android-clipboard-cleared-without-the-lock.patch
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" SDL_STATIC)

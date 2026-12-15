@@ -1,0 +1,18 @@
+diff --git a/src/video/SDL_clipboard.c b/src/video/SDL_clipboard.c
+index ce462cf..6a5cfd0 100644
+--- a/src/video/SDL_clipboard.c
++++ b/src/video/SDL_clipboard.c
+@@ -183,8 +183,12 @@ bool SDL_SetClipboardData(SDL_ClipboardDataCallback callback, SDL_ClipboardClean
+     _this->clipboard_userdata = userdata;
+ 
+     if (!SDL_SaveClipboardMimeTypes(mime_types, num_mime_types)) {
+-        SDL_ClearClipboardData();
++        /* The lock goes first: SDL_ClearClipboardData() sets the platform's clipboard (on Android a JNI call into the clipboard service,
++         * which waits for its answer), and the SDL_SetClipboardData() it makes lets go of its own hold only, so the call was made with
++         * this one still held, and the UI thread's natives waited for the clipboard service (see SDL_LockClipboard()). It takes the lock
++         * itself for the state it changes, and clears it as before. */
+         SDL_UnlockClipboard();
++        SDL_ClearClipboardData();
+         return false;
+     }
+ 
