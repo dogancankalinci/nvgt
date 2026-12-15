@@ -1,0 +1,25 @@
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -66,6 +66,8 @@
+ 
+ BEGIN_AS_NAMESPACE
+ 
++bool asIsStackNearlyFull(); // ALTERED: see as_parser.cpp, and Execute below
++
+ // ALTERED: the call stack array's length for a number of call states, saturated at the last whole state an asUINT length holds.
+ // asEP_MAX_CALL_STACK_SIZE and asEP_INIT_CALL_STACK_SIZE were multiplied by CALLSTACK_FRAME_SIZE in 32 bits, so 477218589 (2^32 / 9)
+ // or more wrapped around: a limit of 477218589 calls became 5 array entries (every recursion stopped with a stack overflow 10 calls
+@@ -1728,6 +1730,13 @@
+ 	// by filling up the thread call stack
+ 	else if (tld->activeContexts.GetLength() > m_engine->ep.maxNestedCalls)
+ 		SetInternalException(TXT_TOO_MANY_NESTED_CALLS);
++	// ALTERED: a nested execution is refused the same way when the thread's native stack is nearly full, as the parser and the
++	// compiler refuse nesting (see asIsStackNearlyFull): each nested execution takes native stack (a registered function running a
++	// script callback, the VM's own frames), and a runaway nested recursion overflowed the stack, which nothing can catch, before
++	// any count the application would want as a limit was reached (NVGT's 10000 levels; nvgt.exe died after 300 to 2000 of them).
++	// Nesting as deep as the stack holds goes on working, whatever its count; the outermost execution on a thread is never refused.
++	else if (tld->activeContexts.GetLength() > 1 && asIsStackNearlyFull())
++		SetInternalException(TXT_TOO_MANY_NESTED_CALLS);
+ 	else if( m_regs.programPointer == 0 )
+ 		SetProgramPointer();
+ 

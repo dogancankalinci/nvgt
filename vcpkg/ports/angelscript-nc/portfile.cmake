@@ -227,6 +227,7 @@ vcpkg_from_github(
         fix-abort-wins-over-call-exception.patch
         fix-prepare-without-first-stack-block.patch
         fix-live-objects-without-list-memory.patch
+        fix-nesting-native-stack.patch
 )
 
 vcpkg_cmake_configure(
