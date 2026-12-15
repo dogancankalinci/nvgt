@@ -15,7 +15,7 @@ When the plugin is active, it registers its own versions of the `sound`, `mixer`
 Packs created by the legacy `pack` class use a different file format from those created by `pack_file`, and the two classes cannot open each other's files.
 
 Notes on the legacy classes:
-* It can't be loaded together with the nvgt_phonon plugin, which registers against the built-in sound classes the pragma above moves away.
+* It can be loaded together with the nvgt_phonon plugin, which registers in the namespace the pragma above moves the built-in sound system into: its classes are then `upcoming::sound_environment` and so on.
 * `sound.load(string& data, uint size, ...)` plays from the script's string itself rather than from a copy, so that a stream can grow by appending to it while it plays: keep the string alive, and don't shorten it or change it from another thread, while the sound uses it.
 * The callbacks of `sound.load(sound_close_callback@, sound_length_callback@, sound_read_callback@, sound_seek_callback@, ...)` take lengths and offsets as uint, so a stream they serve can be at most 4 GB long. They run on BASS's threads, and stop being called once NVGT starts shutting down. The close callback isn't called: the sound lets go of its callbacks when it closes, before BASS frees the stream, so release whatever the stream reads from after closing the sound.
 * A `sound_environment` turns global HRTF on when it is created, as its sounds are processed through it.
