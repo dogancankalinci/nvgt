@@ -136,7 +136,7 @@ bool environment_core::rebuild() { // Script thread, only while the worker is id
 		listener_group.source.publish(s);
 		s->release();
 	}
-	for (int i = 0; i < pool; i++) {
+	for (int i = 0; i < min<int>(pool, group_count); i++) { // Only the groups made: one whose buffer couldn't be had isn't (see above).
 		if (api::ISource* s = create_reflection_source(simulator.get())) {
 			groups[i]->source.publish(s);
 			s->release();
