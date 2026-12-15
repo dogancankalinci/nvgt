@@ -17,6 +17,7 @@
 #include <dlfcn.h>
 #endif
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <thread>
 #include <string>
@@ -319,6 +320,80 @@ static void android_permission_request_run(void* raw_data) {
 }
 static void android_permission_request_run_on_own_thread(android_permission_request_callback_data* data);
 static void android_permission_request_deliver(android_permission_request_callback_data* data);
+// The callbacks that run on a thread of their own (one answered while no window is open, or one SDL couldn't hand to the main thread) run one
+// after another on such a thread, in the order they came to it. They ran on Java's UI thread, where the answers come, until script code there
+// was found to hold up the application's input and drawing (and for good with an alert() in it): there one ended before the next answer was even
+// taken, so no two of them ever ran at the same time or out of their order, and a later answer handed to the main thread (see
+// android_permission_request_hand_over_run()) waits for them in the same way. A thread for each callback ran them all at once instead. Under the
+// mutex.
+struct android_permission_request_serial {
+	std::mutex mutex;
+	std::condition_variable progress;
+	std::deque<android_permission_request_callback_data*> queue; // Oldest first.
+	bool draining = false; // A thread runs the queue, or has been started to.
+	unsigned long long queued = 0; // The callbacks ever put in the queue.
+	unsigned long long done = 0; // Those of them that have run.
+};
+static android_permission_request_serial& android_permission_serial() {
+	static auto* serial = new android_permission_request_serial; // Never destroyed, as the requests' state isn't.
+	return *serial;
+}
+// Runs the queue on this thread until it is empty. own: this thread is the callbacks' own, whose AngelScript data execute() frees after each.
+static void android_permission_serial_drain(bool own) {
+	android_permission_request_serial& serial = android_permission_serial();
+	for (;;) {
+		android_permission_request_callback_data* data;
+		{
+			std::lock_guard<std::mutex> lock(serial.mutex);
+			if (serial.queue.empty()) {
+				serial.draining = false;
+				return;
+			}
+			data = serial.queue.front();
+			serial.queue.pop_front();
+		}
+		data->own_thread = own;
+		android_permission_request_run(data); // Frees the data.
+		{
+			std::lock_guard<std::mutex> lock(serial.mutex);
+			serial.done++;
+		}
+		serial.progress.notify_all();
+	}
+}
+// Under the mutex: makes sure a thread runs the queue, starting one unless one does; false when none does and none could be started (the
+// process at its limit of threads, or of memory for their stacks). A thread started here waits for the mutex before it looks at the queue.
+static bool android_permission_serial_drainer_locked(android_permission_request_serial& serial) {
+	if (serial.draining) return true;
+	try {
+		std::thread([] { android_permission_serial_drain(true); }).detach();
+	} catch (...) {
+		return false;
+	}
+	serial.draining = true;
+	return true;
+}
+// Runs the queue here, unless a thread runs it already.
+static void android_permission_serial_drain_here(bool own) {
+	android_permission_request_serial& serial = android_permission_serial();
+	{
+		std::lock_guard<std::mutex> lock(serial.mutex);
+		if (serial.draining) return;
+		serial.draining = true;
+	}
+	android_permission_serial_drain(own);
+}
+static bool android_permission_retry_serial_later();
+// Gets the queue a thread when it has callbacks and none runs it: a second later from the retry timer when none can be started now, or here
+// when no timer can be had either, as a callback whose own thread couldn't start was run.
+static void android_permission_serial_kick() {
+	android_permission_request_serial& serial = android_permission_serial();
+	{
+		std::lock_guard<std::mutex> lock(serial.mutex);
+		if (serial.queue.empty() || android_permission_serial_drainer_locked(serial)) return;
+	}
+	if (!android_permission_retry_serial_later()) android_permission_serial_drain_here(false);
+}
 // Callbacks are listed for the main thread, and each answer's own thread hands the main thread the list's callbacks and waits until it has run
 // them. Handed over from the UI thread without waiting, as they were, a callback still queued when SDL's events quit (destroy_window(), which
 // quits SDL's video and with it its events, or SDL_Quit()) was dropped by SDL without being run: the script never got the answer, and the
@@ -347,6 +422,7 @@ static android_permission_request_hand_over& android_permission_hand_over() {
 struct android_permission_request_retries {
 	std::mutex mutex;
 	std::vector<android_permission_request_callback_data*> waiting;
+	bool serial = false; // The queue of the callbacks run one after another waits for a thread, see android_permission_serial_kick().
 	int timer = -1;
 };
 static android_permission_request_retries& android_permission_retries() {
@@ -358,10 +434,14 @@ static int android_permission_retry_due(int fd, int events, void* unused) {
 	while (read(fd, &expirations, sizeof(expirations)) < 0 && errno == EINTR) {}
 	android_permission_request_retries& retries = android_permission_retries();
 	std::vector<android_permission_request_callback_data*> due;
+	bool serial;
 	{
 		std::lock_guard<std::mutex> lock(retries.mutex);
 		due.swap(retries.waiting);
+		serial = retries.serial;
+		retries.serial = false;
 	}
+	if (serial) android_permission_serial_kick(); // Before the callbacks below, which came after those queued.
 	int hand_overs = 0;
 	for (android_permission_request_callback_data* data : due) hand_overs += data->retry_hand_over;
 	if (hand_overs) {
@@ -377,10 +457,8 @@ static int android_permission_retry_due(int fd, int events, void* unused) {
 	}
 	return 1; // Stays watched, for the next failure.
 }
-// Leaves the callback to the timer, or returns false when no timer can be had (no looper on this thread, no file descriptor).
-static bool android_permission_retry_later(android_permission_request_callback_data* data) {
-	android_permission_request_retries& retries = android_permission_retries();
-	std::lock_guard<std::mutex> lock(retries.mutex);
+// Under the retries' mutex: makes the timer unless it is there; false when none can be had (no looper on this thread, no file descriptor).
+static bool android_permission_retry_timer_locked(android_permission_request_retries& retries) {
 	if (retries.timer < 0) {
 		ALooper* looper = ALooper_forThread();
 		if (!looper) return false;
@@ -392,26 +470,54 @@ static bool android_permission_retry_later(android_permission_request_callback_d
 		}
 		retries.timer = timer;
 	}
+	return true;
+}
+static void android_permission_retry_arm_locked(android_permission_request_retries& retries) {
+	itimerspec due = {};
+	due.it_value.tv_sec = 1;
+	timerfd_settime(retries.timer, 0, &due, nullptr);
+}
+// Leaves the callback to the timer, or returns false when no timer can be had (no looper on this thread, no file descriptor).
+static bool android_permission_retry_later(android_permission_request_callback_data* data) {
+	android_permission_request_retries& retries = android_permission_retries();
+	std::lock_guard<std::mutex> lock(retries.mutex);
+	if (!android_permission_retry_timer_locked(retries)) return false;
 	try {
 		retries.waiting.push_back(data);
 	} catch (...) {
 		return false;
 	}
-	itimerspec due = {};
-	due.it_value.tv_sec = 1;
-	timerfd_settime(retries.timer, 0, &due, nullptr);
+	android_permission_retry_arm_locked(retries);
 	return true;
 }
-// Runs the callback on a thread of its own, a moment later when no thread can be started now (see android_permission_retry_later()), or
-// where it is when neither can be done.
+// Leaves getting the queue a thread to the timer, see android_permission_serial_kick(); false when no timer can be had.
+static bool android_permission_retry_serial_later() {
+	android_permission_request_retries& retries = android_permission_retries();
+	std::lock_guard<std::mutex> lock(retries.mutex);
+	if (!android_permission_retry_timer_locked(retries)) return false;
+	retries.serial = true;
+	android_permission_retry_arm_locked(retries);
+	return true;
+}
+// Runs the callback on a thread of its own, after the callbacks that came to one before it (see android_permission_request_serial), a moment
+// later when no thread can be started now (see android_permission_retry_later()), or where it is when neither can be done.
 static void android_permission_request_run_on_own_thread(android_permission_request_callback_data* data) {
-	data->own_thread = true;
-	try {
-		std::thread([data] { android_permission_request_run(data); }).detach();
-	} catch (...) {
-		data->own_thread = false;
-		if (!android_permission_retry_later(data)) android_permission_request_run(data);
+	android_permission_request_serial& serial = android_permission_serial();
+	{
+		std::unique_lock<std::mutex> lock(serial.mutex);
+		try {
+			serial.queue.push_back(data);
+		} catch (...) {
+			// No memory to queue it: by itself, a moment later or here, as one whose thread couldn't start was.
+			lock.unlock();
+			data->own_thread = false;
+			if (!android_permission_retry_later(data)) android_permission_request_run(data);
+			return;
+		}
+		serial.queued++;
+		if (android_permission_serial_drainer_locked(serial)) return;
 	}
+	if (!android_permission_retry_serial_later()) android_permission_serial_drain_here(false);
 }
 static thread_local bool android_permission_hand_over_thread = false;
 static void android_permission_request_run_on_main_thread(void* raw_declined) {
@@ -428,24 +534,51 @@ static void android_permission_request_run_on_main_thread(void* raw_declined) {
 	}
 	for (android_permission_request_callback_data* data : due) android_permission_request_run(data); // Each frees its data.
 }
-static void android_permission_request_hand_over_run() {
+// serial_before: the callbacks that had come to the queue of those run one after another when this one was listed, which end first (see
+// android_permission_request_serial).
+static void android_permission_request_hand_over_run(unsigned long long serial_before) {
 	android_permission_hand_over_thread = true;
+	{
+		android_permission_request_serial& serial = android_permission_serial();
+		std::unique_lock<std::mutex> lock(serial.mutex);
+		serial.progress.wait(lock, [&serial, serial_before] { return serial.done >= serial_before; });
+	}
 	bool declined = false;
 	if (SDL_RunOnMainThread(android_permission_request_run_on_main_thread, &declined, true) && !declined) return;
 	// Cancelled, refused or run here (see above): the callbacks still listed, this one's among them unless the main thread took it with an
-	// earlier one's, get threads of their own.
+	// earlier one's, get threads of their own: they go to the queue of those run one after another, in their order, which this thread runs
+	// when no other does (it is as much their own, and goes once done: execute() cleans up after each).
 	android_permission_request_hand_over& hand_over = android_permission_hand_over();
 	std::vector<android_permission_request_callback_data*> left;
 	{
 		std::lock_guard<std::mutex> lock(hand_over.mutex);
 		left.swap(hand_over.listed);
 	}
-	for (android_permission_request_callback_data* data : left) {
-		data->own_thread = true;
+	if (left.empty()) return;
+	android_permission_request_serial& serial = android_permission_serial();
+	bool drained;
+	{
+		std::lock_guard<std::mutex> lock(serial.mutex);
+		size_t queued = 0;
 		try {
-			std::thread([data] { android_permission_request_run(data); }).detach();
+			for (; queued < left.size(); queued++) serial.queue.push_back(left[queued]);
 		} catch (...) {
-			android_permission_request_run(data); // This thread is as much its own, and goes once done (own_thread: execute() cleans up after it).
+			// No memory to queue the rest: run here in their order, once the queue has run.
+		}
+		serial.queued += queued;
+		left.erase(left.begin(), left.begin() + queued);
+		drained = android_permission_serial_drainer_locked(serial);
+	}
+	if (!drained) android_permission_serial_drain_here(true);
+	if (!left.empty()) {
+		{
+			android_permission_request_serial& serial = android_permission_serial();
+			std::unique_lock<std::mutex> lock(serial.mutex);
+			serial.progress.wait(lock, [&serial] { return serial.queue.empty() && !serial.draining; });
+		}
+		for (android_permission_request_callback_data* data : left) {
+			data->own_thread = true;
+			android_permission_request_run(data);
 		}
 	}
 }
@@ -470,8 +603,14 @@ static android_permission_hand_over_result android_permission_request_hand_over_
 	} catch (...) {
 		return ANDROID_PERMISSION_HAND_OVER_LATER;
 	}
+	unsigned long long serial_before;
+	{
+		android_permission_request_serial& serial = android_permission_serial();
+		std::lock_guard<std::mutex> lock(serial.mutex);
+		serial_before = serial.queued;
+	}
 	try {
-		std::thread(android_permission_request_hand_over_run).detach();
+		std::thread(android_permission_request_hand_over_run, serial_before).detach();
 	} catch (...) {
 		hand_over.listed.pop_back(); // Still last: listed under this lock.
 		return ANDROID_PERMISSION_HAND_OVER_LATER;
@@ -489,19 +628,23 @@ void android_permission_hand_overs_windowless() {
 	android_permission_request_hand_over& hand_over = android_permission_hand_over();
 	std::lock_guard<std::mutex> lock(hand_over.mutex);
 	std::vector<android_permission_request_callback_data*>& listed = hand_over.listed;
-	size_t kept = 0;
-	for (size_t i = 0; i < listed.size(); i++) {
-		android_permission_request_callback_data* data = listed[i];
-		data->own_thread = true;
-		try {
-			std::thread([data] { android_permission_request_run(data); }).detach();
-			continue;
-		} catch (...) {
-			data->own_thread = false;
-		}
-		listed[kept++] = data; // In the order they came.
+	if (listed.empty()) return;
+	// To the queue of those run one after another, in the order they came (see android_permission_request_serial), unless no thread runs it and
+	// none can be started (or there is no memory to queue them): then they stay listed, for their hand-overs.
+	android_permission_request_serial& serial = android_permission_serial();
+	std::lock_guard<std::mutex> serial_lock(serial.mutex);
+	size_t moved = 0;
+	try {
+		for (; moved < listed.size(); moved++) serial.queue.push_back(listed[moved]);
+	} catch (...) {
+		// The rest stay listed.
 	}
-	listed.resize(kept); // Smaller: allocates nothing.
+	if (moved && !android_permission_serial_drainer_locked(serial)) {
+		serial.queue.erase(serial.queue.end() - moved, serial.queue.end()); // Ours, last: queued under this lock. Smaller: allocates nothing.
+		return;
+	}
+	serial.queued += moved;
+	listed.erase(listed.begin(), listed.begin() + moved); // Smaller: allocates nothing.
 }
 // SDL_RunOnMainThread() runs the callback at once, on the calling thread, when SDL's events aren't initialized or SDL takes that thread for its
 // main one, which is so on the UI thread while no window is open: SDL_SetMainReady() ran in onCreate, there, and the thread that starts video
