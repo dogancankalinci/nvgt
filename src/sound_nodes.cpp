@@ -802,8 +802,10 @@ class notch_filter_node_impl : public audio_node_impl, public virtual notch_filt
 		if (!q_in_range(q) || !notch_in_range(q, cfg.notch.frequency, cfg.notch.sampleRate)) return;
 		auto previous = cfg.notch.q;
 		cfg.notch.q = q;
-		if ((g_soundsystem_last_error = ma_notch_node_reinit(&cfg.notch, &*fn)) != MA_SUCCESS) cfg.notch.q = previous;
-		if (std::isinf(cfg.notch.q)) pass_through(fn->notch.bq, get_engine()->get_channels());
+		if (std::isinf(cfg.notch.q)) { // Passing through: MiniAudio isn't given it, whose coefficients for it could be NaN for a moment (a huge peak gain times a q of infinity), which a block read then kept in the filter for good.
+			g_soundsystem_last_error = MA_SUCCESS;
+			pass_through(fn->notch.bq, get_engine()->get_channels());
+		} else if ((g_soundsystem_last_error = ma_notch_node_reinit(&cfg.notch, &*fn)) != MA_SUCCESS) cfg.notch.q = previous;
 	}
 	double get_q() const override { return cfg.notch.q; }
 	void set_frequency(double freq) override {
@@ -811,8 +813,10 @@ class notch_filter_node_impl : public audio_node_impl, public virtual notch_filt
 		if (!(freq = usable_frequency(freq, cfg.notch.sampleRate, [&](double f) { return notch_in_range(cfg.notch.q, f, cfg.notch.sampleRate); }, std::isinf(cfg.notch.q)))) return;
 		auto previous = cfg.notch.frequency;
 		cfg.notch.frequency = freq;
-		if ((g_soundsystem_last_error = ma_notch_node_reinit(&cfg.notch, &*fn)) != MA_SUCCESS) cfg.notch.frequency = previous;
-		if (std::isinf(cfg.notch.q)) pass_through(fn->notch.bq, get_engine()->get_channels());
+		if (std::isinf(cfg.notch.q)) { // Passing through: MiniAudio isn't given it, whose coefficients for it could be NaN for a moment (a huge peak gain times a q of infinity), which a block read then kept in the filter for good.
+			g_soundsystem_last_error = MA_SUCCESS;
+			pass_through(fn->notch.bq, get_engine()->get_channels());
+		} else if ((g_soundsystem_last_error = ma_notch_node_reinit(&cfg.notch, &*fn)) != MA_SUCCESS) cfg.notch.frequency = previous;
 	}
 	double get_frequency() const override { return cfg.notch.frequency; }
 };
@@ -842,8 +846,10 @@ class peak_filter_node_impl : public audio_node_impl, public virtual peak_filter
 		if (!peak_in_range(gain, cfg.peak.q, cfg.peak.frequency, cfg.peak.sampleRate)) return;
 		auto previous = cfg.peak.gainDB;
 		cfg.peak.gainDB = gain;
-		if ((g_soundsystem_last_error = ma_peak_node_reinit(&cfg.peak, &*fn)) != MA_SUCCESS) cfg.peak.gainDB = previous;
-		if (std::isinf(cfg.peak.q)) pass_through(fn->peak.bq, get_engine()->get_channels());
+		if (std::isinf(cfg.peak.q)) { // Passing through: MiniAudio isn't given it, whose coefficients for it could be NaN for a moment (a huge peak gain times a q of infinity), which a block read then kept in the filter for good.
+			g_soundsystem_last_error = MA_SUCCESS;
+			pass_through(fn->peak.bq, get_engine()->get_channels());
+		} else if ((g_soundsystem_last_error = ma_peak_node_reinit(&cfg.peak, &*fn)) != MA_SUCCESS) cfg.peak.gainDB = previous;
 	}
 	double get_gain() const override { return cfg.peak.gainDB; }
 	void set_q(double q) override {
@@ -851,8 +857,10 @@ class peak_filter_node_impl : public audio_node_impl, public virtual peak_filter
 		if (!q_in_range(q) || !peak_in_range(cfg.peak.gainDB, q, cfg.peak.frequency, cfg.peak.sampleRate)) return;
 		auto previous = cfg.peak.q;
 		cfg.peak.q = q;
-		if ((g_soundsystem_last_error = ma_peak_node_reinit(&cfg.peak, &*fn)) != MA_SUCCESS) cfg.peak.q = previous;
-		if (std::isinf(cfg.peak.q)) pass_through(fn->peak.bq, get_engine()->get_channels());
+		if (std::isinf(cfg.peak.q)) { // Passing through: MiniAudio isn't given it, whose coefficients for it could be NaN for a moment (a huge peak gain times a q of infinity), which a block read then kept in the filter for good.
+			g_soundsystem_last_error = MA_SUCCESS;
+			pass_through(fn->peak.bq, get_engine()->get_channels());
+		} else if ((g_soundsystem_last_error = ma_peak_node_reinit(&cfg.peak, &*fn)) != MA_SUCCESS) cfg.peak.q = previous;
 	}
 	double get_q() const override { return cfg.peak.q; }
 	void set_frequency(double freq) override {
@@ -860,8 +868,10 @@ class peak_filter_node_impl : public audio_node_impl, public virtual peak_filter
 		if (!(freq = usable_frequency(freq, cfg.peak.sampleRate, [&](double f) { return peak_in_range(cfg.peak.gainDB, cfg.peak.q, f, cfg.peak.sampleRate); }, std::isinf(cfg.peak.q)))) return;
 		auto previous = cfg.peak.frequency;
 		cfg.peak.frequency = freq;
-		if ((g_soundsystem_last_error = ma_peak_node_reinit(&cfg.peak, &*fn)) != MA_SUCCESS) cfg.peak.frequency = previous;
-		if (std::isinf(cfg.peak.q)) pass_through(fn->peak.bq, get_engine()->get_channels());
+		if (std::isinf(cfg.peak.q)) { // Passing through: MiniAudio isn't given it, whose coefficients for it could be NaN for a moment (a huge peak gain times a q of infinity), which a block read then kept in the filter for good.
+			g_soundsystem_last_error = MA_SUCCESS;
+			pass_through(fn->peak.bq, get_engine()->get_channels());
+		} else if ((g_soundsystem_last_error = ma_peak_node_reinit(&cfg.peak, &*fn)) != MA_SUCCESS) cfg.peak.frequency = previous;
 	}
 	double get_frequency() const override { return cfg.peak.frequency; }
 };
@@ -891,8 +901,10 @@ class low_shelf_filter_node_impl : public audio_node_impl, public virtual low_sh
 		if (!shelf_in_range(false, gain, cfg.loshelf.shelfSlope, cfg.loshelf.frequency, cfg.loshelf.sampleRate)) return;
 		auto previous = cfg.loshelf.gainDB;
 		cfg.loshelf.gainDB = gain;
-		if ((g_soundsystem_last_error = ma_loshelf_node_reinit(&cfg.loshelf, &*fn)) != MA_SUCCESS) cfg.loshelf.gainDB = previous;
-		if (std::isinf(cfg.loshelf.shelfSlope) && cfg.loshelf.gainDB == 0) pass_through(fn->loshelf.bq, get_engine()->get_channels());
+		if (std::isinf(cfg.loshelf.shelfSlope) && cfg.loshelf.gainDB == 0) { // Passing through: MiniAudio isn't given it, whose coefficients for it could be NaN for a moment (a huge peak gain times a q of infinity), which a block read then kept in the filter for good.
+			g_soundsystem_last_error = MA_SUCCESS;
+			pass_through(fn->loshelf.bq, get_engine()->get_channels());
+		} else if ((g_soundsystem_last_error = ma_loshelf_node_reinit(&cfg.loshelf, &*fn)) != MA_SUCCESS) cfg.loshelf.gainDB = previous;
 	}
 	double get_gain() const override { return cfg.loshelf.gainDB; }
 	void set_q(double q) override {
@@ -900,8 +912,10 @@ class low_shelf_filter_node_impl : public audio_node_impl, public virtual low_sh
 		if (!q_in_range(q) || !shelf_in_range(false, cfg.loshelf.gainDB, q, cfg.loshelf.frequency, cfg.loshelf.sampleRate)) return;
 		auto previous = cfg.loshelf.shelfSlope;
 		cfg.loshelf.shelfSlope = q;
-		if ((g_soundsystem_last_error = ma_loshelf_node_reinit(&cfg.loshelf, &*fn)) != MA_SUCCESS) cfg.loshelf.shelfSlope = previous;
-		if (std::isinf(cfg.loshelf.shelfSlope) && cfg.loshelf.gainDB == 0) pass_through(fn->loshelf.bq, get_engine()->get_channels());
+		if (std::isinf(cfg.loshelf.shelfSlope) && cfg.loshelf.gainDB == 0) { // Passing through: MiniAudio isn't given it, whose coefficients for it could be NaN for a moment (a huge peak gain times a q of infinity), which a block read then kept in the filter for good.
+			g_soundsystem_last_error = MA_SUCCESS;
+			pass_through(fn->loshelf.bq, get_engine()->get_channels());
+		} else if ((g_soundsystem_last_error = ma_loshelf_node_reinit(&cfg.loshelf, &*fn)) != MA_SUCCESS) cfg.loshelf.shelfSlope = previous;
 	}
 	double get_q() const override { return cfg.loshelf.shelfSlope; }
 	void set_frequency(double freq) override {
@@ -909,8 +923,10 @@ class low_shelf_filter_node_impl : public audio_node_impl, public virtual low_sh
 		if (!(freq = usable_frequency(freq, cfg.loshelf.sampleRate, [&](double f) { return shelf_in_range(false, cfg.loshelf.gainDB, cfg.loshelf.shelfSlope, f, cfg.loshelf.sampleRate); }, std::isinf(cfg.loshelf.shelfSlope) && cfg.loshelf.gainDB == 0))) return;
 		auto previous = cfg.loshelf.frequency;
 		cfg.loshelf.frequency = freq;
-		if ((g_soundsystem_last_error = ma_loshelf_node_reinit(&cfg.loshelf, &*fn)) != MA_SUCCESS) cfg.loshelf.frequency = previous;
-		if (std::isinf(cfg.loshelf.shelfSlope) && cfg.loshelf.gainDB == 0) pass_through(fn->loshelf.bq, get_engine()->get_channels());
+		if (std::isinf(cfg.loshelf.shelfSlope) && cfg.loshelf.gainDB == 0) { // Passing through: MiniAudio isn't given it, whose coefficients for it could be NaN for a moment (a huge peak gain times a q of infinity), which a block read then kept in the filter for good.
+			g_soundsystem_last_error = MA_SUCCESS;
+			pass_through(fn->loshelf.bq, get_engine()->get_channels());
+		} else if ((g_soundsystem_last_error = ma_loshelf_node_reinit(&cfg.loshelf, &*fn)) != MA_SUCCESS) cfg.loshelf.frequency = previous;
 	}
 	double get_frequency() const override { return cfg.loshelf.frequency; }
 };
@@ -940,8 +956,10 @@ class high_shelf_filter_node_impl : public audio_node_impl, public virtual high_
 		if (!shelf_in_range(true, gain, cfg.hishelf.shelfSlope, cfg.hishelf.frequency, cfg.hishelf.sampleRate)) return;
 		auto previous = cfg.hishelf.gainDB;
 		cfg.hishelf.gainDB = gain;
-		if ((g_soundsystem_last_error = ma_hishelf_node_reinit(&cfg.hishelf, &*fn)) != MA_SUCCESS) cfg.hishelf.gainDB = previous;
-		if (std::isinf(cfg.hishelf.shelfSlope) && cfg.hishelf.gainDB == 0) pass_through(fn->hishelf.bq, get_engine()->get_channels());
+		if (std::isinf(cfg.hishelf.shelfSlope) && cfg.hishelf.gainDB == 0) { // Passing through: MiniAudio isn't given it, whose coefficients for it could be NaN for a moment (a huge peak gain times a q of infinity), which a block read then kept in the filter for good.
+			g_soundsystem_last_error = MA_SUCCESS;
+			pass_through(fn->hishelf.bq, get_engine()->get_channels());
+		} else if ((g_soundsystem_last_error = ma_hishelf_node_reinit(&cfg.hishelf, &*fn)) != MA_SUCCESS) cfg.hishelf.gainDB = previous;
 	}
 	double get_gain() const override { return cfg.hishelf.gainDB; }
 	void set_q(double q) override {
@@ -949,8 +967,10 @@ class high_shelf_filter_node_impl : public audio_node_impl, public virtual high_
 		if (!q_in_range(q) || !shelf_in_range(true, cfg.hishelf.gainDB, q, cfg.hishelf.frequency, cfg.hishelf.sampleRate)) return;
 		auto previous = cfg.hishelf.shelfSlope;
 		cfg.hishelf.shelfSlope = q;
-		if ((g_soundsystem_last_error = ma_hishelf_node_reinit(&cfg.hishelf, &*fn)) != MA_SUCCESS) cfg.hishelf.shelfSlope = previous;
-		if (std::isinf(cfg.hishelf.shelfSlope) && cfg.hishelf.gainDB == 0) pass_through(fn->hishelf.bq, get_engine()->get_channels());
+		if (std::isinf(cfg.hishelf.shelfSlope) && cfg.hishelf.gainDB == 0) { // Passing through: MiniAudio isn't given it, whose coefficients for it could be NaN for a moment (a huge peak gain times a q of infinity), which a block read then kept in the filter for good.
+			g_soundsystem_last_error = MA_SUCCESS;
+			pass_through(fn->hishelf.bq, get_engine()->get_channels());
+		} else if ((g_soundsystem_last_error = ma_hishelf_node_reinit(&cfg.hishelf, &*fn)) != MA_SUCCESS) cfg.hishelf.shelfSlope = previous;
 	}
 	double get_q() const override { return cfg.hishelf.shelfSlope; }
 	void set_frequency(double freq) override {
@@ -958,8 +978,10 @@ class high_shelf_filter_node_impl : public audio_node_impl, public virtual high_
 		if (!(freq = usable_frequency(freq, cfg.hishelf.sampleRate, [&](double f) { return shelf_in_range(true, cfg.hishelf.gainDB, cfg.hishelf.shelfSlope, f, cfg.hishelf.sampleRate); }, std::isinf(cfg.hishelf.shelfSlope) && cfg.hishelf.gainDB == 0))) return;
 		auto previous = cfg.hishelf.frequency;
 		cfg.hishelf.frequency = freq;
-		if ((g_soundsystem_last_error = ma_hishelf_node_reinit(&cfg.hishelf, &*fn)) != MA_SUCCESS) cfg.hishelf.frequency = previous;
-		if (std::isinf(cfg.hishelf.shelfSlope) && cfg.hishelf.gainDB == 0) pass_through(fn->hishelf.bq, get_engine()->get_channels());
+		if (std::isinf(cfg.hishelf.shelfSlope) && cfg.hishelf.gainDB == 0) { // Passing through: MiniAudio isn't given it, whose coefficients for it could be NaN for a moment (a huge peak gain times a q of infinity), which a block read then kept in the filter for good.
+			g_soundsystem_last_error = MA_SUCCESS;
+			pass_through(fn->hishelf.bq, get_engine()->get_channels());
+		} else if ((g_soundsystem_last_error = ma_hishelf_node_reinit(&cfg.hishelf, &*fn)) != MA_SUCCESS) cfg.hishelf.frequency = previous;
 	}
 	double get_frequency() const override { return cfg.hishelf.frequency; }
 };
