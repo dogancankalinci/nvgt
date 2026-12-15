@@ -22,12 +22,16 @@ long poco_ms(unsigned int ms); // A script's uint milliseconds as the long Poco 
 // A script's wait that nothing may ever end (a child process, a long network request, an event), for the time it lasts, see threading.cpp.
 // Made on the waiting thread as the wait begins; ended() is asked between the wait's slices, and is true once exit() has been called since
 // (on the main thread) or the script is over (on a script thread).
+// A bounded wait (one the script gave a time limit: wait(ms), thread_sleep(ms), an event's wait(ms) or try_wait(ms), a thread's join(ms),
+// network.request(timeout)) isn't ended by exit() on the main thread: it never kept the program for good, and lasts its time, as it always
+// did, after which exit()'s abort takes effect. On a script thread the end of the script ends it as it ends any.
 class script_wait {
 	bool main;
 	unsigned long long exits;
 	bool aborting;
+	bool bounded;
 public:
-	script_wait();
+	explicit script_wait(bool bounded = false);
 	bool ended();
 	long slice() const; // The longest the wait lasts between two looks, in milliseconds.
 };

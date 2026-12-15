@@ -60,10 +60,11 @@ bool script_thread_aborting(); // Also wait() in UI.cpp.
 // never came, the program never ended. The same goes for what a script thread executes once the script is over (see
 // script_threads_stop()). ended() is true from then on, and the wait returns; the script doesn't see it return, as its context is
 // aborted. A wait begun after that, by a destructor the abort runs, lasts until what it waits for comes, as before. Declared in threading.h,
-// for the waits of other files (a child process, a network request).
-script_wait::script_wait() : main(thread_is_main()), exits(main ? script_exit_count() : 0), aborting(!main && script_thread_aborting()) {}
+// for the waits of other files (a child process, a network request). A bounded wait on the main thread (bounded is true: a time limit
+// was given) isn't ended by exit(): it lasts its time, as it always did, and never kept the program for good.
+script_wait::script_wait(bool bounded) : main(thread_is_main()), exits(main ? script_exit_count() : 0), aborting(!main && script_thread_aborting()), bounded(bounded) {}
 bool script_wait::ended() {
-	if (main ? script_exit_count() == exits : aborting || !script_thread_aborting()) return false;
+	if (main ? bounded || script_exit_count() == exits : aborting || !script_thread_aborting()) return false;
 	if (asIScriptContext* ctx = asGetActiveContext()) ctx->Abort();
 	return true;
 }
@@ -77,7 +78,7 @@ long script_wait::slice() const {
 // negative (or that long hasn't passed). On Apple platforms the main thread runs the main run loop between the slices it waits in, see
 // apple_run_main_loop_once(): a script thread's alert() there waits for the main thread to run it.
 static bool event_wait_main(Event& event, long long ms, bool* ended = nullptr) {
-	script_wait wait;
+	script_wait wait(ms >= 0); // A wait with a time limit lasts it on the main thread, see script_wait in threading.h.
 	auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms < 0 ? 0 : ms);
 	for (;;) {
 		long slice = wait.slice();
@@ -1433,7 +1434,7 @@ template <class L, class T> void script_scoped_lock_construct_ms(void* mem, T* t
 	script_scoped_lock_construct<L, T, long>(mem, target, poco_ms(ms));
 }
 bool thread_sleep(unsigned int ms) {
-	script_wait wait;
+	script_wait wait(true); // Its time on the main thread, see script_wait in threading.h.
 	auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
 	for (long long left = poco_ms(ms);;) {
 		long slice = long(std::min<long long>(left, wait.slice()));

@@ -1190,9 +1190,10 @@ bool thread_is_main(); // threading.cpp
 bool script_thread_aborting(); // threading.cpp: what this script thread executes is being aborted, as the script is over
 void wait(int ms) {
 	anticheat_check();
-	// exit() called on a script thread meanwhile ends the main thread's wait, after which its abort takes effect: the program went on until a wait(60000) was over.
+	// The main thread's wait lasts the time it was given, also when exit() is called on a script thread meanwhile, whose abort takes effect
+	// once it is over, as it always did: it is bounded, so it never kept the program for good. A script thread's ends at the end of the
+	// script, which script_threads_stop() waits for only a quarter of a second (see below).
 	bool main = thread_is_main();
-	asPWORD exits = script_exit_count();
 	// The slices below are counted against when the wait ends: subtracting each slice's 25 ms let every sleep's overshoot (a Windows
 	// sleep of 25 ms is often 31) add up, so wait(1000) lasted 1100 to 1300 ms.
 	const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms > 0 ? ms : 0);
@@ -1222,16 +1223,15 @@ void wait(int ms) {
 					garbage_collect_action();
 				Poco::Thread::sleep(slice());
 				system_tray_collect(); // one let go of meanwhile
-			} while (slice() > 0 && script_exit_count() == exits);
+			} while (slice() > 0);
 			return;
 		}
-		// In slices that see exit() on the main thread and the end of the script on a script thread, as the waits in threading.cpp do: the
-		// whole time was slept, so a wait() on the main thread while a script thread's window was open went on for all of it after exit()
-		// had been called, and one on a script thread kept running past the script's end, which script_threads_stop() waits for only a
-		// quarter of a second, and the engine was then kept.
+		// In slices that see the end of the script on a script thread, as the waits in threading.cpp do: the whole time was slept, so one on a
+		// script thread kept running past the script's end, which script_threads_stop() waits for only a quarter of a second, and the engine
+		// was then kept.
 		for (int MS = slice(); MS > 0; MS = slice()) {
 			Poco::Thread::sleep(MS);
-			if (main ? script_exit_count() != exits : script_thread_aborting()) break;
+			if (!main && script_thread_aborting()) break;
 		}
 		return;
 	}
@@ -1249,7 +1249,7 @@ void wait(int ms) {
 			SDL_PumpEvents();
 		}
 		system_tray_run_deferred_callbacks(); // tray menu callbacks of this pump, see there
-	} while (slice() > 0 && (main ? script_exit_count() == exits : !script_thread_aborting())); // see above
+	} while (slice() > 0 && (main || !script_thread_aborting())); // see above
 	refresh_window();
 }
 

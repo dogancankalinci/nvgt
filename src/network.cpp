@@ -146,12 +146,12 @@ const network_event* network::request(uint32_t timeout) {
 			return &g_enet_none_event;
 		}
 	ENetEvent event;
-	// A long timeout is waited in slices that end when exit() is called or the script is over (see script_wait in threading.cpp): it kept the
-	// main thread after exit() was called on a script thread, and a script thread past the script's end.
+	// A long timeout is waited in slices that end when the script is over on a script thread (see script_wait in threading.cpp), which it kept
+	// past the script's end. On the main thread it lasts its time, as it always did.
 	int r;
 	if (timeout <= 25) r = enet_host_service(host, &event, timeout);
 	else {
-		script_wait waiting;
+		script_wait waiting(true); // The timeout on the main thread, see script_wait in threading.h.
 		auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
 		for (;;) {
 			auto now = std::chrono::steady_clock::now();
