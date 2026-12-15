@@ -1588,9 +1588,10 @@ protected:
 		if (!new_src) return true;
 		src = make_unique<ma_data_source_node>();
 		ma_format format;
-		ma_data_source_get_data_format(new_src, &format, nullptr, nullptr, nullptr, 0);
+		ma_uint32 channels = 0;
+		ma_data_source_get_data_format(new_src, &format, &channels, nullptr, nullptr, 0);
 		ma_data_source_node_config cfg = ma_data_source_node_config_init(new_src);
-		if (format != ma_format_f32) {
+		if (format != ma_format_f32 || channels > MA_MAX_CHANNELS) { // More channels than a node's bus counts, which MiniAudio keeps in 8 bits, as a stream_pcm() queue can have: no node either, rather than one that read back 300 channels as 44.
 			// Node doesn't provide samples in floatingpoint, we can still get and set info on it but can't read it or turn it into a node without a bit of extra work that is yet to be done.
 			src->pDataSource = new_src; // Note that all other members of src are null/uninitialized, that's fine so long as continuing awareness of the possibility is maintained.
 		} else if ((g_soundsystem_last_error = ma_data_source_node_init((ma_node_graph*)get_engine()->get_ma_engine(), &cfg, nullptr, &*src)) != MA_SUCCESS) {
