@@ -1,8 +1,8 @@
 /**
-	reports whether NVGT's screen reader support could be loaded.
+	reports whether NVGT has a screen reader to speak through.
 	const bool SCREEN_READER_AVAILABLE;
 	## Remarks:
-		This doesn't tell whether a screen reader is running; use screen_reader_has_speech() or screen_reader_detect() for that. On Linux, where Speech Dispatcher stands in for a screen reader, it is true when NVGT could connect to Speech Dispatcher, which it tries once per run, for any speech; a connection lost later is opened again when speech needs it.
+		On Windows, macOS and Linux it is true while NVGT can select a screen reader to speak through: one that is running (on Windows, the UI Automation backend only while Narrator runs), or on Linux Speech Dispatcher, which stands in for a screen reader and is started if needed. The choice is made again whenever a screen reader starts or stops, so the value can change while the program runs. On Android and iOS it is always true; screen_reader_has_speech() and screen_reader_detect() tell whether a screen reader is running there.
 */
 
 // Example:
