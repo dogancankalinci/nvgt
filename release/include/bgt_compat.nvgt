@@ -150,11 +150,12 @@ const string get_DIRECTORY_MY_DOCUMENTS() property {
 //screen reader legacy function
 // Try to use NVGT's screen reader functions where possible. They are both much more efficient, and more powerful.
 bool screen_reader_is_running(int reader) {
-	// The names screen_reader_detect() reports on Windows.
+	// The names screen_reader_detect() reports on Windows: Prism's backend names ("WindowEyes", "SystemAccess"), and the ones the
+	// screen reader library before Prism reported ("Window eyes", "System access"), which never matched once Prism named them.
 	string running = screen_reader_detect();
 	if (reader == JAWS) return running == "JAWS";
-	if (reader == WINDOW_EYES) return running == "Window eyes";
-	if (reader == SYSTEM_ACCESS) return running == "System access";
+	if (reader == WINDOW_EYES) return running == "WindowEyes" || running == "Window eyes";
+	if (reader == SYSTEM_ACCESS) return running == "SystemAccess" || running == "System access";
 	if (reader == NVDA) return running == "NVDA";
 	return false;
 }
