@@ -2297,8 +2297,12 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 		bool counted = (flags & asOBJ_REF) && !(flags & (asOBJ_NOCOUNT | asOBJ_SCOPED));
 		bool copyValues = isObject && (flags & asOBJ_VALUE);
 		size_t n = size_t(end - start), es = size_t(elementSize);
-		// ALTERED: every buffer of the sort is made before anything is held, see the sort with opCmp (an array too large for them
-		// left the elements held and the nested state pushed, and a push_back of kept could throw midway through holding them)
+		// ALTERED: every buffer the sort needs before it writes the result back is made before anything is held, see the sort with opCmp (an
+		// array too large for them left the elements held and the nested state pushed, and a push_back of kept could throw midway through
+		// holding them). kept gets room for the objects there are to hold (none in an array of primitives), no more than its growth took.
+		// The buffer of the sorted elements is made at the end, as it was, once the callbacks have run and only when the result is written
+		// back (see there): made here, a sort the script stopped or changed, which never needs it, raised "Out of memory" before any
+		// callback when there was memory for the sort but not for that buffer as well.
 		std::vector<asBYTE> before, sorted;
 		std::vector<void*> data, kept;
 		std::vector<size_t> order, merged;
@@ -2306,9 +2310,17 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 		try
 		{
 			before.resize(n * es);
-			sorted.resize(n * es);
 			data.resize(n);
-			kept.reserve(n);
+			if( counted || copyValues )
+			{
+				size_t objects = 0;
+				for( size_t k = 0; k < n; k++ )
+				{
+					if( (isObject || (subTypeId & asTYPEID_OBJHANDLE)) && *(void**)GetArrayItemPointer(asUINT(start + k)) )
+						objects++;
+				}
+				kept.reserve(objects);
+			}
 			order.resize(n);
 			merged.resize(n);
 			if( copyValues )
@@ -2421,12 +2433,25 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 				changed = true;
 			else
 			{
+				// ALTERED: with no memory for it the result isn't written back and the sort raises "Out of memory", once the held elements
+				// are let go of and the nested state is popped below; the bad_alloc left the elements held and the state pushed
+				try
+				{
+					sorted.resize(n * es);
+				}
+				catch( const std::bad_alloc & )
+				{
+					noMemory = true;
+				}
+				if( !noMemory )
+				{
 				for( size_t k = 0; k < n; k++ )
 					memcpy(&sorted[k * es], &before[order[k] * es], es);
 				// ALTERED: see CollectorReadsElements
 				std::unique_lock<std::mutex> guard(BufferSwapLock(engine), std::defer_lock);
 				if( CollectorReadsElements(objType, subTypeId) ) guard.lock();
 				memcpy(GetArrayItemPointer(start), sorted.data(), n * es);
+				}
 			}
 		}
 		for( void *obj : kept )
