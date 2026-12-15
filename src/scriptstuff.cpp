@@ -1463,12 +1463,14 @@ public:
 		}
 		return new CScriptAny(ref, type_id, g_ScriptEngine);
 	}
-	const std::string get_global_decl(asDWORD index) {
+	// Without its namespace unless asked for, as it always was ("int g" for ns::g); with it ("int ns::g"), it is what
+	// get_global_index_by_decl() takes and a function's decl gives, which "int g" isn't for a global in a namespace.
+	const std::string get_global_decl(asDWORD index, bool include_namespace) {
 		std::lock_guard<std::recursive_mutex> lock(script_module_mutex()); // See script_module_mutex().
 		asIScriptModule* mod = get_mod();
 		if (!mod)
 			return "";
-		const char* result = mod->GetGlobalVarDeclaration(index, true); // With its namespace, as get_global_index_by_decl() takes it and a function's decl gives it: "int g" for ns::g named the global g as well.
+		const char* result = mod->GetGlobalVarDeclaration(index, include_namespace);
 		if (!result) return "";
 		return std::string(result);
 	}
@@ -1577,7 +1579,7 @@ void RegisterScripting(asIScriptEngine* engine) {
 	engine->RegisterObjectMethod(_O("script_module"), _O("script_function@ get_function_by_index(uint index)"), asMETHOD(script_module, get_function_by_index), asCALL_THISCALL);
 	engine->RegisterObjectMethod(_O("script_module"), _O("script_function@ get_function_by_name(const string&in name)"), asMETHOD(script_module, get_function_by_name), asCALL_THISCALL);
 	engine->RegisterObjectMethod(_O("script_module"), _O("any@ get_global(uint index)"), asMETHOD(script_module, get_global), asCALL_THISCALL);
-	engine->RegisterObjectMethod(_O("script_module"), _O("const string get_global_decl(uint index)"), asMETHOD(script_module, get_global_decl), asCALL_THISCALL);
+	engine->RegisterObjectMethod(_O("script_module"), _O("const string get_global_decl(uint index, bool include_namespace = false)"), asMETHOD(script_module, get_global_decl), asCALL_THISCALL);
 	engine->RegisterObjectMethod(_O("script_module"), _O("int get_global_index_by_decl(const string&in decl)"), asMETHOD(script_module, get_global_index_by_decl), asCALL_THISCALL);
 	engine->RegisterObjectMethod(_O("script_module"), _O("int get_global_index_by_name(const string&in name)"), asMETHOD(script_module, get_global_index_by_name), asCALL_THISCALL);
 	engine->RegisterObjectMethod(_O("script_module"), _O("const string get_global_name(uint index)"), asMETHOD(script_module, get_global_name), asCALL_THISCALL);
