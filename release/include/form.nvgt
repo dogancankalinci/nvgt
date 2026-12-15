@@ -3207,11 +3207,10 @@ class control {
 				nav_items[i] = list[i].item;
 			bool already_on_result = list_position > -1 and nav_items[list_position].find(text) > -1;
 			string wrapped = "";
-			// With nothing selected, the whole list is searched once, from the top, or from the bottom when searching backwards.
-			int first = list_position > -1 ? list_position + dir : (dir > 0 ? 0 : list.length() - 1);
+			// With nothing selected (-1, before the first item), the whole list is searched once: forwards from the top, and backwards from the bottom after the "wrapped to bottom" it always said, as -1 - 1 wraps; the loop ends as it comes back to -1.
+			int first = list_position + dir;
 			for (int i = first; i != list_position; i += dir) {
 				if (i < 0) {
-					if (list_position < 0) break;
 					i = list.length() - 1;
 					wrapped = "wrapped to bottom";
 				} else if (i >= list.length()) {
