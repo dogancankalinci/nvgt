@@ -593,7 +593,7 @@ enum android_permission_hand_over_result {
 // window is open is asked under the mutex, which android_permission_hand_overs_windowless() takes once the last window has closed: asked
 // before, a window that closed between the answer and the listing (or after the listing, before the thread SDL takes for its main one processed
 // events again) left the callback listed for a thread that processes no events any more.
-static android_permission_hand_over_result android_permission_request_hand_over_to_main_thread(android_permission_request_callback_data* data) {
+[[maybe_unused]] static android_permission_hand_over_result android_permission_request_hand_over_to_main_thread(android_permission_request_callback_data* data) {
 	android_permission_request_hand_over& hand_over = android_permission_hand_over();
 	std::lock_guard<std::mutex> lock(hand_over.mutex);
 	if (hand_over.retrying > 0) return ANDROID_PERMISSION_HAND_OVER_LATER;
@@ -646,37 +646,14 @@ void android_permission_hand_overs_windowless() {
 	serial.queued += moved;
 	listed.erase(listed.begin(), listed.begin() + moved); // Smaller: allocates nothing.
 }
-// SDL_RunOnMainThread() runs the callback at once, on the calling thread, when SDL's events aren't initialized or SDL takes that thread for its
-// main one, which is so on the UI thread while no window is open: SDL_SetMainReady() ran in onCreate, there, and the thread that starts video
-// takes the part over only while video is up. The callback then ran on the UI thread after all, before the script showed a window or after it
-// closed the last one, so it gets a thread of its own then, as it does if SDL couldn't queue it. So it does too while SDL's events are up with
-// no window open (SDL's video started by a clipboard call before show_window(), its events kept by joysticks after destroy_window()): the
-// thread SDL takes for its main one then processes no events (wait() doesn't without a window), and the callback waited, for good if no window
-// was shown again, which a script waiting for the answer before it shows one never did. One that comes while callbacks that came before it wait
-// for the retry timer to be handed to the main thread waits behind them all the same, to keep the order. On the UI thread (also from the
-// retry timer).
+// Callbacks of answers that come later (on the Java UI thread, or from the retry timer, which runs there) run at once, one at a time and in the
+// order the answers came, on a thread of NVGT's own, as the UI thread itself ran them (see android_permission_request_serial and
+// android_permission_request_run_on_own_thread(), which keep that order when no thread can be started now). They were handed to the main
+// thread, which ran them only at its next event processing (wait(), refresh_window()), so a script that waited for the answer without it (a
+// thread_event's wait(), a loop of thread_sleep()) waited for good, and a callback no longer ran beside the script as it did. The UI thread is
+// still not held up by the callback, which made the app not respond for as long as it ran (and for good with an alert() in it, whose dialog
+// only that thread can answer).
 static void android_permission_request_deliver(android_permission_request_callback_data* data) {
-	if (SDL_WasInit(SDL_INIT_EVENTS) && !SDL_IsMainThread()) {
-		android_permission_hand_over_result handed = android_permission_request_hand_over_to_main_thread(data); // Asks whether a window is open.
-		if (handed == ANDROID_PERMISSION_HANDED_OVER) return;
-		if (handed == ANDROID_PERMISSION_HAND_OVER_LATER) {
-			// Handed over a second later, still to the main thread then; when no timer can be had either, from here without a wait, as before
-			// (SDL then drops it should its events quit before the main thread runs it).
-			android_permission_request_hand_over& hand_over = android_permission_hand_over();
-			data->retry_hand_over = true;
-			{
-				std::lock_guard<std::mutex> lock(hand_over.mutex);
-				hand_over.retrying++; // Before the timer can see it, so that the count never drops below zero.
-			}
-			if (android_permission_retry_later(data)) return;
-			data->retry_hand_over = false;
-			{
-				std::lock_guard<std::mutex> lock(hand_over.mutex);
-				hand_over.retrying--;
-			}
-			if (SDL_RunOnMainThread(android_permission_request_run, data, false)) return;
-		}
-	}
 	android_permission_request_run_on_own_thread(data);
 }
 // The request the calling thread is submitting to SDL (SDL_RequestAndroidPermission() in request_android_permission()), whose answer, when
@@ -696,8 +673,8 @@ void android_permission_request_callback(void* raw_data, const char* permission,
 	// With one nothing waits for the answer, and the request's data is freed once the callback has run. A later answer comes on the Java UI
 	// thread, where the callback ran script code at the same time as the script's main thread and its other threads, on a thread no script
 	// made, and held up the UI thread, which handles the application's input and drawing, for as long as it ran (long enough, and Android
-	// reports the application as not responding). It is run on the main thread instead, at its next event processing (wait(),
-	// refresh_window()), as SDL runs what other threads hand to that thread. An answer SDL gives at once, before SDL_RequestAndroidPermission()
+	// reports the application as not responding). It is run on a thread of NVGT's own instead, at once and in the order the answers came, see
+	// android_permission_request_deliver(). An answer SDL gives at once, before SDL_RequestAndroidPermission()
 	// returns (the permission was granted already), still runs on the thread that asked, as it did. Only then: the thread that asked was
 	// told apart from the others alone, and a request made on the UI thread itself (by a callback NVGT could start no thread for, see
 	// android_permission_request_run_on_own_thread()) has its later answer come on that same thread too, which then ran the callback there.
