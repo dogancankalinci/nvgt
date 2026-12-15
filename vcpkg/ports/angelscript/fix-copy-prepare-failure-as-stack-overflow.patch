@@ -1,0 +1,25 @@
+diff --git a/sdk/angelscript/source/as_scriptobject.cpp b/sdk/angelscript/source/as_scriptobject.cpp
+index 61e50eb..aac4f47 100644
+--- a/sdk/angelscript/source/as_scriptobject.cpp
++++ b/sdk/angelscript/source/as_scriptobject.cpp
+@@ -1211,6 +1211,11 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 			r = ctx->Prepare(engine->scriptFunctions[in_objType->beh.copy]);
+ 			if( r < 0 )
+ 			{
++				// ALTERED: the stack overflow Prepare() raised on the context when the function's stack couldn't be reserved
++				// (scripting.max_stack_size reached, or a stack block that couldn't be allocated) is the exception raised, as for
++				// any other call that can't get its stack: it was raised as "Out of memory". Read before the context is popped or
++				// returned, which clear it.
++				const bool overflow = ctx->GetState() == asEXECUTION_EXCEPTION;
+ 				if( isNested )
+ 					ctx->PopState();
+ 				else
+@@ -1218,7 +1223,7 @@ int asCScriptObject::CopyFromAs(const asCScriptObject *other, asCObjectType *in_
+ 				// ALTERED: see above (Prepare() fails when there is no memory for the call)
+ 				asIScriptContext *active = asGetActiveContext();
+ 				if( active )
+-					active->SetException("Out of memory");
++					active->SetException(overflow ? TXT_STACK_OVERFLOW : "Out of memory");
+ 				return r;
+ 			}
+ 

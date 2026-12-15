@@ -229,6 +229,7 @@ vcpkg_from_github(
         fix-nesting-native-stack.patch
         fix-reference-return-order.patch
         fix-nested-call-exception-forwarded-as-before.patch
+        fix-copy-prepare-failure-as-stack-overflow.patch
 )
 
 vcpkg_cmake_configure(
