@@ -4,7 +4,7 @@
 	## Returns:
 		string: the name of the given screen reader, or a blank string if none was found.
 	## Remarks:
-		What is reported depends on the platform. On Windows it is the screen reader's name, such as "NVDA" or "JAWS", and on Apple platforms "VoiceOver". On Android it is the id of the first enabled accessibility service that gives spoken feedback, such as "com.google.android.marvin.talkback/.TalkBackService" for TalkBack, which can also be another such service enabled alongside the screen reader. On Linux, where Speech Dispatcher stands in for a screen reader, it is "Speech Dispatcher" when NVGT could connect to it, whether or not a screen reader such as Orca is running; as with screen_reader_has_speech(), that is tried once per run and the answer stays the same afterwards.
+		What is reported depends on the platform. On Windows, macOS and Linux it is the name of the screen reader NVGT speaks through, such as "NVDA" or "JAWS" on Windows, and on iOS "VoiceOver". On Android it is the id of the first enabled accessibility service that gives spoken feedback, such as "com.google.android.marvin.talkback/.TalkBackService" for TalkBack, which can also be another such service enabled alongside the screen reader. On Linux that is Speech Dispatcher, which stands in for a screen reader (and is started if needed), whether or not a screen reader such as Orca is running. On Windows, macOS and Linux the screen reader is selected again whenever one starts or stops or a call to it fails, so the name can change while the program runs, see SCREEN_READER_AVAILABLE.
 */
 
 // Example:
