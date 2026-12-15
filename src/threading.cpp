@@ -349,8 +349,21 @@ bool script_threads_release_engine() {
 struct script_thread_life {
 	std::mutex lock;
 	Event finished{Event::EVENT_MANUALRESET};
+	unsigned long long starts = 0; // The runs thread_begin() has started, under the lock: see the failed start there.
 	script_thread_life() { finished.set(); } // A thread never started has no run to wait for.
 };
+// The failed starts this thread is letting go of, innermost first (see thread_begin()): the thread object's life and the start that failed.
+struct script_thread_discard_mark {
+	script_thread_life* life;
+	unsigned long long start;
+	const script_thread_discard_mark* outer;
+};
+static thread_local const script_thread_discard_mark* script_thread_discarding = nullptr;
+static const script_thread_discard_mark* script_thread_discard_mark_of(script_thread_life* life) {
+	for (const script_thread_discard_mark* m = script_thread_discarding; m; m = m->outer)
+		if (m->life == life) return m;
+	return nullptr;
+}
 static std::mutex& script_thread_lives_mutex() {
 	static auto* m = new std::mutex; // Never destroyed, like script_threads_mutex.
 	return *m;
@@ -919,6 +932,11 @@ static std::shared_ptr<pool_thread_link> pool_thread_link_of(Thread* thread) {
 // Waits up to ms (for ever with -1) for the thread object's run to end and cleans up after it, see script_thread_life.
 static bool script_thread_join(Thread* thread, long long ms) {
 	std::shared_ptr<script_thread_life> life = script_thread_life_of(thread);
+	// A destructor run by a failed start's release, joining the run that never began: done, unless a run was started since (see thread_begin()).
+	if (const script_thread_discard_mark* mark = script_thread_discard_mark_of(life.get())) {
+		std::lock_guard<std::mutex> lock(life->lock);
+		if (life->starts == mark->start) return true;
+	}
 	auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms < 0 ? 0 : ms);
 	int spins = 0;
 	for (;;) {
@@ -990,15 +1008,25 @@ void thread_begin(Thread* thread, asIScriptFunction* func, CScriptDictionary* ar
 	}
 	angelscript_refcounted_duplicate<Thread>(thread); // The run's, which it (or discard()) lets go of.
 	life->finished.reset();
+	const unsigned long long start = ++life->starts;
 	script_threads_begin();
 	try {
 		thread->start(*runnable);
 	} catch (...) {
 		// Poco throws after creating the thread only when it fails to apply a priority other than normal, and that thread then runs and frees the runnable itself; at normal priority every failure comes before a thread exists.
 		if (thread->getPriority() == Thread::PRIO_NORMAL) {
-			life->finished.set();
-			lock.unlock(); // See above.
+			// The function, the arguments and the thread's reference are let go of before the end is signalled, as a run that ends lets go of
+			// its function and arguments first: a join() on another thread returns after their destructors, as it did when all this was done
+			// under the lock. They are let go of without the lock (see above), and the end is signalled under it again, unless a start() made
+			// meanwhile (by such a destructor or another thread) began a run of its own, whose end that run signals. A join() of this thread
+			// object made by such a destructor returns at once, as the end it would wait for comes only after the destructor.
+			lock.unlock();
+			script_thread_discard_mark mark{life.get(), start, script_thread_discarding};
+			script_thread_discarding = &mark;
 			runnable->discard();
+			script_thread_discarding = mark.outer;
+			lock.lock();
+			if (life->starts == start) life->finished.set();
 		}
 		throw;
 	}
