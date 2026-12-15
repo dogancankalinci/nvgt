@@ -226,6 +226,7 @@ vcpkg_from_github(
         fix-copy-behaviour-handle-return-direct.patch
         fix-abort-wins-over-call-exception.patch
         fix-prepare-without-first-stack-block.patch
+        fix-live-objects-without-list-memory.patch
 )
 
 vcpkg_cmake_configure(
