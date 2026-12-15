@@ -53,20 +53,34 @@ class engine_event {
 	bool remove(const engine_event_listener& listener);
 	int find_locked(const engine_event_listener& listener) const; // listeners_mutex held
 	std::optional<engine_event_listener> listener_at(size_t index) const; // A copy of listeners[index], none past the end.
-	std::vector<engine_event_listener> listeners_copy() const; // A copy of the list, taken under the lock.
-	bool is_listed(const engine_event_listener& listener) const;
+	// The firings in progress, each by the index in listeners of the listener it calls next (see fire()), kept right as listeners are
+	// inserted and removed. listeners_mutex held for all of these.
+	std::vector<size_t*> cursors;
+	void inserted_locked(size_t index);
+	void erased_locked(size_t index);
+	void cleared_locked();
+	struct firing_cursor {
+		engine_event* event;
+		size_t* cursor;
+		bool listed = false;
+		firing_cursor(engine_event* event, size_t* cursor);
+		~firing_cursor();
+	};
+	std::optional<engine_event_listener> take_next(size_t& cursor) const; // A copy of listeners[cursor], which then moves on; none past the end.
 protected:
 	template <typename... Args> void fire(Args&... args) {
 		clean_inactive_listeners();
-		// The listeners as the event fires, copied under the lock and each called without it if it is still listed when its turn
-		// comes. Gone through by index in the live list, a listener that removed itself (or one before it) shifted the rest under the
-		// index, and the listener after it wasn't called for this firing (for [R, V] where R removes itself, only R ran); one inserted
-		// before the current position made the current one run again. A listener removed during a firing isn't called; one added is
-		// called from the next firing on.
-		std::vector<engine_event_listener> snapshot = listeners_copy();
-		for (engine_event_listener& l : snapshot) {
-			if (!is_listed(l)) continue;
-			if (l.fire(std::forward<Args>(args)...)) break;
+		// Each listener is copied under the lock and called without it, going through the live list as before, so that a listener added
+		// after the one being called (at the end, say) is called by this firing too and one removed before its turn isn't. The index is
+		// kept right as the list changes (see cursors): a listener that removed itself (or one before it) shifted the rest under the index,
+		// and the listener after it wasn't called for this firing (for [R, V] where R removes itself, only R ran), and one inserted before
+		// the current position made the current one run again.
+		size_t next = 0;
+		firing_cursor cursor(this, &next);
+		for (;;) {
+			std::optional<engine_event_listener> l = take_next(next);
+			if (!l) break;
+			if (l->fire(std::forward<Args>(args)...)) break;
 		}
 	}
 	engine_event(const std::string& name, const std::string& type, const std::string& args, const asSFuncPtr& fire_func);

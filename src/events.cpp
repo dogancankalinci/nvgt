@@ -97,13 +97,34 @@ std::optional<engine_event_listener> engine_event::listener_at(size_t index) con
 	if (index >= listeners.size()) return std::nullopt;
 	return listeners[index];
 }
-std::vector<engine_event_listener> engine_event::listeners_copy() const {
-	std::lock_guard<std::mutex> lock(listeners_mutex);
-	return listeners;
+// A listener inserted at index, or removed from it, before the one a firing calls next moves that one up or down the list; one inserted
+// at that index is called next (inserted after the listener being called, as an insert() at the end then is). clear() leaves nothing.
+void engine_event::inserted_locked(size_t index) {
+	for (size_t* c : cursors) if (index < *c) (*c)++;
 }
-bool engine_event::is_listed(const engine_event_listener& listener) const {
+void engine_event::erased_locked(size_t index) {
+	for (size_t* c : cursors) if (index < *c) (*c)--;
+}
+void engine_event::cleared_locked() {
+	for (size_t* c : cursors) *c = 0;
+}
+engine_event::firing_cursor::firing_cursor(engine_event* event, size_t* cursor) : event(event), cursor(cursor) {
+	std::lock_guard<std::mutex> lock(event->listeners_mutex);
+	try {
+		event->cursors.push_back(cursor);
+		listed = true;
+	} catch (...) {} // No memory for it: the firing goes by index as it did, which a list changed meanwhile shifts
+}
+engine_event::firing_cursor::~firing_cursor() {
+	if (!listed) return;
+	std::lock_guard<std::mutex> lock(event->listeners_mutex);
+	auto it = std::find(event->cursors.begin(), event->cursors.end(), cursor);
+	if (it != event->cursors.end()) event->cursors.erase(it);
+}
+std::optional<engine_event_listener> engine_event::take_next(size_t& cursor) const {
 	std::lock_guard<std::mutex> lock(listeners_mutex);
-	return find_locked(listener) > -1;
+	if (cursor >= listeners.size()) return std::nullopt;
+	return listeners[cursor++];
 }
 void engine_event::clean_inactive_listeners() {
 	for (size_t i = 0;; i++) {
@@ -116,6 +137,7 @@ void engine_event::clean_inactive_listeners() {
 		if (i < listeners.size() && listeners[i] == *l) {
 			removed = listeners[i];
 			listeners.erase(listeners.begin() + i);
+			erased_locked(i);
 			i--;
 		}
 	}
@@ -130,6 +152,7 @@ bool engine_event::insert(const engine_event_listener& listener, int index = -1)
 	if (index < -1 || index > (int)listeners.size() || find_locked(listener) > -1) return false;
 	if (index == -1) index = listeners.size();
 	listeners.insert(listeners.begin() + index, listener);
+	inserted_locked(index);
 	return true;
 }
 bool engine_event::remove(const engine_event_listener& listener) {
@@ -139,6 +162,7 @@ bool engine_event::remove(const engine_event_listener& listener) {
 	if (index < 0) return false;
 	removed = listeners[index];
 	listeners.erase(listeners.begin() + index);
+	erased_locked(index);
 	return true;
 }
 std::string engine_event::callback_declaration() const { return "on_"s + name + "("s + args + ")"; }
@@ -158,12 +182,14 @@ bool engine_event::remove(unsigned int index) {
 	if (index >= listeners.size()) return false;
 	removed = listeners[index];
 	listeners.erase(listeners.begin() + index);
+	erased_locked(index);
 	return true;
 }
 void engine_event::clear() {
 	std::vector<engine_event_listener> removed; // Destroyed after the lock is let go of, see listeners_mutex.
 	std::lock_guard<std::mutex> lock(listeners_mutex);
 	removed.swap(listeners);
+	cleared_locked();
 }
 unsigned int engine_event::count() const {
 	std::lock_guard<std::mutex> lock(listeners_mutex);
