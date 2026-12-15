@@ -120,9 +120,13 @@ inline bool ttf_wrapped_lines_fit(TTF_Font* font, const std::string& text) {
 // both 72, as SDL_ttf and FreeType do). FreeType keeps the size in pixels per em in 16 bits and works it out in a long (32 bits on
 // Windows), and SDL_ttf hands it the size times 64 as an int: a size past them came out as a wrapped or overflowed scale, and rendering
 // one glyph then ran for minutes with close to a gigabyte (set_size_dpi(400, 96, 2147483647), or set_size() after a large DPI), or
-// was undefined (more than 33554431 points). A size of more than 65535 pixels per em is refused. The size is counted as FreeType takes
-// it: SDL_ttf rounds it to a 64th of a point, and FreeType raises one below a point to a point, so set_size_dpi(0.01, 96, 50000000)
-// passed as 6944 pixels per em while FreeType worked out a point at that DPI, which overflowed: the font's height came out -265469.
+// was undefined (more than 33554431 points). A size of more than 65535 pixels per em is refused. So is one FreeType itself takes past
+// 65535 pixels per em: SDL_ttf rounds the size to a 64th of a point, FreeType raises one below a point to a point, and it works out its
+// pixels per em as ((size in 64ths * dpi + 36) / 72 + 32) / 64, in a long (FT_Set_Char_Size, FT_Request_Metrics). set_size_dpi(0.01, 96,
+// 50000000) passed as 6944 pixels per em while FreeType worked out a point at that DPI, which overflowed: the font's height came out
+// -265469 (and past 65535 FreeType 2.15 refuses a size only after it has changed the font's scales). A size that rounds to more than
+// 65535 pixels per em but that FreeType still takes at 65535 (set_size_dpi(47185.1953125, 100, 100), or a size below a point at 4718530
+// dpi) is set, as it was before the rounding was counted.
 inline bool font_size_fits(float ptsize, int hdpi, int vdpi) {
 	if (!(ptsize > 0) || !std::isfinite(ptsize) || hdpi < 0 || vdpi < 0) return false;
 	if (hdpi == 0) hdpi = vdpi;
@@ -132,7 +136,7 @@ inline bool font_size_fits(float ptsize, int hdpi, int vdpi) {
 	if (double(ptsize) * dpi / 72.0 > 65535.0) return false; // before the size is rounded in an int, which this keeps it within
 	double size = std::round(double(ptsize) * 64.0); // SDL_ttf's (int)SDL_roundf(ptsize * 64), in 64ths of a point
 	if (size < 64.0) size = 64.0;
-	return size * dpi / (72.0 * 64.0) <= 65535.0;
+	return size * dpi < 301987548.0; // (size * dpi + 36) / 72 + 32 below 65536 * 64, where FreeType's pixels per em are at most 65535
 }
 class text_font {
 	TTF_Font* _font;
