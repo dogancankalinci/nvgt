@@ -275,18 +275,12 @@ void Print::PrintTemplate(std::ostream & dst, void const* objPtr, int typeId, in
             return;
 
         // ALTERED: a script object ends here. It went on to the end of the function, which printed "UNKNOWN" right after it
-        // ("C(0x...)UNKNOWN", "@C(0x...)UNKNOWN" for a handle); a null handle is printed as null, as a registered type's is.
-        // ALTERED: a script class with a string conversion is printed through it, as a registered type is (its type name and address
-        // were printed); the object a handle points to is converted, not the handle.
-        void const* obj = (typeId & asTYPEID_OBJHANDLE) ? *(void* const*)objPtr : objPtr;
-        if(obj && PrintStringConversion(dst, obj, typeInfo, engine))
-            return;
+        // ("C(0x...)UNKNOWN", "@C(0x...)UNKNOWN" for a handle, a null one too, with its address of 0, as it still is).
+        // A script class is printed by its type name and address, as it always was, whatever string conversion it has: the conversion
+        // is script code, which printing never ran for one.
         if(typeId & asTYPEID_OBJHANDLE)
         {
-            if(!obj)
-                dst << "null";
-            else
-                dst << "@" << typeInfo->GetName() << "(" <<  obj << ")";
+            dst << "@" << typeInfo->GetName() << "(" <<  *(void* const*)objPtr << ")";
         }
         else
         {
