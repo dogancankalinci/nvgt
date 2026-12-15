@@ -1,0 +1,153 @@
+--- a/sdk/angelscript/source/as_compiler.h
++++ b/sdk/angelscript/source/as_compiler.h
+@@ -445,7 +445,6 @@
+ 	bool                         m_isConstructor;
+ 	bool                         m_isConstructorCalled;
+ 	bool                         m_hasReturned;
+-	int                          m_tryBlockDepth; // ALTERED: how many try blocks of the function the code being compiled is in
+ 	asCArray<asCObjectProperty*> m_initializedProperties; // Doesn't hold reference
+ 	asCArray<asSNameSpace*>      m_namespaceVisibility;
+ 	asCMap<asCObjectProperty*, asUINT> m_propertyAccessCount; // Doesn't hold reference
+--- a/sdk/angelscript/source/as_compiler.cpp
++++ b/sdk/angelscript/source/as_compiler.cpp
+@@ -153,7 +153,6 @@
+ 	m_isConstructor            = false;
+ 	m_isConstructorCalled      = false;
+ 	m_hasReturned              = false;
+-	m_tryBlockDepth            = 0;
+ 	m_classDecl                = 0;
+ 	m_globalVar                = 0;
+ 	isCompilingDefaultArg      = false;
+@@ -196,7 +195,6 @@
+ 	m_isConstructor       = false;
+ 	m_isConstructorCalled = false;
+ 	m_hasReturned         = false;
+-	m_tryBlockDepth       = 0;
+ 	m_classDecl           = 0;
+ 	m_globalVar           = 0;
+ 	noHandleHolds         = 0; // ALTERED: see CompileReturnStatement
+@@ -5278,10 +5276,7 @@
+ 	// Compile the try block
+ 	bool hasReturnTry;
+ 	asCByteCode tryBC(engine);
+-	// ALTERED: counted for the return of a reference, see CompileReturnStatement
+-	m_tryBlockDepth++;
+ 	CompileStatement(node->firstChild, &hasReturnTry, &tryBC);
+-	m_tryBlockDepth--;
+ 
+ 	// Add marker to unwind exception until here, then jump to catch block
+ 	bc->TryBlock((short)beforeCatchLabel);
+@@ -6659,26 +6654,10 @@
+ 			// is evaluated, otherwise there is a possibility that the cleanup will
+ 			// invalidate the reference.
+ 
+-			// ALTERED: inside a try block of this function the expression is evaluated first, and the local variables
+-			// are destroyed after it, keeping the reference on the stack meanwhile. Destroyed first, an exception raised
+-			// by the expression (an index out of range in `return a[i];`) was caught by that try block's catch, and the
+-			// function went on with its local variables destroyed but still in scope: the catch block and the code after
+-			// it used destroyed objects, and the function's end destroyed them a second time. Outside a try block the
+-			// exception leaves the function, whose clean up knows they are destroyed, so the order stays as it was.
+-			if( m_tryBlockDepth > 0 )
+-			{
+-				// For primitives the reference is in the register, which the destructors would overwrite
+-				if( expr.type.dataType.IsPrimitive() )
+-					expr.bc.Instr(asBC_PshRPtr);
+-				else if( !expr.type.dataType.IsObjectHandle() &&
+-					expr.type.dataType.IsReference() )
+-					expr.bc.Instr(asBC_RDSPtr);
++			// ALTERED: also inside a try block of this function, as always: an exception the expression raises there after the
++			// clean up has destroyed value objects of the function is not caught by the function's own try blocks, see
++			// IsInReturnExpressionAfterCleanUp in as_context.cpp.
+ 
+-				DestroyVariables(&expr.bc);
+-				expr.bc.Instr(asBC_PopRPtr);
+-			}
+-			else
+-			{
+ 			// Destroy the local variables before loading
+ 			// the reference into the register. This will
+ 			// be done before the expression is evaluated.
+@@ -6695,7 +6674,6 @@
+ 
+ 				expr.bc.Instr(asBC_PopRPtr);
+ 			}
+-			}
+ 
+ 			// There are no temporaries to release so we're done
+ 		}
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -6137,7 +6137,8 @@
+ static inline bool IsReachedMark(const asBYTE *bits, asUINT i) { return ((bits[i >> 3] >> (i & 7)) & 1) != 0; }
+ static inline void SetReachedMark(asBYTE *bits, asUINT i) { bits[i >> 3] = asBYTE(bits[i >> 3] | (1u << (i & 7))); }
+ 
+-static bool IsCleanUpBlockTail(asCScriptFunction *func, int end, asUINT pos)
++// ALTERED: followJumps false: the tail ends at its first unconditional jump, see IsInReturnExpressionAfterCleanUp
++static bool IsCleanUpBlockTail(asCScriptFunction *func, int end, asUINT pos, bool followJumps = true)
+ {
+ 	asCArray<asSObjectVariableInfo> &info = func->scriptData->objVariableInfo;
+ 	int n = end - 1;
+@@ -6187,7 +6188,7 @@
+ 				op == asBC_JP || op == asBC_JNP || op == asBC_JLowZ || op == asBC_JLowNZ )
+ 			{
+ 				asUINT target = asUINT(int(next) + asBC_INTARG(&bc[p]));
+-				if( target > p && target <= pos )
++				if( target > p && target <= pos && (followJumps || op != asBC_JMP) )
+ 					SetReachedMark(reached, target - from);
+ 				if( op != asBC_JMP && next <= pos )
+ 					SetReachedMark(reached, next - from);
+@@ -6520,6 +6521,26 @@
+ 	m_needToCleanupArgs = false;
+ }
+ 
++// ALTERED: whether pos is in the expression of a return statement that runs after the statement's clean up has destroyed value
++// objects of the function. The compiler evaluates a returned reference after destroying the function's variables (so that no
++// destructor can invalidate the reference): an exception that expression raised inside a try block of the function was caught
++// there, and the catch block and the code after it went on with value objects destroyed but still in scope, which the function's
++// end destroyed a second time. Such an exception leaves the function instead, as it does from a return outside a try block, whose
++// clean up knows those objects are destroyed (see IsCleanUpBlockTail). The order stays as it always was, the destructors first and
++// the returned expression after them, inside a try block too. A clean up that destroyed no value object (handles and objects on
++// the heap are cleared by it, never destroyed twice) leaves the exception to the try block as before. The tail of the clean up is
++// followed up to its first unconditional jump, where a return (and a break or continue) leaves.
++static bool IsInReturnExpressionAfterCleanUp(asCScriptFunction *func, asUINT pos)
++{
++	if( func == 0 || func->scriptData == 0 || func->scriptData->tryCatchInfo.GetLength() == 0 )
++		return false;
++	asCArray<asSObjectVariableInfo> &info = func->scriptData->objVariableInfo;
++	for( asUINT n = 0; n < info.GetLength() && info[n].programPos <= pos; n++ )
++		if( info[n].option == asBLOCK_END && IsCleanUpBlockTail(func, int(n), pos, false) )
++			return true;
++	return false;
++}
++
+ // ALTERED: this must find exactly the try block that CleanStack(true) will catch the exception in, as Execute unwinds
+ // the stack with it when this says the exception will be caught, and CleanStack(true) cleans up every frame it passes
+ // without catching. When nothing caught the exception there, Execute returned asEXECUTION_EXCEPTION with those frames
+@@ -6541,6 +6562,8 @@
+ 		// ALTERED: inside the instruction that raised the exception, see SetInternalException
+ 		if( IsExceptionFrame() )
+ 			currPos = m_exceptionFramePos;
++		// ALTERED: not by this function's try blocks, see IsInReturnExpressionAfterCleanUp
++		if( !IsInReturnExpressionAfterCleanUp(m_currentFunction, currPos) )
+ 		for (asUINT n = 0; n < m_currentFunction->scriptData->tryCatchInfo.GetLength(); n++)
+ 		{
+ 			if (currPos >= m_currentFunction->scriptData->tryCatchInfo[n].tryPos &&
+@@ -6564,6 +6587,8 @@
+ 			// ALTERED: inside the call instruction before the return address, see SetInternalException: a try block that
+ 			// starts right after the call held the return address and caught the exception
+ 			asUINT currPos = asUINT((asDWORD*)s[2] - func->scriptData->byteCode.AddressOf()) - 1;
++			// ALTERED: not by this function's try blocks, see IsInReturnExpressionAfterCleanUp
++			if( !IsInReturnExpressionAfterCleanUp(func, currPos) )
+ 			for (asUINT n = 0; n < func->scriptData->tryCatchInfo.GetLength(); n++)
+ 			{
+ 				if (currPos >= func->scriptData->tryCatchInfo[n].tryPos &&
+@@ -6636,7 +6661,8 @@
+ 
+ 		// Check if this function will catch the exception
+ 		// Try blocks can be nested, so use the innermost block
+-		if (catchException && m_currentFunction->scriptData)
++		// ALTERED: not an exception of a returned reference's expression after the clean up, see IsInReturnExpressionAfterCleanUp
++		if (catchException && m_currentFunction->scriptData && !IsInReturnExpressionAfterCleanUp(m_currentFunction, framePos))
+ 		{
+ 			asUINT currPos = framePos;
+ 

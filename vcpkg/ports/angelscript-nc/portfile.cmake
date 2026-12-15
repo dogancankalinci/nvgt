@@ -228,6 +228,7 @@ vcpkg_from_github(
         fix-prepare-without-first-stack-block.patch
         fix-live-objects-without-list-memory.patch
         fix-nesting-native-stack.patch
+        fix-reference-return-order.patch
 )
 
 vcpkg_cmake_configure(
