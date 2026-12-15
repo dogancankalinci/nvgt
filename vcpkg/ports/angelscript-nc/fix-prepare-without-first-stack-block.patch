@@ -1,0 +1,48 @@
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -494,7 +494,11 @@
+ 	if( GetCallstackSize() == 0 )
+ 	{
+ 		m_status = asEXECUTION_UNINITIALIZED;
+-		Prepare(realFunc);
++		// ALTERED: a Prepare that failed (no memory for the stack) set up no stack frame, and the object pointer was written
++		// where none was: at a null address for a new context. The error is returned, and the context stays unprepared.
++		int r = Prepare(realFunc);
++		if( r < 0 )
++			return r;
+ 		if(object) 
+ 			*(asPWORD*)&m_regs.stackFramePointer[0] = (asPWORD)object;
+ 		m_status = asEXECUTION_DESERIALIZATION;
+@@ -782,7 +786,12 @@
+ 	// function was a script class method, such as the destructor of a script class that needs more stack than
+ 	// asEP_MAX_STACK_SIZE allows, the next Prepare and Unprepare called Release() on whatever pointer they found there
+ 	// (and Prepare wrote a null pointer there). This is determined before CleanStack, which clears the flag.
+-	bool hasStackFrame = !(m_isStackMemoryNotAllocated && m_regs.programPointer == 0);
++	// ALTERED: nor when the context has no stack at all: the first Prepare of a new context that couldn't allocate its first stack
++	// block (out of memory, see ReserveStackSpace) leaves the stack frame pointer null without the flag, and a script class
++	// method prepared so (such as a script destructor, which gets a context of its own while an exception is being cleaned up)
++	// had its object pointer read at that null address by the next Prepare and by Unprepare, which releasing the context
++	// calls: a crash.
++	bool hasStackFrame = !(m_isStackMemoryNotAllocated && m_regs.programPointer == 0) && m_stackBlocks.GetLength() > 0;
+ 
+ 	// Clean the stack if not done before
+ 	if( m_status != asEXECUTION_FINISHED && m_status != asEXECUTION_UNINITIALIZED )
+@@ -811,7 +820,7 @@
+ 		m_regs.stackPointer = m_originalStackPointer;
+ 		m_stackIndex = m_originalStackIndex;
+ 
+-		asASSERT(int(m_stackIndex) == DetermineStackIndex(m_regs.stackPointer));
++		asASSERT(m_stackBlocks.GetLength() == 0 || int(m_stackIndex) == DetermineStackIndex(m_regs.stackPointer)); // ALTERED: see hasStackFrame
+ 	}
+ 
+ 	// ALTERED: not when the previous Prepare of the same function failed, which reserved no stack for it
+@@ -966,7 +975,7 @@
+ 	UNUSED_VAR(count);
+ 
+ 	// ALTERED: a Prepare that failed set up no stack frame and stored no object pointer, see Prepare
+-	bool hasStackFrame = !(m_isStackMemoryNotAllocated && m_regs.programPointer == 0);
++	bool hasStackFrame = !(m_isStackMemoryNotAllocated && m_regs.programPointer == 0) && m_stackBlocks.GetLength() > 0;
+ 
+ 	// ALTERED: see Prepare
+ 	m_requestsAfterPushState = false;

@@ -225,6 +225,7 @@ vcpkg_from_github(
         fix-later-by-value-args-call.patch
         fix-copy-behaviour-handle-return-direct.patch
         fix-abort-wins-over-call-exception.patch
+        fix-prepare-without-first-stack-block.patch
 )
 
 vcpkg_cmake_configure(
