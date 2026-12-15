@@ -2462,6 +2462,14 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 							if( GetSize() != size )
 								changed = stop = true;
 						}
+						// ALTERED: a callback that raised an exception ends only that call, taken as false, and the sort goes on, as the
+						// selection sort this replaced went on to its next pass (the exception isn't passed on, as it never was). It ended
+						// the whole sort, which left the array unsorted.
+						else if( r == asEXECUTION_EXCEPTION )
+						{
+							if( GetSize() != size )
+								changed = stop = true;
+						}
 						else if( r != asEXECUTION_FINISHED )
 							stop = true;
 						else if( GetSize() != size )
