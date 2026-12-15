@@ -649,11 +649,13 @@ bool legacy_pack::stream_close(pack_stream* stream, bool while_reading) {
 	return ret;
 }
 // The script's calls find their stream under the streams lock: stream_open() and stream_close() change the map from the threads that
-// load and free sounds, and a lookup during that walked it unlocked.
+// load and free sounds, and a lookup during that walked it unlocked. Only a stream the script opened: indexes are counted from 0 for
+// every stream, the ones sound.stream() and load() open for BASS too, so that a stale or default index closed a playing sound's stream
+// under BASS's reads, which then used it freed; another's stream reads as an index not open.
 pack_stream* legacy_pack::find_stream(unsigned int idx) {
 	std::lock_guard<std::mutex> g(streams_mutex);
 	auto it = pack_streams.find(idx);
-	return it == pack_streams.end() ? NULL : it->second;
+	return it == pack_streams.end() || !it->second->script ? NULL : it->second;
 }
 bool legacy_pack::stream_close_script(unsigned int idx) {
 	std::lock_guard<std::recursive_mutex> g(script_streams_mutex);
@@ -714,6 +716,7 @@ unsigned int legacy_pack::stream_open_script(const string& pack_filename, unsign
 	std::lock_guard<std::recursive_mutex> g(script_streams_mutex); // Marked before close() can look for it.
 	pack_stream* stream = stream_open(pack_filename, offset);
 	if (stream) {
+		std::lock_guard<std::mutex> lock(streams_mutex); // As find_stream() reads it.
 		stream->script = true;
 		return stream->stridx;
 	}
