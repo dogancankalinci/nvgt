@@ -229,6 +229,7 @@ vcpkg_from_github(
         fix-live-objects-without-list-memory.patch
         fix-nesting-native-stack.patch
         fix-reference-return-order.patch
+        fix-nested-call-exception-forwarded-as-before.patch
 )
 
 vcpkg_cmake_configure(
