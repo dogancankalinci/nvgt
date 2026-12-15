@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include "../../src/sound_nodes.h"
 #include "nvgt_phonon.h"
@@ -142,7 +143,20 @@ class phonon_binaural_node : public audio_plugin_node_interface {
 	IPLAudioSettings settings;
 	ipl_buffer input, output;
 	int input_channels; // The engine's channels are downmixed to this many before the effect.
-	atomic<float> direction_x = 0.0f, direction_y = 0.0f, direction_z = 0.0f, spatial_blend = 0.0f, spatial_blend_max_distance = 4.0f;
+	// The direction and blend the audio thread reads, written as one under a sequence count it checks around its read: as four atomics read one by one, a block could take a new direction with the old blend. A read that keeps meeting a write takes the last one it had whole.
+	atomic<float> direction_x = 0.0f, direction_y = 0.0f, direction_z = 0.0f, spatial_blend = 0.0f;
+	atomic<unsigned int> direction_sequence = 0;
+	float read_x = 0.0f, read_y = 0.0f, read_z = 0.0f, read_blend = 0.0f; // The audio thread's last whole read.
+	mutex direction_mutex; // Script threads' writes, one at a time.
+	float spatial_blend_max_distance = 4.0f, last_distance = 0.0f; // Under direction_mutex.
+	void publish_direction(float x, float y, float z) { // Under direction_mutex.
+		direction_sequence.fetch_add(1, memory_order_acq_rel); // Odd: being written.
+		direction_x.store(x, memory_order_relaxed);
+		direction_y.store(y, memory_order_relaxed);
+		direction_z.store(z, memory_order_relaxed);
+		spatial_blend.store(spatial_blend_max_distance > 0 ? min(last_distance / spatial_blend_max_distance, 1.0f) : 1.0f, memory_order_relaxed);
+		direction_sequence.fetch_add(1, memory_order_release);
+	}
 public:
 	plugin_node* node = nullptr;
 	phonon_binaural_node(audio_engine* engine, int channels, int sample_rate, int frame_size) : input_channels(channels) {
@@ -160,9 +174,18 @@ public:
 	void on_node_destroyed(plugin_node* destroyed) override { delete this; }
 	void process(audio_plugin_node_interface* self, const float** frames_in, unsigned int* frame_count_in, float** frames_out, unsigned int* frame_count_out) override {
 		IPLBinauralEffectParams params{};
-		params.direction = {direction_x, direction_y, direction_z};
+		for (int attempt = 0; attempt < 4; attempt++) {
+			const unsigned int before = direction_sequence.load(memory_order_acquire);
+			if (before & 1) continue;
+			const float x = direction_x.load(memory_order_relaxed), y = direction_y.load(memory_order_relaxed), z = direction_z.load(memory_order_relaxed), blend = spatial_blend.load(memory_order_relaxed);
+			atomic_thread_fence(memory_order_acquire);
+			if (direction_sequence.load(memory_order_relaxed) != before) continue;
+			read_x = x; read_y = y; read_z = z; read_blend = blend;
+			break;
+		}
+		params.direction = {read_x, read_y, read_z};
 		params.interpolation = IPL_HRTFINTERPOLATION_NEAREST;
-		params.spatialBlend = spatial_blend;
+		params.spatialBlend = read_blend;
 		params.hrtf = reinterpret_cast<IPLHRTF>(phonon->hrtf.get());
 		const unsigned int engine_channels = node->get_engine()->get_channels(), frames = min(*frame_count_in, *frame_count_out);
 		for (unsigned int offset = 0; offset < frames; offset += settings.frameSize) {
@@ -185,13 +208,17 @@ public:
 	void set_direction(float x, float y, float z, float distance) {
 		if (!isfinite(x) || !isfinite(y) || !isfinite(z) || !isfinite(distance)) return; // Steam Audio given a NaN makes all the node gives NaN, for good through what keeps its input.
 		if (distance < 0) distance = 0; // Made a negative blend, which Steam Audio amplified exponentially, to infinity and NaN.
-		direction_x = x;
-		direction_y = y;
-		direction_z = z;
-		spatial_blend = spatial_blend_max_distance > 0 ? min(distance / spatial_blend_max_distance, 1.0f) : 1.0f;
+		lock_guard<mutex> lock(direction_mutex);
+		last_distance = distance;
+		publish_direction(x, y, z);
 	}
 	void set_direction_vector(const vector3& direction, float distance) { set_direction(direction.GetX(), direction.GetY(), direction.GetZ(), distance); }
-	void set_spatial_blend_max_distance(float distance) { if (isfinite(distance)) spatial_blend_max_distance = distance; }
+	void set_spatial_blend_max_distance(float distance) { // Applied at once, to the distance last given, as its page says, rather than only from the next set_direction().
+		if (!isfinite(distance)) return;
+		lock_guard<mutex> lock(direction_mutex);
+		spatial_blend_max_distance = distance;
+		publish_direction(direction_x.load(memory_order_relaxed), direction_y.load(memory_order_relaxed), direction_z.load(memory_order_relaxed));
+	}
 	static phonon_binaural_node* create(audio_engine* engine, int channels, int sample_rate, int frame_size) {
 		try {
 			return new phonon_binaural_node(engine ? engine : phonon_default_engine(), channels, sample_rate, frame_size);
