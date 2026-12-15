@@ -448,7 +448,8 @@ struct highpass_filter {
 		if (frequency == cutoff) return;
 		cutoff = frequency;
 		// Worked out in double and checked as the floats they run as: in float, a cutoff below about 2 Hz (at 44.1 kHz, more at higher rates) put the poles on or past the unit circle, and the reflections went NaN for good. Such a cutoff runs as the lowest one above it whose float poles stay inside with a margin, which is still below what can be heard.
-		double f = frequency;
+		double f = std::max<double>(frequency, sample_rate * 1e-6); // From a millionth of the rate up: from a cutoff of a few picohertz, 64 steps of 1.25 never reached a stable one.
+		bool stable = false;
 		for (int attempt = 0; attempt < 64; attempt++, f *= 1.25) {
 			const double w0 = 2.0 * 3.14159265358979323846 * f / sample_rate, cosw = std::cos(w0), alpha = std::sin(w0) / (2.0 * 0.70710678118654752), a0 = 1.0 + alpha;
 			b0 = float((1.0 + cosw) / 2.0 / a0);
@@ -456,7 +457,14 @@ struct highpass_filter {
 			b2 = b0;
 			a1 = float(-2.0 * cosw / a0);
 			a2 = float((1.0 - alpha) / a0);
-			if (pole_radius(a1, a2) < 1 - 1e-4) break; // A margin the float state's rounding can't eat, as NVGT's own filters keep: about 1 Hz at 44.1 kHz.
+			if (pole_radius(a1, a2) < 1 - 1e-4) { // A margin the float state's rounding can't eat, as NVGT's own filters keep: about 1 Hz at 44.1 kHz.
+				stable = true;
+				break;
+			}
+		}
+		if (!stable) { // None found, which no rate in range comes to: the reflections pass through rather than through an unstable filter.
+			b0 = 1.0f;
+			b1 = b2 = a1 = a2 = 0.0f;
 		}
 	}
 	void process(float* audio, unsigned int frames, int channels) {
