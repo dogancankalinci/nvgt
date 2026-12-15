@@ -2288,6 +2288,7 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 	asUINT size = GetSize();
 	bool changed = false;
 	bool noMemory = false; // ALTERED: see below
+	bool aborted = false; // ALTERED: a callback was aborted, see ArrayScriptEnding
 	{
 		asIScriptEngine *engine = objType->GetEngine();
 		asITypeInfo *subType = objType->GetSubType();
@@ -2374,8 +2375,8 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 				while( i < mid && j < hi )
 				{
 					bool takeRight = false;
-					// ALTERED: see ArrayCallbacksStopped. An aborted callback (exit() in it) ends the sort, so the abort is passed on below.
-					if( !stop && ArrayCallbacksStopped(callerCtx, cmpContext) )
+					// ALTERED: no more callbacks once the script is ending (exit()), whose abort is passed on below, see ArrayScriptEnding
+					if( !stop && ArrayScriptEnding(callerCtx, cmpContext) )
 						stop = true;
 					// ALTERED: see uncopiedGone
 					if( !stop && (uncopiedGone(order[j]) || uncopiedGone(order[i])) )
@@ -2388,7 +2389,17 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 						cmpContext->SetArgAddress(0, argA.address);
 						cmpContext->SetArgAddress(1, argB.address);
 						int r = ExecuteResumed(cmpContext);
-						if( r != asEXECUTION_FINISHED )
+						// ALTERED: any other abort of a callback (the console debugger's, a plugin's, a script_function.call() statement
+						// limit) ends only that call, as it always did, and the sort goes on, taking it as false; the abort is remembered and
+						// passed on once the sort is over, although the next call's Prepare() clears it, see ArrayScriptEnding. It ended the
+						// whole sort, which left the array unsorted.
+						if( r == asEXECUTION_ABORTED && !ArrayScriptEnding(callerCtx, cmpContext) )
+						{
+							aborted = true;
+							if( GetSize() != size )
+								changed = stop = true;
+						}
+						else if( r != asEXECUTION_FINISHED )
 							stop = true;
 						else if( GetSize() != size )
 							changed = stop = true;
@@ -2423,8 +2434,8 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 		}
 	}
 
-	// ALTERED: not when the script is ending, whose abort is passed on below
-	bool stopped = ArrayCallbacksStopped(callerCtx, cmpContext);
+	// ALTERED: not when the script is ending, whose abort is passed on below (an aborted callback, see ArrayScriptEnding, too)
+	bool stopped = ArrayCallbacksStopped(callerCtx, cmpContext) || aborted;
 
 	if (cmpContext)
 	{
@@ -2432,7 +2443,7 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 		{
 			asEContextState state = cmpContext->GetState();
 			cmpContext->PopState();
-			if (state == asEXECUTION_ABORTED)
+			if (state == asEXECUTION_ABORTED || aborted) // ALTERED: see aborted above
 				cmpContext->Abort();
 		}
 		else
