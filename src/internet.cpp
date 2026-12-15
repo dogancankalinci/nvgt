@@ -138,7 +138,9 @@ template <class T> bool message_header_read(MessageHeader* h, datastream* ds) {
 // on (the request's as the response is received, both with the next request, a transfer's as it ends) and as it goes itself. They were
 // handed to the script as they are, so a datastream used after that used freed memory (one returned by a function whose http_client was
 // a local variable read nothing, or crashed), and the reader or writer each datastream made was never freed. A datastream is given a
-// stream of its own now, which passes everything on for as long as the session's stream is there and then ends, and holds the session.
+// stream of its own now, which passes everything on for as long as the session's stream is there and then ends. The session goes when the
+// script lets go of it, as it always did, closing its connection (an ftp_client logs out) whatever datastreams of it are left; they end
+// then (see session_release()).
 struct session_stream {
 	std::mutex mutex;
 	std::streambuf* target; // The session's, null once it is gone.
@@ -171,7 +173,6 @@ static void session_streams_gone(const void* session, bool both = true) {
 	if (response) response->gone();
 }
 class session_streambuf : public std::streambuf {
-	std::shared_ptr<const void> session; // Held, and let go of after the stream.
 	std::shared_ptr<session_stream> stream;
 	char buffer[4096];
 protected:
@@ -198,35 +199,44 @@ protected:
 		return stream->target ? stream->target->pubsync() : -1;
 	}
 public:
-	session_streambuf(std::shared_ptr<session_stream> stream, std::shared_ptr<const void> session) : session(std::move(session)), stream(std::move(stream)) { setg(buffer, buffer, buffer); }
+	session_streambuf(std::shared_ptr<session_stream> stream) : stream(std::move(stream)) { setg(buffer, buffer, buffer); }
 };
 // Base is std::istream, std::ostream or std::iostream, whichever the session's stream is.
 template <class Base> class session_proxy_stream : public Base {
 	session_streambuf buf;
 public:
-	session_proxy_stream(std::shared_ptr<session_stream> stream, std::shared_ptr<const void> session) : Base(nullptr), buf(std::move(stream), std::move(session)) { this->rdbuf(&buf); }
+	session_proxy_stream(std::shared_ptr<session_stream> stream) : Base(nullptr), buf(std::move(stream)) { this->rdbuf(&buf); }
 	~session_proxy_stream() { this->rdbuf(nullptr); } // The buffer goes before the base.
 };
 template <class Base, class T> static datastream* session_datastream(T* session, Base& stream, bool response, const std::string& encoding, int byteorder) {
 	auto state = std::make_shared<session_stream>(stream.rdbuf());
-	angelscript_refcounted_duplicate<T>(session);
-	std::shared_ptr<const void> hold(session, [session](const void*) {
-		{
-			std::lock_guard<std::mutex> lock(session_streams_mutex());
-			auto it = session_streams().find(session);
-			if (it != session_streams().end() && it->second.request.expired() && it->second.response.expired()) session_streams().erase(it);
-		}
-		angelscript_refcounted_release<T>(session);
-	});
 	{
 		std::lock_guard<std::mutex> lock(session_streams_mutex());
 		session_stream_pair& streams = session_streams()[session];
 		(response ? streams.response : streams.request) = state;
 	}
-	auto proxy = std::make_unique<session_proxy_stream<Base>>(state, hold);
+	auto proxy = std::make_unique<session_proxy_stream<Base>>(state);
 	datastream* ds = new datastream(proxy.get(), encoding, byteorder, nullptr);
 	proxy.release(); // The datastream's.
 	return ds;
+}
+// The release behaviour of http_client, https_client and ftp_client: the datastreams of a session that goes (see session_stream) end
+// first, while its streams are still there, so that one read or written on another thread meanwhile finishes before they are destroyed.
+template <class T> void session_release(T* obj) {
+	angelscript_refcounted* rc = angelscript_refcounted_get(obj);
+	if (!rc || asAtomicDec(rc->refcount) >= 1) return;
+	session_streams_gone(obj);
+	{
+		std::lock_guard<std::mutex> lock(session_streams_mutex());
+		session_streams().erase(obj);
+	}
+	obj->~T();
+	free(rc);
+}
+template <class T> void register_client_session(asIScriptEngine* engine, const std::string& type) {
+	engine->RegisterObjectType(type.c_str(), 0, asOBJ_REF);
+	engine->RegisterObjectBehaviour(type.c_str(), asBEHAVE_ADDREF, "void f()", asFUNCTION(angelscript_refcounted_duplicate<T>), asCALL_CDECL_OBJFIRST);
+	engine->RegisterObjectBehaviour(type.c_str(), asBEHAVE_RELEASE, "void f()", asFUNCTION(session_release<T>), asCALL_CDECL_OBJFIRST);
 }
 template<class T> datastream* http_client_send_request(T* s, HTTPRequest& req, const std::string& encoding, int byteorder) {
 	session_streams_gone(s);
@@ -418,7 +428,7 @@ template <class T, class P> void RegisterHTTPResponse(asIScriptEngine* engine, c
 	engine->RegisterObjectMethod(type.c_str(), "void set_status_and_reason(http_status status)", asMETHODPR(T, setStatusAndReason, (HTTPResponse::HTTPStatus), void), asCALL_THISCALL);
 }
 template <class T> void RegisterHTTPSession(asIScriptEngine* engine, const string& type) {
-	angelscript_refcounted_register<T>(engine, type.c_str());
+	register_client_session<T>(engine, type); // See session_release().
 	engine->RegisterObjectMethod(type.c_str(), "void set_keep_alive(bool enabled) property", asMETHOD(T, setKeepAlive), asCALL_THISCALL);
 	engine->RegisterObjectMethod(type.c_str(), "bool get_keep_alive() const property", asMETHOD(T, getKeepAlive), asCALL_THISCALL);
 	engine->RegisterObjectMethod(type.c_str(), "bool get_connected() const property", asMETHOD(T, connected), asCALL_THISCALL);
@@ -446,7 +456,7 @@ template <class T> void RegisterHTTPClientSession(asIScriptEngine* engine, const
 	engine->RegisterObjectMethod(type.c_str(), "bool get_secure() const property", asMETHOD(T, secure), asCALL_THISCALL);
 }
 template <class T> void RegisterFTPClientSession(asIScriptEngine* engine, const std::string& type) {
-	angelscript_refcounted_register<T>(engine, type.c_str());
+	register_client_session<T>(engine, type); // See session_release().
 	engine->RegisterObjectBehaviour(type.c_str(), asBEHAVE_FACTORY, format("%s@ f(uint16 active_data_port = 0)", type).c_str(), asFUNCTION((angelscript_refcounted_factory<T, UInt16>)), asCALL_CDECL);
 	engine->RegisterObjectBehaviour(type.c_str(), asBEHAVE_FACTORY, format("%s@ f(const string&in host, uint16 port = 21, const string&in username = \"\", const string&in password = \"\", uint16 active_data_port = 0)", type).c_str(), asFUNCTION((angelscript_refcounted_factory<T, const string&, UInt16, const string&, const string&, UInt16>)), asCALL_CDECL);
 	engine->RegisterObjectMethod(type.c_str(), "void set_passive(bool passive, bool use_rfc1738 = true)", asMETHOD(T, setPassive), asCALL_THISCALL);
