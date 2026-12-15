@@ -213,7 +213,6 @@ struct script_thread_runs {
 	std::condition_variable ended;
 	script_thread_run* first = nullptr;
 	std::unordered_map<ThreadPool*, std::unordered_set<script_runnable*>> started; // The tasks given to each thread_pool that its threads have yet to begin, see pool_tasks_begin().
-	std::chrono::steady_clock::time_point pools_until{}; // Until when the thread_pools let go of at the program's end wait for their tasks, see pool_tasks_end().
 	bool ending = false; // The script is over and its module is being discarded.
 	bool stopping = false; // Nothing more is executed.
 	bool waited = false; // script_threads_stop() waited its time out before.
@@ -1069,26 +1068,17 @@ void pool_tasks_forget(ThreadPool* pool) {
 }
 // A pool let go of as the program ends waited 10 seconds for each of its tasks that was still running, one after the other, as Poco's
 // pool does when it goes: a game holding a pool in a global variable whose tasks run for as long as the game does took 10 seconds for
-// each of them to end after exit(). As the program ends, the tasks get two seconds in all to end by themselves (a destructor that holds
-// the pool can have told them to; one that waits for them itself, with join_all(), waits as long as it takes), and what is left of them
-// is aborted, as what other script threads execute is by script_threads_stop(). False when one still runs after that, in a long call or
-// waiting for something that never comes: the pool is left as it is until the process ends then.
+// each of them to end after exit(). As the program ends, the pool's tasks get the 10 seconds Poco gives each of them, all at once,
+// counted from the pool being let go of, to end by themselves (a destructor that holds the pool can have told them to; one that waits
+// for them itself, with join_all(), waits as long as it takes). What still runs then is left running, as Poco's pool left a thread it
+// had waited 10 seconds for: script_threads_stop() aborts it once the script's module is discarded, as it aborts what other script
+// threads execute, and until then it can still end by itself, as it could while Poco waited for a pool let go of after this one.
+// False then: the pool is left as it is until the process ends.
 bool pool_tasks_end(ThreadPool* pool) {
 	script_thread_runs& runs = script_thread_runs_state();
 	std::unique_lock<std::mutex> lock(runs.mutex);
 	if (t_script_thread_run && t_script_thread_run->pool == pool) return false; // Let go of by a task of its own, which can't wait for itself.
-	auto now = std::chrono::steady_clock::now();
-	if (runs.pools_until == std::chrono::steady_clock::time_point()) runs.pools_until = now + std::chrono::seconds(2);
-	auto until = std::max(runs.pools_until, now + std::chrono::milliseconds(250)); // Another pool can have used the time up.
-	if (script_thread_runs_wait(lock, until, [pool] { return !pool_has_tasks(pool); })) return true;
-	return script_thread_runs_wait(lock, std::chrono::steady_clock::now() + std::chrono::milliseconds(250), [&runs, pool] {
-		for (script_thread_run* run = runs.first; run; run = run->next) {
-			if (run->pool != pool) continue;
-			run->aborting = true;
-			if (run->ctx) run->ctx->Abort(); // Again each time, see script_threads_stop().
-		}
-		return !pool_has_tasks(pool);
-	});
+	return script_thread_runs_wait(lock, std::chrono::steady_clock::now() + std::chrono::seconds(10), [pool] { return !pool_has_tasks(pool); });
 }
 bool pool_owns_run(ThreadPool* pool, script_thread_run* run) {
 	script_thread_runs& runs = script_thread_runs_state();
