@@ -1786,7 +1786,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         // thread of its own, in the order SDL asked; the orientation changes later than the call in any case.
         final Activity activity = mSingleton;
         final int requested = req;
-        mOrientationSet = req;
+        mOrientationSet = new OrientationRequest(activity, req);
         runOn(getOrientationHandler(), new Runnable() {
             @Override
             public void run() {
@@ -1799,10 +1799,22 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
         });
     }
 
-    // The orientation SDL last asked for, which SDLSurface.surfaceChanged reads instead of asking the window manager again;
-    // NO_ORIENTATION_SET until SDL asks for one.
-    static final int NO_ORIENTATION_SET = Integer.MIN_VALUE;
-    static volatile int mOrientationSet = NO_ORIENTATION_SET;
+    // The orientation SDL last asked for and the activity it asked it of, which SDLSurface.surfaceChanged reads instead of asking the
+    // window manager again; null until SDL asks for one. Only for that activity: one made again in the same process (when the script let
+    // SDL_ANDROID_ALLOW_RECREATE_ACTIVITY allow it) has been asked for none until SDL asks again, and the window manager is asked for its
+    // orientation then, as it always was (a value kept for the activity before it made the surface change of the new one skipped while
+    // the new one's surface didn't match an orientation it was never asked for, and SDL then never got that surface).
+    // The activity is only weakly referenced: it isn't kept once it is gone.
+    static final class OrientationRequest {
+        final java.lang.ref.WeakReference<Activity> activity;
+        final int orientation;
+
+        OrientationRequest(Activity activity, int orientation) {
+            this.activity = new java.lang.ref.WeakReference<Activity>(activity);
+            this.orientation = orientation;
+        }
+    }
+    static volatile OrientationRequest mOrientationSet = null;
     private static Handler mOrientationHandler;
 
     private static synchronized Handler getOrientationHandler() {

@@ -177,8 +177,11 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         // thread, made with every surface change for nothing, so it is skipped there; below 7.0 the orientation SDL last asked
         // for is used when it asked for one (see SDLActivity.setOrientationBis), which is what the window manager answers.
         if (Build.VERSION.SDK_INT < 24 /* Android 7.0 (N) */) {
-            int requestedOrientation = SDLActivity.mOrientationSet;
-            if (requestedOrientation == SDLActivity.NO_ORIENTATION_SET) {
+            SDLActivity.OrientationRequest set = SDLActivity.mOrientationSet;
+            int requestedOrientation;
+            if (set != null && set.activity.get() == SDLActivity.mSingleton) {
+                requestedOrientation = set.orientation;
+            } else {
                 requestedOrientation = SDLActivity.mSingleton.getRequestedOrientation();
             }
 
