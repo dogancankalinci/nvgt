@@ -363,7 +363,8 @@ static std::recursive_mutex& debugger_mutex() {
 #endif
 void nvgt_line_callback(asIScriptContext *ctx, void* obj) {
 	#ifndef NVGT_STUB
-	if (g_dbg) {
+	// Not in a context marked OWN_CALLBACK_CONTEXT_USER_DATA (see scriptarray.h: the comparisons of == and find() on a context of their own, a script random generator's choice() and shuffle()), which had no line callback before its statements were counted towards a script_function.call()'s limit: the debugger never stopped there. Given the line callback, a breakpoint in such code stopped the script, and a step over or out of a line calling it (a.shuffle(rng)) stopped in it, as that context's call stack is shorter than the script's.
+	if (g_dbg && !ctx->GetUserData(OWN_CALLBACK_CONTEXT_USER_DATA)) {
 		std::lock_guard<std::recursive_mutex> dbg_lock(debugger_mutex());
 		if (g_ASDebugBreak.exchange(false)) {
 			cout << "user debug break" << endl;

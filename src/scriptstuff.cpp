@@ -176,6 +176,8 @@ static std::chrono::high_resolution_clock::time_point& profiler_entry(asIScriptF
 
 void profiler_callback(asIScriptContext* ctx, void* obj) {
 	if (!profiler_running.load(std::memory_order_relaxed)) return;
+	// Nor a context marked OWN_CALLBACK_CONTEXT_USER_DATA (see scriptarray.h and nvgt_line_callback), which the profiler never saw: its time was the calling function's, as a generator's range() run by shuffle(rng) was main()'s.
+	if (ctx->GetUserData(OWN_CALLBACK_CONTEXT_USER_DATA)) return;
 	int col;
 	const char* section = NULL;
 	int line = ctx->GetLineNumber(0, &col, &section);

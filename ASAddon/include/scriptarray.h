@@ -27,10 +27,9 @@ BEGIN_AS_NAMESPACE
 
 // ALTERED: context user data marking a context that runs script callbacks for code of its own, which used to make it without
 // the application's callbacks: == and find() take one from the engine's pool when the script's context can't take a nested call,
-// and NVGT's script random generators make one for choice() and shuffle(). The application (NVGT) leaves it out of the call stack
-// it records for an exception, as it was before; its line callback runs there as on any other context, so its statements count
-// towards a script_function.call()'s statement limit and its debugger and profiler see them as they see the same code run on the
-// script's own context.
+// and NVGT's script random generators make one for choice() and shuffle(). The application (NVGT) counts its statements towards a
+// script_function.call()'s statement limit, but leaves it out of the call stack it records for an exception, its debugger and its
+// profiler, as it was before it ran the line callback there.
 const asPWORD OWN_CALLBACK_CONTEXT_USER_DATA = 1005;
 
 struct SArrayBuffer;

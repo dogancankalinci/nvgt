@@ -678,7 +678,7 @@ void* random_script_array_choice(CScriptArray* array, asIScriptObject* scriptRng
 	asIScriptContext* ctx = engine->CreateContext();
 	if (ctx) {
 		ctx->SetLineCallback(asFUNCTION(nvgt_line_callback), NULL, asCALL_CDECL); // See script_random_wrapper.
-		ctx->SetUserData((void*)1, OWN_CALLBACK_CONTEXT_USER_DATA); // Counted, and seen by the debugger and the profiler; it has no exception callback, so it never touched the recorded exception call stack (see scriptarray.h).
+		ctx->SetUserData((void*)1, OWN_CALLBACK_CONTEXT_USER_DATA); // Counted, but left out of the debugger and the profiler as before (see scriptarray.h); it has no exception callback.
 	}
 	asIScriptFunction* rangeFunc = scriptRng->GetObjectType()->GetMethodByDecl("int range(int, int)");
 	if (rangeFunc && ctx) {
@@ -716,7 +716,7 @@ void random_script_array_shuffle(CScriptArray* array, asIScriptObject* scriptRng
 	asIScriptContext* ctx = engine->CreateContext();
 	if (ctx) {
 		ctx->SetLineCallback(asFUNCTION(nvgt_line_callback), NULL, asCALL_CDECL); // See script_random_wrapper.
-		ctx->SetUserData((void*)1, OWN_CALLBACK_CONTEXT_USER_DATA); // Counted, and seen by the debugger and the profiler; it has no exception callback, so it never touched the recorded exception call stack (see scriptarray.h).
+		ctx->SetUserData((void*)1, OWN_CALLBACK_CONTEXT_USER_DATA); // Counted, but left out of the debugger and the profiler as before (see scriptarray.h); it has no exception callback.
 	}
 	asIScriptFunction* rangeFunc = scriptRng->GetObjectType()->GetMethodByDecl("int range(int, int)");
 	asIScriptContext* ACtx = asGetActiveContext();
