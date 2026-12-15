@@ -459,6 +459,12 @@ struct script_function_call_scope {
 		g_script_function_call = data.outer;
 		active = false;
 	}
+	// Makes the call the innermost one again after end(), for script code that is still the call's: the copy of a value the function returned, made once args has been emptied (see script_function_call). The calls made while it was ended have ended too, so the outer one is innermost again.
+	void resume() {
+		if (active) return;
+		g_script_function_call = &data;
+		active = true;
+	}
 	~script_function_call_scope() { end(); }
 };
 // Adds to the reason a copy or a default value of a call failed when the call's statement limit cut it short.
@@ -849,7 +855,7 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 			callstack2 = get_call_stack_ctx(ACtx);
 		goto failure;
 	}
-	// The result: the return value under "0" and the final value of each &out or &inout argument under its own number, which the caller's dictionary holds in place of the arguments it was given. They are gathered before anything is released, as an &out value can be the dictionary's own and a returned reference can point to an argument.
+	// The result: the return value under "0" and the final value of each &out or &inout argument under its own number, which the caller's dictionary holds in place of the arguments it was given. The &out values and a returned reference are gathered before anything is released, as an &out value can be the dictionary's own and a returned reference can point to an argument. A value returned by value goes in once args has been emptied (see below).
 	results = CScriptDictionary::Create(g_ScriptEngine);
 	if (!results) { // No memory for it: the dictionary add-on raised "Out of memory" (it was constructed at null before).
 		failure_reason = "ERROR: Out of memory";
@@ -859,7 +865,9 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 	asDWORD ret_tmods;
 	int ret_type_id;
 	ret_type_id = func->GetReturnTypeId(&ret_tmods);
-	if (ret_type_id != asTYPEID_VOID) {
+	bool ret_by_value;
+	ret_by_value = ret_type_id != asTYPEID_VOID && !(ret_tmods & asTM_INOUTREF);
+	if (ret_type_id != asTYPEID_VOID && !ret_by_value) {
 		void* ret = ctx->GetAddressOfReturnValue();
 		// For a function returning a reference that is where the reference is kept, not the value it refers to, which was read from there: an int & gave the reference's low bits, a string & a string taken from the reference itself.
 		if (ret && (ret_tmods & asTM_INOUTREF)) ret = *(void**)ret;
@@ -888,6 +896,27 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 	if (results) {
 		results->Release();
 		results = nullptr;
+	}
+	// A value the function returned by value is the context's own until the nested state is popped, and goes into args only once args has been emptied, as it always did. Gathered with the &out values, it was copied twice when an args dictionary was given (into the results, then from them into args, that first copy then destroyed: a script class's constructor or copy constructor, opAssign and destructor ran once more each), and before args' own values were let go of. Its copy runs script code that is the call's, as before: counted towards the call's limit, and a copy cut short fails the call.
+	if (ret_by_value) {
+		void* ret = ctx->GetAddressOfReturnValue();
+		if (ret) {
+			if (!args) {
+				args = CScriptDictionary::Create(g_ScriptEngine);
+				if (!args) { // No memory for it, see results above.
+					failure_reason = "ERROR: Out of memory";
+					goto failure;
+				}
+			}
+			scope.resume();
+			// Kept under the type the function returns, as it always was (print() and serialize() show that type, a uint64 above 2^63 included); get() reads it as an int64 or a double (see OtherNumberToInt64 in scriptdictionary.cpp), which it couldn't before.
+			args->Set("0", ret, ret_type_id);
+			scope.end();
+			if (call_data.exceeded) {
+				failure_reason = "maximum statement count of " + std::to_string(call_data.max_statement_count) + " exceeded";
+				goto failure;
+			}
+		}
 	}
 	unwind.armed = false;
 	if (new_context) g_ScriptEngine->ReturnContext(ctx);
