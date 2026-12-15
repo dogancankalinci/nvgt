@@ -303,6 +303,7 @@ public:
 		char magic[sizeof(BAKED_DATA_MAGIC)];
 		unsigned int header[3];
 		if (!get(magic, sizeof(magic)) || memcmp(magic, BAKED_DATA_MAGIC, sizeof(magic)) || !get(header, sizeof(header)) || header[0] != BAKED_DATA_VERSION) return false;
+		if (header[2] > (data.size() - offset) / sizeof(IPLSphere)) return false; // More spheres than the data holds, as a damaged file's count: refused as other bad data is, rather than a vector of up to 64 GB asked for first, which threw.
 		vector<IPLSphere> spheres(header[2]);
 		unsigned long long size = 0;
 		if ((header[2] && !get(spheres.data(), spheres.size() * sizeof(IPLSphere))) || !get(&size, sizeof(size)) || offset + size != data.size()) return false;
