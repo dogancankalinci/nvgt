@@ -12,4 +12,5 @@ Set how fast a listener is moving.
 * const vector&in velocity: the velocity (2).
 
 ## Remarks:
+A listener index the engine doesn't have, or a velocity with a value that isn't a finite number, is ignored, the listener keeping its velocity, and SOUNDSYSTEM_LAST_ERROR is set to AUDIO_ERROR_STATE_INVALID_ARGS.
 This is used to work out how the pitch of sounds is shifted by the Doppler effect, and is not otherwise calculated for you.

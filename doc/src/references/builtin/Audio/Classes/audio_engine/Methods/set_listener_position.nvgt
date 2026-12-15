@@ -9,6 +9,7 @@
 		* float z: the new z coordinate (1).
 		* const vector&in position: the new position (2).
 	## Remarks:
+	A listener index the engine doesn't have, or a position with a value that isn't a finite number, is ignored, the listener keeping its position, and SOUNDSYSTEM_LAST_ERROR is set to AUDIO_ERROR_STATE_INVALID_ARGS.
 		Call this whenever the player moves so that 3D sounds are heard from where they are. The position of a listener is measured in the same units as the positions of sounds.
 */
 

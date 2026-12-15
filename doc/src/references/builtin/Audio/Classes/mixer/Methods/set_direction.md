@@ -9,4 +9,5 @@ Set the direction that the mixer faces, which its cone is pointed in.
 * const vector&in direction (2): the direction.
 
 ## Remarks:
+A direction with a value that is NaN, or of no length, is refused with AUDIO_ERROR_STATE_INVALID_ARGS, the mixer keeping its direction; infinite values are taken, as only the cone reads the direction.
 This only matters once a cone has been set with `set_cone()`, as a mixer is otherwise heard the same way in every direction.

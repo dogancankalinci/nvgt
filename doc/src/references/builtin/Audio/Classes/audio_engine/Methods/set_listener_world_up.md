@@ -12,4 +12,5 @@ Set which way is up for a listener.
 * const vector&in world_up: the up direction (2).
 
 ## Remarks:
+A listener index the engine doesn't have, or a up vector with a value that isn't a finite number, is ignored, the listener keeping its up vector, and SOUNDSYSTEM_LAST_ERROR is set to AUDIO_ERROR_STATE_INVALID_ARGS. A direction or up vector of no length is refused the same way.
 The default is `(0, 0, 1)`, with z up as everywhere in NVGT. Together with the listener's direction this decides which side is left and which is right.
