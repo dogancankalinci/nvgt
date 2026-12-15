@@ -2195,27 +2195,78 @@ void CScriptArray::Sort(asUINT startAt, asUINT count, bool asc)
 		// frozen in. It is stable as that was, so elements comparing equal (0 and -0, say) keep their order, and like it, it reads and
 		// writes only inside the range whatever the comparisons answer (NaN). The values are numbers, bools or enums, which no script code
 		// copies or compares.
+		// ALTERED: the insertion sort's results are kept where the comparisons aren't a strict weak ordering, as with NaN, which compares
+		// false with every value: no element was moved past a NaN, so each NaN stayed where it was and only the elements between two of
+		// them were sorted ([3, NaN, 1, 2] gave [3, NaN, 1, 2]). Those runs are sorted one by one here; with no NaN the whole range is one
+		// run, and the stable sort of a strict weak ordering is the one order there is, which the insertion sort gave too.
 		size_t n = size_t(end - start), es = size_t(elementSize);
-		std::vector<asBYTE> items(n * es), merged(n * es);
-		memcpy(items.data(), GetArrayItemPointer(start), n * es);
-		for( size_t width = 1; width < n; width *= 2 )
+		std::vector<asBYTE> items, merged;
+		try
 		{
-			for( size_t lo = 0; lo < n; lo += 2 * width )
+			items.resize(n * es);
+			merged.resize(n * es);
+		}
+		catch( const std::bad_alloc & )
+		{
+			// ALTERED: with no memory for the merge, the insertion sort in place, as before, which needs none (it was slow, not refused)
+			asBYTE tmp[16];
+			for( int i = start + 1; i < end; i++ )
 			{
-				size_t mid = lo + width < n ? lo + width : n;
-				size_t hi = lo + 2 * width < n ? lo + 2 * width : n;
-				size_t i = lo, j = mid, k = lo;
-				while( i < mid && j < hi )
+				Copy(tmp, GetArrayItemPointer(i));
+				int j = i - 1;
+				while( j >= start && Less(GetDataPointer(tmp), At(j), asc) )
 				{
-					bool takeRight = Less(&items[j * es], &items[i * es], asc);
-					memcpy(&merged[k++ * es], takeRight ? &items[j++ * es] : &items[i++ * es], es);
+					Copy(GetArrayItemPointer(j + 1), GetArrayItemPointer(j));
+					j--;
 				}
-				if( i < mid )
-					memcpy(&merged[k * es], &items[i * es], (mid - i) * es), k += mid - i;
-				if( j < hi )
-					memcpy(&merged[k * es], &items[j * es], (hi - j) * es);
+				Copy(GetArrayItemPointer(j + 1), tmp);
 			}
-			items.swap(merged);
+			return;
+		}
+		memcpy(items.data(), GetArrayItemPointer(start), n * es);
+		auto isNaN = [&](size_t k) -> bool
+		{
+			if( subTypeId == asTYPEID_FLOAT )
+			{
+				float f;
+				memcpy(&f, &items[k * es], sizeof(f));
+				return f != f;
+			}
+			if( subTypeId == asTYPEID_DOUBLE )
+			{
+				double d;
+				memcpy(&d, &items[k * es], sizeof(d));
+				return d != d;
+			}
+			return false;
+		};
+		size_t runStart = 0;
+		for( size_t r = 0; r <= n; r++ )
+		{
+			if( r < n && !isNaN(r) )
+				continue;
+			// Elements runStart to r (a NaN or the end) are a run
+			size_t base = runStart, len = r - runStart;
+			runStart = r + 1;
+			for( size_t width = 1; width < len; width *= 2 )
+			{
+				for( size_t lo = 0; lo < len; lo += 2 * width )
+				{
+					size_t mid = lo + width < len ? lo + width : len;
+					size_t hi = lo + 2 * width < len ? lo + 2 * width : len;
+					size_t i = lo, j = mid, k = lo;
+					while( i < mid && j < hi )
+					{
+						bool takeRight = Less(&items[(base + j) * es], &items[(base + i) * es], asc);
+						memcpy(&merged[(base + k++) * es], takeRight ? &items[(base + j++) * es] : &items[(base + i++) * es], es);
+					}
+					if( i < mid )
+						memcpy(&merged[(base + k) * es], &items[(base + i) * es], (mid - i) * es), k += mid - i;
+					if( j < hi )
+						memcpy(&merged[(base + k) * es], &items[(base + j) * es], (hi - j) * es);
+				}
+				memcpy(&items[base * es], &merged[base * es], len * es);
+			}
 		}
 		memcpy(GetArrayItemPointer(start), items.data(), n * es);
 	}
