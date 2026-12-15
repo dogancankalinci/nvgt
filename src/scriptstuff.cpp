@@ -732,10 +732,17 @@ CScriptDictionary* script_function_call(asIScriptFunction* func, CScriptDictiona
 							} else out_args.emplace_back(p, obj, value_type_id);
 						}
 					} else {
-						// An object passed by value is copied from the dictionary's object (or the object of its handle), and copying a script class runs its code (a copy constructor or opAssign), which can empty the dictionary: the object being copied was freed under the copy. It is held until the call is over. A handle parameter gets a reference at once.
+						// An object passed by value is copied from the dictionary's object (or the object of its handle), and copying a script class runs its code (a copy constructor or opAssign), which can empty the dictionary: the object being copied was freed under the copy. It is held while it is copied and let go of once the copy is made, as the function has a copy of its own: the dictionary's object then lives as long as the dictionary keeps it, as it always did. Held until the call was over, one the function deleted from args (reaching it through a global or a handle) was destroyed only after the function had returned, not when it was deleted. A handle parameter gets a reference at once.
+						struct copy_source_hold {
+							void* obj;
+							asITypeInfo* type;
+							~copy_source_hold() {
+								if (obj) g_ScriptEngine->ReleaseScriptObject(obj, type);
+							}
+						} source_hold{nullptr, value_type};
 						if (!(arg_type_id & asTYPEID_OBJHANDLE) && obj && call_can_hold(value_type)) {
 							g_ScriptEngine->AddRefScriptObject(obj, value_type);
-							made_objects.emplace_back(obj, value_type);
+							source_hold.obj = obj;
 						}
 						int set_result = ctx->SetArgObject(p, obj);
 						// SetArgObject() leaves the argument null when the copy fails (the copy constructor of a script class raised an exception, which is lost), and the function ran with a null object while the call reported no error.
