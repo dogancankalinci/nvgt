@@ -2285,10 +2285,10 @@ void CScriptArray::Sort(asIScriptFunction *func, asUINT startAt, asUINT count)
 	if (end > buffer->numElements)
 		end = buffer->numElements;
 
-	// ALTERED: a start at the end of the array is an empty range, as the count is cut to the elements there are: sort(callback) of an
-	// empty array (start 0, every element) raised "Index out of bounds", while sort_ascending() of one does nothing. Only a start past
-	// the end is out of bounds.
-	if (start > buffer->numElements)
+	// ALTERED: an empty array has nothing to sort: sort(callback) of one (start 0, every element) raised "Index out of bounds", while
+	// sort_ascending() of one does nothing. A start at the end of an array that has elements is out of bounds as before, as it is for
+	// sort_ascending() and sort_descending().
+	if (start > buffer->numElements || (start == buffer->numElements && start > 0))
 	{
 		asIScriptContext *ctx = asGetActiveContext();
 
