@@ -14,7 +14,7 @@ Play a sound and return a slot. This method has many parameters that can be cust
 * bool looping: should the sound play continuously?
 * double offset: the number of milliseconds for the sound to start playing at.
 * float start_pan: the pan of the sound. -100 is left, 0 is middle, and 100 is right.
-* float start_volume: the volume of the sound. 0 is maximum and -100 is silent.
+* float start_volume: the volume of the sound in decibels. 0 is unchanged, -100 is silent, and a value above 0 boosts the sound, up to +100 on the default engine.
 * float start_pitch: the pitch of the sound.
 * bool persistent = false: should the sound be kept, rather than cleaned up, once it has finished playing?
 * mixer@ mix = null: the mixer to attach to this sound.
