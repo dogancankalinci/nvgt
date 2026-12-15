@@ -142,13 +142,30 @@ public:
 		}
 		[replaced release];
 	}
-	// Lists the installed voices again, as voices can be downloaded or removed while the program runs.
+	// Lists the installed voices again, as voices can be downloaded or removed while the program runs. Voices still installed keep the places, and so the numbers, they had, matched by identifier: speechVoices' order isn't documented, so that listed as it gives them, installing or removing one voice could renumber the others, and a number a script had read named another voice. New voices go after them.
 	void refreshVoices() {
 		@autoreleasepool {
 			listedChanges = g_apple_voices_changes;
-			NSArray<AVSpeechSynthesisVoice *> *listed = [[AVSpeechSynthesisVoice speechVoices] retain];
+			NSArray<AVSpeechSynthesisVoice *> *fresh = [AVSpeechSynthesisVoice speechVoices];
+			NSMutableArray<AVSpeechSynthesisVoice *> *ordered = [[NSMutableArray alloc] initWithCapacity:fresh.count];
+			NSMutableDictionary<NSString *, AVSpeechSynthesisVoice *> *byIdentifier = [NSMutableDictionary dictionaryWithCapacity:fresh.count];
+			for (AVSpeechSynthesisVoice *voice in fresh)
+				if (voice.identifier) byIdentifier[voice.identifier] = voice;
+			for (AVSpeechSynthesisVoice *voice in voices) {
+				AVSpeechSynthesisVoice *now = voice.identifier ? byIdentifier[voice.identifier] : nil;
+				if (!now) continue;
+				[ordered addObject:now];
+				[byIdentifier removeObjectForKey:voice.identifier];
+			}
+			for (AVSpeechSynthesisVoice *voice in fresh) {
+				if (!voice.identifier) [ordered addObject:voice];
+				else if (byIdentifier[voice.identifier]) {
+					[ordered addObject:voice];
+					[byIdentifier removeObjectForKey:voice.identifier];
+				}
+			}
 			[voices release];
-			voices = listed;
+			voices = ordered; // Owned, as the retained list before.
 		}
 	}
 	void setDelegate() {

@@ -933,11 +933,24 @@ public class TTS {
 			listingMissed = true;
 			if (availableVoices != null) return;
 		}
-		availableVoices = listed;
+		availableVoices = keepOrder(availableVoices, listed);
 		// The voice the user's settings selected, and one the script chose, are listed even when the filter above would drop them (a network voice, for instance), so that the current voice can always be reported and a chosen one isn't taken as removed. Only while the engine still has them installed, though: a voice deleted in the engine's settings has left it, or stays listed by it as not installed, and can't be spoken with until it is downloaded again, so it counts as removed, whichever of the two it is.
 		Voice settingsVoice = defaultVoice, chosen = chosenVoice;
 		if (settingsVoice != null && (engineVoices == null || isInstalled(engineVoices.get(settingsVoice.getName())))) listVoice(settingsVoice);
 		if (chosen != null && engineVoices != null && isInstalled(engineVoices.get(chosen.getName()))) listVoice(chosen);
+	}
+	// Voices still installed keep the places, and so the numbers, they had: the list was taken once at bind before, and listed anew it came in getVoices()'s order, a HashSet's, so that installing or removing one voice could renumber the others, and a number a script had read named another voice. New voices go after them, in the engine's order.
+	private static List<Voice> keepOrder(List<Voice> previous, List<Voice> listed) {
+		if (previous == null || previous.isEmpty()) return listed;
+		java.util.Map<String, Voice> byName = new java.util.LinkedHashMap<>();
+		for (Voice voice : listed) byName.put(voice.getName(), voice);
+		List<Voice> ordered = new ArrayList<>(listed.size());
+		for (Voice voice : previous) {
+			Voice now = byName.remove(voice.getName());
+			if (now != null) ordered.add(now);
+		}
+		ordered.addAll(byName.values());
+		return ordered;
 	}
 	private static boolean isInstalled(Voice voice) {
 		try {
