@@ -1463,10 +1463,8 @@ public:
 	bool get_listener_enabled(unsigned int index) const override { return has_listener(index) && ma_engine_listener_is_enabled(&*engine, index); }
 	sound* play(const string& path, const vector3& position, float volume, float pan, float pitch, mixer* mix, const pack_interface* pack_file, bool autoplay) override {
 		garbage_collect_inline_sounds();
-		if (mix && mix->get_engine() != this) { // Another engine's mixer, which set_mixer() refuses: the sound played on the default mixer instead, returned as if placed as asked. Refused before anything loads.
-			g_soundsystem_last_error = MA_INVALID_ARGS;
-			return nullptr;
-		}
+		const bool foreign_mixer = mix && mix->get_engine() != this; // Another engine's mixer, which set_mixer() refuses: the sound plays without it, as it always did, and is returned with the refusal kept, as a refused setter's is below.
+		if (foreign_mixer) mix = nullptr;
 		sound* snd = new_sound();
 		if (!snd) return nullptr;
 		try { // A load can throw, as for a pack open for writing: the sound is let go of, rather than left holding its engine, and the default mixer, for good.
@@ -1474,7 +1472,7 @@ public:
 				snd->release();
 				return nullptr;
 			}
-			g_soundsystem_last_error = MA_SUCCESS; // For the setters, void, which set it only to refuse.
+			g_soundsystem_last_error = foreign_mixer? MA_INVALID_ARGS : MA_SUCCESS; // For the setters, void, which set it only to refuse.
 			if (position.GetX() != FLT_MAX || position.GetY() != FLT_MAX || position.GetZ() != FLT_MAX) {
 				snd->set_position_3d_vector(position);
 				if (g_soundsystem_last_error == MA_TOO_BIG) { // The graph too deep for the sound's panner and attenuator: refused as a load that doesn't fit is, rather than played centred at full volume however far it was meant to be.
