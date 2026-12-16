@@ -183,6 +183,8 @@ public:
 		return count;
 	}
 	void add_probe(const vector3& position, float radius) {
+		if (!finite_vector(position) || std::isnan(radius)) return; // A probe nowhere, which was baked and saved with the rest, or of no radius, as generate_probes() refuses them; an infinite radius, a probe whose influence reaches everywhere, is taken.
+		auto l = script_lock();
 		core->wait_until_idle();
 		core->probe_spheres.push_back({{position.GetX(), position.GetY(), position.GetZ()}, max(0.01f, radius)});
 		core->rebuild_probes();
