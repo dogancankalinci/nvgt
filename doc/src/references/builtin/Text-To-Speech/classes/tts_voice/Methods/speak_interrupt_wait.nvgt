@@ -6,7 +6,7 @@
 	## Returns:
 		bool: true if speech was successful, false otherwise.
 	## Remarks:
-		This is the same as calling speak_wait with interrupt set to true. Empty text speaks and interrupts nothing and returns false; use stop to silence the voice.
+		This is the same as calling speak_wait with interrupt set to true. Empty text speaks and interrupts nothing and returns false, except with Apple's voices (macOS and iOS), where it silences the voice and returns true; use stop to silence the voice.
 */
 
 // Example:

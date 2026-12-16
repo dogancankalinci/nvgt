@@ -6,7 +6,7 @@
 	## Returns:
 		bool: true if the speech was generated successfully, false otherwise.
 	## Remarks:
-		Empty text speaks and interrupts nothing and returns false; use stop to silence the voice.
+		Empty text speaks and interrupts nothing and returns false, except with Apple's voices (macOS and iOS), where it silences the voice and returns true; use stop to silence the voice.
 */
 
 // Example:

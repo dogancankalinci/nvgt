@@ -226,10 +226,14 @@ public:
 	void interruptSpeech() {
 		if (waitState->queued.exchange(nullptr) || synth.isSpeaking) [synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
 	}
-	// Speech starts asynchronously, so the synthesizer can still report that it isn't speaking when this returns. Empty text neither speaks nor interrupts anything, as on the other platforms.
+	// Speech starts asynchronously, so the synthesizer can still report that it isn't speaking when this returns.
 	// Nothing drains autorelease pools around the script, so every Objective-C call made for it runs in a pool of its own.
 	bool speak(const std::string& text, bool interrupt) {
-		if (text.empty()) return false;
+		if (text.empty()) { // Speaks nothing; interrupting still silences the voice, as it always did here, which a script can use to stop its speech.
+			if (!interrupt) return false;
+			@autoreleasepool { interruptSpeech(); }
+			return true;
+		}
 		@autoreleasepool {
 			if (interrupt) interruptSpeech();
 			NSString *nstext = [NSString stringWithUTF8String:text.c_str()];
@@ -243,7 +247,11 @@ public:
 	}
 	// Waits for the end of its own utterance, which the delegate reports. Speech can start seconds after it is queued, and some iOS versions report no cancellation, so the wait also ends once the synthesizer stops after it was seen speaking, or when it hasn't started in ten seconds.
 	bool speakWait(const std::string& text, bool interrupt) {
-		if (text.empty()) return false;
+		if (text.empty()) { // As speak().
+			if (!interrupt) return false;
+			@autoreleasepool { interruptSpeech(); }
+			return true;
+		}
 		AVSpeechUtterance *utterance;
 		@autoreleasepool {
 			if (interrupt) interruptSpeech();
