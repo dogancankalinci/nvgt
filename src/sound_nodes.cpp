@@ -1024,7 +1024,8 @@ public:
 	}
 	void reset() override { verb.reset(); }
 	float get_tail_length() const override { return verb.get_tail_length(); }
-	#define FDN_REVERB_PROPERTY(type, name, setter, getter) void set_##name(type value) override { if (finite_node_values({(double)value})) verb.setter(value); } type get_##name() const override { return verb.getter(); }
+	// Any value, as it always was: microsynthiser holds each in its range, NaN at its minimum and an infinity at its end.
+	#define FDN_REVERB_PROPERTY(type, name, setter, getter) void set_##name(type value) override { verb.setter(value); } type get_##name() const override { return verb.getter(); }
 	FDN_REVERB_PROPERTY(float, wet, set_wet, get_wet)
 	FDN_REVERB_PROPERTY(float, dry, set_dry, get_dry)
 	FDN_REVERB_PROPERTY(float, width, set_width, get_width)
