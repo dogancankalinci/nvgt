@@ -1,4 +1,4 @@
 # pan_step
-The pan step size, the sound's final pan or position in HRTF is calculated by multiplying the player's distance from the sound by this value. Default is 1.0.
+How strongly the direction of a sound from the listener changes its volume: it becomes each sound's `directional_attenuation_factor` (see `mixer::directional_attenuation_factor`); where a sound is panned follows its position. Default is 1.0.
 
 `float sound_pool::pan_step;`
