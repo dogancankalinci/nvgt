@@ -11,4 +11,4 @@ Limit the source to a part of its audio, so that it behaves as though that part 
 bool: true if the range was set.
 
 ## Remarks:
-This lets one file hold several sounds, each played by limiting a source to its part.
+This lets one file hold several sounds, each played by limiting a source to its part. A new range resets the loop point, which is counted from the range's start: set it again with `set_loop_point()` after changing the range.
