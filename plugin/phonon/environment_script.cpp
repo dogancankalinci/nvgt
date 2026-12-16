@@ -32,17 +32,24 @@ public:
 	void update_attachment(reverb3d* verb, audio_node* attachment, const audio_spatialization_parameters& params) override { if (environment_source* s = environment_source::from_node(attachment)) s->update_position(params); }
 };
 
-static asITypeInfo* g_script_sound_type = nullptr, *g_script_mixer_type = nullptr; // Set once sound_environment is registered (see RegisterSoundEnvironment()).
+static asITypeInfo* g_script_sound_type = nullptr, *g_script_mixer_type = nullptr, *g_script_reverb3d_type = nullptr; // Set once sound_environment is registered (see RegisterSoundEnvironment()).
 // A sound's or mixer's method called as a script calls it, through NVGT's registration of it, which holds the node's lock for scripts' calls (api_call() in NVGT's sound.cpp) and, on an audio thread, refuses when it can't have it in time: called directly, it ran beside another thread's close() or load() of the same sound, which free and replace what it reads, and blocked a processing callback behind them. -1 where it can't be called so, outside a script call or where the method isn't found, for the caller to call it directly as before; 0 where the call failed; 1 once take() had its result.
+template <class set_args, class take_result> static int call_on_type(void* object, asITypeInfo* type, const char* name, set_args args, take_result take);
 template <class set_args, class take_result> static int call_as_script(mixer* m, const char* name, set_args args, take_result take) {
 	asIScriptContext* ctx = asGetActiveContext();
 	if (!ctx) return -1;
 	sound* snd = dynamic_cast<sound*>(m);
 	asITypeInfo* type = snd ? g_script_sound_type : g_script_mixer_type; // The types attach() was registered with: looked up by name, the default namespace's could be legacy_sound's, or none, under #pragma namespace.
 	if (!type) type = ctx->GetEngine()->GetTypeInfoByName(snd ? "sound" : "mixer");
+	return call_on_type(snd ? static_cast<void*>(snd) : static_cast<void*>(m), type, name, args, take);
+}
+// A method of a registered type called on object as a script calls it; -1 if it can't be called.
+template <class set_args, class take_result> static int call_on_type(void* object, asITypeInfo* type, const char* name, set_args args, take_result take) {
+	asIScriptContext* ctx = asGetActiveContext();
+	if (!ctx) return -1;
 	asIScriptFunction* method = type ? type->GetMethodByName(name) : nullptr;
 	if (!method || ctx->PushState() < 0) return -1;
-	const int r = ctx->Prepare(method) >= 0 && ctx->SetObject(snd ? static_cast<void*>(snd) : static_cast<void*>(m)) >= 0 && args(ctx) ? ctx->Execute() : -1;
+	const int r = ctx->Prepare(method) >= 0 && ctx->SetObject(object) >= 0 && args(ctx) ? ctx->Execute() : -1;
 	const bool done = r == asEXECUTION_FINISHED;
 	if (done) take(ctx);
 	// An exception of the method (it ran out of memory) and an abort that came with one are passed on to the script that called, as
@@ -348,7 +355,12 @@ public:
 	}
 	reverb3d* get_reverb3d() const { return verb; }
 	audio_engine* get_engine() const { return core->engine; }
-	mixer* get_output_mixer() const { return verb->get_mixer(); }
+	// With a reference of its own, taken as a script reads reverb3d.mixer, under the lock the mixer is changed under: read bare, another thread's set_output_mixer() could let it go before AngelScript added its reference.
+	mixer* get_output_mixer() const {
+		mixer* m = nullptr;
+		if (call_on_type(verb, g_script_reverb3d_type, "get_mixer", [](asIScriptContext*) { return true; }, [&](asIScriptContext* c) { if ((m = static_cast<mixer*>(c->GetReturnObject()))) m->duplicate(); }) < 0 && (m = verb->get_mixer())) m->duplicate();
+		return m;
+	}
 	void set_output_mixer(mixer* m) { verb->set_mixer(m); }
 	unsigned int get_reflection_simulations() const { return core->reflection_runs; }
 	bool get_simulating_reflections() const { return core->worker_busy; }
@@ -478,7 +490,7 @@ void RegisterSoundEnvironment(asIScriptEngine* engine) {
 	engine->RegisterObjectMethod("sound_environment", "float get_pathing_simulation_time() const property", asMETHOD(phonon_environment, get_pathing_simulation_time), asCALL_THISCALL);
 	engine->RegisterObjectMethod("sound_environment", "reverb3d@+ get_reverb3d() const property", asMETHOD(phonon_environment, get_reverb3d), asCALL_THISCALL);
 	engine->RegisterObjectMethod("sound_environment", "audio_engine@+ get_engine() const property", asMETHOD(phonon_environment, get_engine), asCALL_THISCALL);
-	engine->RegisterObjectMethod("sound_environment", "mixer@+ get_output_mixer() const property", asMETHOD(phonon_environment, get_output_mixer), asCALL_THISCALL);
+	engine->RegisterObjectMethod("sound_environment", "mixer@ get_output_mixer() const property", asMETHOD(phonon_environment, get_output_mixer), asCALL_THISCALL);
 	engine->RegisterObjectMethod("sound_environment", "void set_output_mixer(mixer@+ mix) property", asMETHOD(phonon_environment, set_output_mixer), asCALL_THISCALL);
 	engine->RegisterObjectMethod("sound_environment", "uint get_reflection_simulations() const property", asMETHOD(phonon_environment, get_reflection_simulations), asCALL_THISCALL);
 	engine->RegisterObjectMethod("sound_environment", "bool get_simulating_reflections() const property", asMETHOD(phonon_environment, get_simulating_reflections), asCALL_THISCALL);
@@ -517,6 +529,7 @@ void RegisterSoundEnvironment(asIScriptEngine* engine) {
 		for (asUINT i = 0; i < environment->GetMethodCount(); i++) {
 			asIScriptFunction* method = environment->GetMethodByIndex(i);
 			int type_id = 0;
+			if (method && std::string(method->GetName()) == "get_reverb3d") g_script_reverb3d_type = engine->GetTypeInfoById(method->GetReturnTypeId() & ~(asTYPEID_OBJHANDLE | asTYPEID_HANDLETOCONST)); // As registered, in whichever namespace.
 			if (!method || std::string(method->GetName()) != "attach" || method->GetParamCount() != 1 || method->GetParam(0, &type_id) < 0) continue;
 			asITypeInfo* type = engine->GetTypeInfoById(type_id & ~(asTYPEID_OBJHANDLE | asTYPEID_HANDLETOCONST));
 			if (!type) continue;
