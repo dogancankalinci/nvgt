@@ -10,4 +10,4 @@ Make the mixer directional, so that it is quieter when it faces away from the li
 
 ## Remarks:
 A cone suits things that send sound in one direction, such as a loudspeaker, a person talking or the exhaust of a car. The angles are the whole width of the cone, so an inner angle of pi is a half circle facing the mixer's direction. The default cone has both angles at a full circle, which means no cone. Point it with `set_direction()`.
-Angles that aren't finite numbers, a negative gain or a gain above 100000 are ignored, leaving the cone as it was, with SOUNDSYSTEM_LAST_ERROR set to AUDIO_ERROR_STATE_INVALID_ARGS.
+An angle that is NaN, an inner angle of minus infinity, a negative gain or a gain above 100000 are ignored, leaving the cone as it was, with SOUNDSYSTEM_LAST_ERROR set to AUDIO_ERROR_STATE_INVALID_ARGS; other infinite angles are taken.

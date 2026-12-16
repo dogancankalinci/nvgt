@@ -10,4 +10,4 @@ Make a listener hear sounds differently depending on where they come from, as if
 * float outer_gain: the volume of sounds outside the outer cone, as a linear gain where 1 is full volume, up to 100000 (+100 dB).
 
 ## Remarks:
-Angles that aren't finite numbers, a negative gain, a gain above 100000 or a listener the engine doesn't have are ignored, leaving the cone as it was, with SOUNDSYSTEM_LAST_ERROR set to AUDIO_ERROR_STATE_INVALID_ARGS.
+An angle that is NaN, an inner angle of minus infinity, a negative gain, a gain above 100000 or a listener the engine doesn't have are ignored, leaving the cone as it was, with SOUNDSYSTEM_LAST_ERROR set to AUDIO_ERROR_STATE_INVALID_ARGS; other infinite angles are taken.
