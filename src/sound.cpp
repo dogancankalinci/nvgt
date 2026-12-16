@@ -5262,12 +5262,7 @@ public:
 			g_soundsystem_last_error = MA_INVALID_ARGS;
 			return;
 		}
-		const float squared = x * x + y * y + z * z;
-		if (!(squared > 0)) { // No direction, which put the sound at its cone's outer gain wherever the listener was: refused as a listener's is.
-			g_soundsystem_last_error = MA_INVALID_ARGS;
-			return;
-		}
-		return ma_sound_set_direction(&*snd, x, y, z);
+		return ma_sound_set_direction(&*snd, x, y, z); // No direction, (0, 0, 0), is taken as it always was: the cone, which alone reads it, gives the outer gain wherever the listener is (see get_cone_volume()).
 	}
 	void set_direction_vector(const vector3& direction) override { set_direction(direction.GetX(), direction.GetY(), direction.GetZ()); }
 	vector3 get_direction() const override {
