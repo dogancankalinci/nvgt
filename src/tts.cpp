@@ -388,18 +388,9 @@ public:
 		block->gain_db = gain > 0? 20 * log10f(gain) : -200; // So the quiet starts and ends of speech made quieter aren't trimmed off as silence.
 		return block;
 	}
-	static bool silent(const short *data, int samples) {
-		for (int i = 0; i < samples * 2; i++) if (data[i]) return false;
-		return true;
-	}
-	// The volume on the synthesizer's decibel scale, where 60 is its normal level: lower settings are quieter down to 0, which is silence, and higher ones louder as far as the loudest sample allows without clipping. Gives the gain applied.
+	// The volume on the synthesizer's decibel scale, where 60 is its normal level: lower settings are quieter down to 0, which is silence, and higher ones give that normal level, as every volume did before lower ones were applied. Gives the gain applied.
 	float apply_volume(short *data, int count) {
-		float gain = volume <= 0? 0 : powf(10.0f, (volume - 60) / 20);
-		if (gain > 1) {
-			int peak = 1;
-			for (int i = 0; i < count; i++) peak = max(peak, abs((int)data[i]));
-			gain = min(gain, 32767.0f / peak);
-		}
+		float gain = volume <= 0? 0 : min(1.0f, powf(10.0f, (volume - 60) / 20));
 		if (gain == 1) return gain;
 		for (int i = 0; i < count; i++) data[i] = (short)clamp(lrintf(data[i] * gain), -32767L, 32767L);
 		return gain;
