@@ -7033,11 +7033,7 @@ public:
 		if (audio_engine_impl::on_audio_thread()) return (g_soundsystem_last_error = MA_INVALID_OPERATION) == MA_SUCCESS; // Starting or stopping the capture device waits for its thread, holding the audio thread up, as set_device() is refused there for.
 		std::unique_lock<std::mutex> lock = lock_device();
 		if (!lock) return false;
-		if (state == ma_node_state_started && !capture_device) { // Nothing to record from, as after set_device() could open no device.
-			g_soundsystem_last_error = MA_INVALID_OPERATION;
-			return false;
-		}
-		if (state == ma_node_state_started || state == ma_node_state_stopped) wants_recording = state == ma_node_state_started;
+		if (state == ma_node_state_started || state == ma_node_state_stopped) wants_recording = state == ma_node_state_started; // Kept with no device too, as it always was: started then, the microphone records once set_device() opens one (7e7114f2 refused the start and left it stopped).
 		// A microphone started again drops what it recorded before it stopped, through its reader (see pcm_queue), before its node is read again; one already recording keeps its queue.
 		if (capture_device && state == ma_node_state_started && !ma_device_is_started(&*capture_device)) discard_queued();
 		bool ret = audio_node_impl::set_state(state);
