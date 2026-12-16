@@ -185,7 +185,7 @@ public:
 	void apply(AVSpeechUtterance* utterance, bool withVolume = true) const {
 		if (rateSet) utterance.rate = rate;
 		if (volumeSet && withVolume) utterance.volume = volume;
-		if (pitchSet) utterance.pitchMultiplier = pitch;
+		if (pitchSet) utterance.pitchMultiplier = std::clamp(pitch, 0.5f, 2.0f); // The range Apple documents, which it held the multiplier to itself; pitch keeps the value set, as read back.
 		AVSpeechSynthesisVoice* voice;
 		{
 			std::lock_guard<std::mutex> lock(currentVoiceLock);
@@ -478,7 +478,7 @@ tts_pcm_generation_state AVTTSVoice::get_pcm_generation_state() { return !runnin
 bool AVTTSVoice::stop() { return impl ? impl->stopSpeech() : false; }
 
 bool AVTTSVoice::get_rate_range(float& minimum, float& midpoint, float& maximum) { minimum = AVSpeechUtteranceMinimumSpeechRate; midpoint = AVSpeechUtteranceDefaultSpeechRate; maximum = AVSpeechUtteranceMaximumSpeechRate; return true; }
-bool AVTTSVoice::get_pitch_range(float& minimum, float& midpoint, float& maximum) { minimum = 0.5; midpoint = 1; maximum = 2; return true; } // The range Apple documents for pitchMultiplier.
+bool AVTTSVoice::get_pitch_range(float& minimum, float& midpoint, float& maximum) { minimum = 0.2; midpoint = 1; maximum = 4; return true; } // As it always was, so that every pitch between keeps the sound it had; apply() keeps pitchMultiplier within the 0.5 to 2 Apple documents, as Apple itself held it.
 bool AVTTSVoice::get_volume_range(float& minimum, float& midpoint, float& maximum) { minimum = 0; midpoint = 0.5; maximum = 1; return true; }
 
 int AVTTSVoice::get_voice_count() {
