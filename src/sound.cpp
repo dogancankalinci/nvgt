@@ -1321,19 +1321,13 @@ public:
 	}
 	int get_channels() const override { return engine ? ma_engine_get_channels(&*engine) : 0; }
 	int get_sample_rate() const override { return engine ? ma_engine_get_sample_rate(&*engine) : 0; }
-	// The engine's node is read only by an engine it is mixed into: on one that isn't, its state changed nothing while it read back as set, the engine playing on. Refused there, but for what a node that plays has, which an engine stopped while mixed in, or given a time to start or stop then, is set back to: started, starting at 0 and stopping never. start() and stop() are what start and stop it.
+	// The engine's node is read only by an engine it is mixed into: on one that isn't, its state, the time it is given to start or stop and its output bus volume are kept, as they always were, and take effect once it is mixed into another, so that it can be set up before it is attached; start() and stop() run its device.
 	bool set_state(ma_node_state state) override {
 		if (state != ma_node_state_started && state != ma_node_state_stopped) return (g_soundsystem_last_error = MA_INVALID_ARGS) == MA_SUCCESS; // As MiniAudio refuses it on one mixed in.
-		if (!output_attached() && state != ma_node_state_started) return (g_soundsystem_last_error = MA_INVALID_OPERATION) == MA_SUCCESS;
 		return audio_node_impl::set_state(state);
-	}
-	bool set_output_bus_volume(unsigned int bus, float volume) override {
-		if (!output_attached()) return (g_soundsystem_last_error = MA_INVALID_OPERATION) == MA_SUCCESS; // As set_state(): it changed nothing while it read back as set.
-		return audio_node_impl::set_output_bus_volume(bus, volume);
 	}
 	bool set_state_time(ma_node_state state, unsigned long long time) override {
 		if (state != ma_node_state_started && state != ma_node_state_stopped) return (g_soundsystem_last_error = MA_INVALID_ARGS) == MA_SUCCESS; // As above.
-		if (!output_attached() && time != (state == ma_node_state_started? 0 : ~0ULL)) return (g_soundsystem_last_error = MA_INVALID_OPERATION) == MA_SUCCESS;
 		return audio_node_impl::set_state_time(state, time);
 	}
 	bool start() override {
