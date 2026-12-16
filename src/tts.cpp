@@ -331,12 +331,13 @@ static string tts_fallback_ascii(const string &text) {
 		for (const auto &entry : symbols) if (entry.code == c) { out += entry.words; symbol = true; break; }
 		for (const auto &entry : fractions) if (entry.code == c) { out += !out.empty() && isdigit((unsigned char)out.back())? entry.after_number : entry.alone; symbol = true; break; }
 		if (symbol) continue;
-		if (c == '\'' || c == '`' || c == 0xB4 || c == 0x2BC || c == 0x2018 || c == 0x2019 || c == 0x201A || c == 0x201B || c == 0x2032) {
+		if (c == '`') out += !out.empty() && isalpha((unsigned char)out.back()) && is_letter(next, false)? '\'' : '`'; // Kept as an apostrophe between letters, as in "it`s", which it split; elsewhere the synthesizer names it, "back quote", as it always did.
+		else if (c == '\'' || c == 0xB4 || c == 0x2BC || c == 0x2018 || c == 0x2019 || c == 0x201A || c == 0x201B || c == 0x2032) {
 			// An apostrophe, or an accent typed for one, is kept only between letters, as in "it's": as a quotation mark, outside a word, the synthesizer says "quote".
 			out += !out.empty() && isalpha((unsigned char)out.back()) && is_letter(next, false)? '\'' : ' ';
 		} else if (c < 0x80) {
-			if (c == '[' || c == ']') out += ' '; // The synthesizer reads text in brackets as its own phoneme codes.
-			else if ((c < 0x20 && !isspace((int)c)) || c == 0x7F) out += ' '; // It spells out the word around a control character, naming it.
+			if (c == 0x7F) out += " delete "; // Named, as the synthesizer always named it alone, rather than spelling out the word around it.
+			else if (c < 0x20 && !isspace((int)c)) out += ' '; // It spells out the word around a control character, naming it.
 			else out += (char)c;
 		} else if (c == 0xD7) out += 'x'; // The multiplication sign, read as "3x4" is.
 		else if (const char *letters = latin_letters(c)) {
@@ -356,6 +357,12 @@ static string tts_fallback_ascii(const string &text) {
 		else if (c == 0x2026) out += "...";
 		else if ((c >= 0x300 && c < 0x370) || c == 0xAD || (c >= 0x200B && c <= 0x200D) || c == 0x2060 || c == 0xFEFF) continue;
 		else out += ' ';
+	}
+	// A '[' with a ']' after it, which the synthesizer read the text between as its own phoneme codes, is named, as it names a lone one, which is kept as it always was, as is every ']'.
+	for (size_t at = out.find('['); at != string::npos; at = out.find('[', at)) {
+		if (out.find(']', at + 1) == string::npos) break;
+		out.replace(at, 1, " open bracket ");
+		at += 14;
 	}
 	return out;
 }
