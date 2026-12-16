@@ -951,6 +951,39 @@ class audio_engine_impl final : public audio_node_impl, public virtual audio_eng
 public:
 	std::shared_ptr<std::atomic<ma_uint64>> time_sets = std::make_shared<std::atomic<ma_uint64>>(0); // Times the script set this engine's time, which voids the blocks its sounds and groups recorded (see held_sound::block_set); shared with them, as they can outlive it.
 	static bool on_audio_thread() { return processing; } // This thread runs a device's data callback, as a processing callback does.
+	// The engine whose device's audio thread mixes this one: itself, or, for an engine without a device, the engine it is mixed into, followed through engines mixed into one another; null for one mixed into nothing, which only a script's read() mixes.
+	audio_engine_impl* mixing_device_engine() {
+		std::lock_guard<std::recursive_mutex> graph_lock(g_node_graph_mutex); // Which output_connections change under.
+		audio_engine_impl* e = this;
+		for (int depth = 0; e && depth < 64; depth++) {
+			if (!(e->get_flags() & audio_engine::NO_DEVICE)) return e;
+			audio_node* next = e->output_connections.empty()? nullptr : e->output_connections[0];
+			e = next? dynamic_cast<audio_engine_impl*>(next->get_engine()) : nullptr;
+		}
+		return nullptr;
+	}
+	// Whether this thread, an audio thread, mixes this engine, which then plays nothing while the thread waits for it: such a wait never ended.
+	bool mixed_on_this_thread() { return processing && mixing_device_engine() == processing; }
+	// Which engine's audio thread each engine's audio thread waits for in play_wait(): a device's thread runs one callback at a time, so one wait each. Two callbacks waiting for each other's engines, which waited for good, are refused rather than started.
+	inline static std::mutex audio_waits_mutex;
+	inline static std::unordered_map<audio_engine_impl*, audio_engine_impl*> audio_waits;
+	// Registers this audio thread's wait for target's audio thread, unless it would close a loop of waits: not on its own engine's, which plays nothing while it waits, nor on one that waits, through others, for this one. False if refused. Nothing on other threads, which no audio thread waits for.
+	static bool begin_audio_wait(audio_engine_impl* target) {
+		if (!processing || !target) return true; // One mixed into nothing is waited for as always: a script's read() mixes it.
+		std::lock_guard<std::mutex> lock(audio_waits_mutex);
+		for (audio_engine_impl* e = target; e; ) {
+			if (e == processing) return false;
+			auto it = audio_waits.find(e);
+			e = it == audio_waits.end()? nullptr : it->second;
+		}
+		audio_waits[processing] = target;
+		return true;
+	}
+	static void end_audio_wait() {
+		if (!processing) return;
+		std::lock_guard<std::mutex> lock(audio_waits_mutex);
+		audio_waits.erase(processing);
+	}
 	static constexpr ma_uint32 no_device_sample_rate = 48000; // That of an engine without a device that was given none.
 	bool meant_to_run() const { return started; } // Started, by the constructor or start(), and not stopped since.
 	engine_flags flags;
@@ -6140,7 +6173,9 @@ public:
 			return false;
 		}
 		// All of it or none where nothing can be waited on for room: on an audio thread (see below), and for a sound not playing, paused or stopped, which nothing reads until play(), or fading out to a pause_fade() stop, after which the rest waited on would be given up. A part queued before giving up the rest left the script unable to tell what was taken, to send the rest again, and play() resuming a paused sound played that part. The audio thread only makes room meanwhile.
-		if ((audio_engine_impl::on_audio_thread() || fade_paused || !(snd && ma_sound_is_playing(&*snd))) && ma_pcm_rb_available_write(&pcm_stream->rb) < size_in_frames) {
+		audio_engine_impl* const own_engine = dynamic_cast<audio_engine_impl*>(get_engine());
+		const bool own_thread = audio_engine_impl::on_audio_thread() && own_engine && own_engine->mixed_on_this_thread(); // An audio thread mixing this sound's engine, which makes no room while it waits; another engine's is waited on as it always was.
+		if ((own_thread || fade_paused || !(snd && ma_sound_is_playing(&*snd))) && ma_pcm_rb_available_write(&pcm_stream->rb) < size_in_frames) {
 			g_soundsystem_last_error = size_in_frames > ma_pcm_rb_get_subbuffer_size(&pcm_stream->rb)? MA_TOO_BIG : MA_BUSY; // More than the whole queue holds, which no later call can take either, to be sent in parts.
 			return false;
 		}
@@ -6157,7 +6192,7 @@ public:
 			if ((g_soundsystem_last_error = ma_pcm_rb_acquire_write(&pcm_stream->rb, &frames_requested, &buffer_ptr)) != MA_SUCCESS || !buffer_ptr) return false;
 			if (!frames_requested) {
 				ma_pcm_rb_commit_write(&pcm_stream->rb, 0);
-				if (audio_engine_impl::on_audio_thread()) { // Not waited on an audio thread, as in a processing callback, which held its engine up for that second, and its own engine, which makes the room, for good.
+				if (own_thread) { // Not waited on the audio thread mixing this sound, which makes the room only once the wait is given up; another engine's audio thread waits, holding its own engine up meanwhile, as it always did.
 					g_soundsystem_last_error = MA_BUSY;
 					return false;
 				}
@@ -6475,7 +6510,7 @@ public:
 		return started_or_undone(mixer_impl::play(reset_loop_state), looping);
 	}
 	bool play_looped() override {
-		if (pcm_stream || datasource_opened && audio_data_source_impl::live_queue(datasource)) return (g_soundsystem_last_error = MA_INVALID_OPERATION) == MA_SUCCESS; // Fed by stream_pcm(), or a ring buffer or microphone it opened, it has no end to loop from, as play_wait() says.
+		if (pcm_stream) return (g_soundsystem_last_error = MA_INVALID_OPERATION) == MA_SUCCESS; // Fed by stream_pcm(), it has no end to loop from, as play_wait() says; one playing a ring buffer or microphone it opened plays, as it always did.
 		if (!on_an_audio_thread()) let_go_of_decoded_wav(); // As play() leaves it there.
 		if (fade_paused && snd) clear_stop_for_restart(true);
 		paused = fade_paused = false;
@@ -6544,28 +6579,40 @@ public:
 		return started;
 	}
 	bool play_wait() override {
-		if (audio_engine_impl::on_audio_thread()) { // Waiting for the sound to be played out on an audio thread, as in a processing callback, waited for good on its own engine's, which plays nothing while it waits, and held another's up for the sound's length.
-			g_soundsystem_last_error = MA_INVALID_OPERATION;
-			return false;
-		}
-		if (pcm_stream || datasource_opened && audio_data_source_impl::live_queue(datasource)) // Fed by stream_pcm(), or a ring buffer or microphone it opened, it has no end to wait for, and play_wait() waited for good.
-			return (g_soundsystem_last_error = MA_INVALID_OPERATION) == MA_SUCCESS;
-		if (!play())
-			return false;
-		while (started_to_play()) // Due to start too, its start scheduled ahead, which get_playing() reads as not playing until then, so play_wait() returned before it played.
-			wait(5);
-		return true;
+		audio_engine_impl* mixing = nullptr;
+		if (!begin_play_wait(mixing)) return false;
+		struct wait_end { ~wait_end() { audio_engine_impl::end_audio_wait(); } } ending;
+		bool refused = false;
+		while (waits_for_end(mixing, refused)) wait(5);
+		return !refused;
 	}
 	// play_wait() in two parts, for the script's, which lets go of the sound's lock while it waits (see sound_play_wait_script()).
-	bool begin_play_wait() {
-		if (audio_engine_impl::on_audio_thread()) {
-			g_soundsystem_last_error = MA_INVALID_OPERATION;
-			return false;
+	// On an audio thread, as in a processing callback, a sound of another engine is waited for as it always was, holding this thread's engine up meanwhile; one its own engine plays, or one mixed into it, which plays nothing while it waits, is refused, as is a wait on an engine whose callback waits for this one, which waited for good. A wait begun is ended with audio_engine_impl::end_audio_wait().
+	bool begin_play_wait(audio_engine_impl*& mixing) {
+		audio_engine_impl* const own = dynamic_cast<audio_engine_impl*>(get_engine());
+		mixing = audio_engine_impl::on_audio_thread() && own? own->mixing_device_engine() : nullptr;
+		if (audio_engine_impl::on_audio_thread() && !audio_engine_impl::begin_audio_wait(mixing)) return (g_soundsystem_last_error = MA_INVALID_OPERATION) == MA_SUCCESS;
+		if (pcm_stream) { // Fed by stream_pcm(), it has no end to wait for; one playing a ring buffer or microphone it opened is played and waited for until another thread stops or pauses it, as it always was.
+			audio_engine_impl::end_audio_wait();
+			return (g_soundsystem_last_error = MA_INVALID_OPERATION) == MA_SUCCESS;
 		}
-		if (pcm_stream || datasource_opened && audio_data_source_impl::live_queue(datasource)) return (g_soundsystem_last_error = MA_INVALID_OPERATION) == MA_SUCCESS;
-		return play();
+		if (play()) return true;
+		audio_engine_impl::end_audio_wait();
+		return false;
 	}
-	bool waits_for_end() { return started_to_play(); }
+	// Whether play_wait() waits on: the sound playing or due to start, its start scheduled ahead, which get_playing() reads as not playing until then, so play_wait() returned before it played. On an audio thread, its engine mixed into this thread's meanwhile, which would never play it, ends the wait refused.
+	bool waits_for_end(audio_engine_impl*& mixing, bool& refused) {
+		if (!started_to_play()) return false;
+		if (!audio_engine_impl::on_audio_thread()) return true;
+		audio_engine_impl* const own = dynamic_cast<audio_engine_impl*>(get_engine());
+		audio_engine_impl* const now = own? own->mixing_device_engine() : nullptr;
+		if (now == mixing) return true;
+		audio_engine_impl::end_audio_wait();
+		if (audio_engine_impl::begin_audio_wait(mixing = now)) return true;
+		refused = true;
+		g_soundsystem_last_error = MA_INVALID_OPERATION;
+		return false;
+	}
 	bool stop() override {
 		if (fade_paused && snd) clear_stop_for_restart(true); // Stopped now, so the pause_fade() stop still to come would stop the sound once it plays again.
 		paused = fade_paused = false;
@@ -7479,18 +7526,21 @@ static bool sound_stream_pcm_script(sound* s, Buffer* buffer, unsigned int sampl
 static bool sound_play_wait_script(sound* s) {
 	sound_impl* impl = dynamic_cast<sound_impl*>(s);
 	if (!impl) return s->play_wait();
+	audio_engine_impl* mixing = nullptr;
 	{
 		mixer_api_lock lock = lock_node_api(s);
-		if (!lock.held || !impl->begin_play_wait()) return false;
+		if (!lock.held || !impl->begin_play_wait(mixing)) return false;
 	}
+	struct wait_end { ~wait_end() { audio_engine_impl::end_audio_wait(); } } ending;
+	bool refused = false;
 	for (;;) {
 		{
 			mixer_api_lock lock = lock_node_api(s);
-			if (!lock.held || !impl->waits_for_end()) break;
+			if (!lock.held || !impl->waits_for_end(mixing, refused)) break;
 		}
 		wait(5);
 	}
-	return true;
+	return !refused;
 }
 static std::string sound_loaded_filename_script(sound* s) { // A copy, made under the sound's lock, which a load on another thread changes.
 	mixer_api_lock lock = lock_node_api(s);
