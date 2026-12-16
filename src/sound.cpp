@@ -6315,8 +6315,7 @@ public:
 				pcm_stream->uninit();
 				pcm_stream.reset();
 			}
-			load_completed.clear(); // As for a sound closed after loading: a load that failed left it set.
-			return nothing_loaded();
+			return nothing_loaded(); // A load that failed left load_complete true, as it was: closing a sound with nothing loaded changes nothing.
 		}
 		let_go_of_spatializer();
 		// Taken out of snd under the lock a listener's move and the audio thread read snd under, so neither reads the sound while it is freed.
