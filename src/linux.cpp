@@ -32,7 +32,6 @@
 #include <stdexcept>
 using namespace std;
 
-#define spd_get_default_address (*spd_get_default_address)
 #define spd_open2 (*spd_open2)
 #define spd_close (*spd_close)
 #define spd_say (*spd_say)
@@ -41,7 +40,6 @@ using namespace std;
 #define spd_set_notification_on (*spd_set_notification_on)
 #define spd_get_language (*spd_get_language)
 #include <speech-dispatcher/libspeechd.h>
-#undef spd_get_default_address
 #undef spd_open2
 #undef spd_close
 #undef spd_say
@@ -61,7 +59,6 @@ static bool load_speechd_library() {
 		} catch (Poco::Exception&) {
 			g_speechd_lib.load("libspeechd.so");
 		}
-		*(void**)&spd_get_default_address = g_speechd_lib.getSymbol("spd_get_default_address");
 		*(void**)&spd_open2 = g_speechd_lib.getSymbol("spd_open2");
 		*(void**)&spd_close = g_speechd_lib.getSymbol("spd_close");
 		*(void**)&spd_say = g_speechd_lib.getSymbol("spd_say");
