@@ -380,4 +380,34 @@ unsigned long long system_running_milliseconds() {
 	return GetTickCount64();
 }
 
+// Windows 8.0 and 7: the Windows Runtime and power notification API sets the stub uses (api-ms-win-core-winrt-l1-1-0.dll,
+// api-ms-win-core-winrt-error-l1-1-1.dll, which first came with Windows 8.1, and api-ms-win-power-base-l1-1-0.dll, mostly
+// through prism's C++/WinRT speech backend and SDL's power notifications) are delay-loaded (SConstruct), so that the loader no
+// longer refuses the whole program on a system that lacks one. A call into one that is missing reaches this hook, which hands back
+// a stand-in that fails the way the real function fails when the feature is unavailable, instead of the delay-load helper raising
+// an exception the program would die of.
+#include <delayimp.h>
+#include <string.h>
+static HRESULT WINAPI nvgt_dl_ro_initialize(int) { return E_NOTIMPL; }
+static void WINAPI nvgt_dl_ro_uninitialize() {}
+static HRESULT WINAPI nvgt_dl_ro_get_activation_factory(void*, const IID&, void** factory) { if (factory) *factory = nullptr; return E_NOTIMPL; }
+static BOOL WINAPI nvgt_dl_ro_originate_language_exception(HRESULT, void*, void*) { return FALSE; }
+static DWORD WINAPI nvgt_dl_power_register(DWORD, HANDLE, void** handle) { if (handle) *handle = nullptr; return ERROR_CALL_NOT_IMPLEMENTED; }
+static DWORD WINAPI nvgt_dl_power_unregister(void*) { return ERROR_CALL_NOT_IMPLEMENTED; }
+static bool nvgt_dl_ours(const char* dll) { return dll && (_strnicmp(dll, "api-ms-win-core-winrt-", 22) == 0 || _strnicmp(dll, "api-ms-win-power-base-", 22) == 0); }
+static FARPROC WINAPI nvgt_delayload_failure(unsigned notify, PDelayLoadInfo info) {
+	if (!info || !nvgt_dl_ours(info->szDll)) return nullptr;
+	if (notify == dliFailLoadLib) return reinterpret_cast<FARPROC>(GetModuleHandleW(L"kernel32.dll")); // any loaded module: the name lookup then fails and comes back here as dliFailGetProc
+	if (notify != dliFailGetProc || !info->dlp.fImportByName || !info->dlp.szProcName) return nullptr;
+	const char* n = info->dlp.szProcName;
+	if (!strcmp(n, "RoInitialize")) return reinterpret_cast<FARPROC>(nvgt_dl_ro_initialize);
+	if (!strcmp(n, "RoUninitialize")) return reinterpret_cast<FARPROC>(nvgt_dl_ro_uninitialize);
+	if (!strcmp(n, "RoGetActivationFactory")) return reinterpret_cast<FARPROC>(nvgt_dl_ro_get_activation_factory);
+	if (!strcmp(n, "RoOriginateLanguageException")) return reinterpret_cast<FARPROC>(nvgt_dl_ro_originate_language_exception);
+	if (!strcmp(n, "PowerRegisterSuspendResumeNotification")) return reinterpret_cast<FARPROC>(nvgt_dl_power_register);
+	if (!strcmp(n, "PowerUnregisterSuspendResumeNotification")) return reinterpret_cast<FARPROC>(nvgt_dl_power_unregister);
+	return nullptr;
+}
+ExternC const PfnDliHook __pfnDliFailureHook2 = nvgt_delayload_failure;
+
 #endif

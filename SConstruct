@@ -416,6 +416,12 @@ VariantDir("build/obj_src", "src", duplicate = 0)
 env.Append(CPPDEFINES = ["NVGT_BUILDING", "NO_OBFUSCATE"])
 if env["NVGT_TARGET"] == "windows":
 	deb_rel_flags = ["/DEBUG", "/INCREMENTAL:NO"] if ARGUMENTS.get("debug", "0") == "1" else ["/OPT:ICF=3", "/NODEFAULTLIB:libucrt.lib", "ucrt.lib"] # Release builds use the Universal CRT that ships with Windows 10 and later rather than a static copy, saving around 400 KB.
+	# static_ucrt=1: the Universal CRT is linked in as well, as debug builds do, so that the program also starts on Windows 7, 8 and 8.1
+	# without the Universal CRT update (KB2999226), which those systems lack unless Windows Update installed it; about 400 KB larger.
+	if ARGUMENTS.get("static_ucrt", "0") == "1" and ARGUMENTS.get("debug", "0") != "1": deb_rel_flags = ["/OPT:ICF=3"]
+	# The Windows Runtime and power notification API sets don't exist before Windows 8 (and the error one before 8.1); delay-loaded,
+	# a system without them can still start the program, and a call into one gets a failing stand-in (win.cpp nvgt_delayload_failure).
+	deb_rel_flags += ["/delayload:api-ms-win-core-winrt-l1-1-0.dll", "/delayload:api-ms-win-core-winrt-error-l1-1-1.dll", "/delayload:api-ms-win-power-base-l1-1-0.dll"]
 	env.Append(CPPDEFINES = ["_SILENCE_CXX20_OLD_SHARED_PTR_ATOMIC_SUPPORT_DEPRECATION_WARNING"], LINKFLAGS = ["/ignore:4099"] + deb_rel_flags)
 elif env["NVGT_TARGET"] in ("macos", "ios"):
 	sources.append("apple.mm")
