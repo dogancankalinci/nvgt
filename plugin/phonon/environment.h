@@ -153,6 +153,9 @@ public:
 	nvgt_raycast_provider* provider = nullptr; // Retained, the raycaster the next scene will use.
 	nvgt_raycast_provider* scene_provider = nullptr; // Retained for as long as the current scene, which may still be in use by a simulation, refers to it.
 	bool rebuild_needed = true, scene_needed = true;
+	// Script threads' calls that change the state above and the probes, one at a time: two threads, as a loading thread setting the raycaster while the main loop updates, freed the scene, simulators or sources the other was using. Recursive, as a bake's progress callback can call back into the environment.
+	recursive_mutex script_mutex;
+	atomic<bool> baking = false; // A bake holds script_mutex, for as long as it takes.
 	mutex sources_mutex; // Guards the following, as sources can be released from any thread.
 	vector<environment_source*> sources;
 	vector<api::ISource*> removed_direct_sources, removed_path_sources; // Retained sources whose nodes were destroyed, removed from their simulators by the next update.
@@ -512,8 +515,9 @@ public:
 	int get_transmission_rays() const { return transmission_rays; }
 	void set_transmission_rays(int v) { transmission_rays = clamp(v, 1, 64); }
 	bool get_simulated() const { return simulated; }
-	bool get_reflections_simulated() const { return assigned && assigned->ready(core->reflection_runs); }
+	bool get_reflections_simulated() const { lock_guard<recursive_mutex> l(core->script_mutex); return assigned && assigned->ready(core->reflection_runs); } // assigned, which update() changes.
 	int get_reflection_group() const {
+		lock_guard<recursive_mutex> l(core->script_mutex);
 		for (int i = 0; i < core->group_count; i++) if (core->groups[i] == assigned) return i;
 		return -1;
 	}

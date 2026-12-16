@@ -47,11 +47,12 @@ bool environment_core::ensure_scene() { // Script thread, only while the worker 
 	scene_settings.anyHitCallback = scene_any_hit;
 	scene_settings.batchedClosestHitCallback = scene_batched_closest_hit;
 	scene_settings.batchedAnyHitCallback = scene_batched_any_hit;
-	scene_settings.userData = provider ? provider : &g_empty_raycast_provider;
+	nvgt_raycast_provider* const p = provider; // Read once, as the scene is made with it and retained for it.
+	scene_settings.userData = p ? p : &g_empty_raycast_provider;
 	if (context->createScene(&scene_settings, scene.put()) != IPL_STATUS_SUCCESS) return false;
-	if (provider) provider->retain();
+	if (p) p->retain();
 	if (scene_provider) scene_provider->release();
-	scene_provider = provider;
+	scene_provider = p;
 	scene->commit();
 	scene_needed = false;
 	rebuild_needed = true; // The simulators must use the new scene.

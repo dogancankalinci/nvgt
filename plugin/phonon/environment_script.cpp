@@ -71,6 +71,8 @@ class phonon_environment {
 	reverb3d* verb;
 	CScriptHandle raycaster;
 public:
+	// The script's calls that change the scene, simulators, probes, baked data, raycaster and the settings they are rebuilt for, one thread at a time (see environment_core::script_mutex).
+	std::unique_lock<std::recursive_mutex> script_lock() const { return std::unique_lock<std::recursive_mutex>(core->script_mutex); }
 	phonon_environment(audio_engine* engine) {
 		if (!engine) engine = phonon_default_engine();
 		if (!engine || !phonon_init()) throw runtime_error("Steam Audio could not be initialized");
@@ -99,6 +101,7 @@ public:
 		}
 	}
 	bool set_raycaster(CScriptHandle h) {
+		auto l = script_lock();
 		if (!h.GetRef()) {
 			raycaster = CScriptHandle();
 			core->set_provider(nullptr);
@@ -110,7 +113,7 @@ public:
 		core->set_provider(p);
 		return true;
 	}
-	CScriptHandle get_raycaster() const { return raycaster; }
+	CScriptHandle get_raycaster() const { auto l = script_lock(); return raycaster; }
 	// Whether a sound's or mixer's reverb3d is this environment's, read as a script reads it (see call_as_script()).
 	bool uses_this(mixer* m) const {
 		reverb3d* current = nullptr;
@@ -152,7 +155,8 @@ public:
 		return s;
 	}
 	// Probes and baking. Probes mark places the listener can be, and baking simulates ahead of time the reverb at each of them and the paths sound can take between them, so that the listener's reverb is looked up rather than simulated and sounds can be heard around obstacles. Changing the probes discards baked data.
-	unsigned int generate_probes(const vector3& minimum, const vector3& maximum, float spacing, float height) { // Places probes height meters above every floor within a box, spacing meters apart, returning how many were placed.
+	unsigned int generate_probes(const vector3& minimum, const vector3& maximum, float spacing, float height) {
+		auto l = script_lock(); // Places probes height meters above every floor within a box, spacing meters apart, returning how many were placed.
 		if (!core->provider || !(spacing > 0.0f) || !std::isfinite(spacing) || !std::isfinite(height) || !finite_vector(minimum) || !finite_vector(maximum)) return 0; // NaN passed the check before, and put every probe at NaN.
 		core->wait_until_idle();
 		if (!core->ensure_scene()) return 0;
@@ -177,13 +181,14 @@ public:
 		core->rebuild_probes();
 	}
 	void clear_probes() {
+		auto l = script_lock();
 		core->wait_until_idle();
 		core->probe_spheres.clear();
 		core->rebuild_probes();
 	}
-	unsigned int get_probe_count() const { return (unsigned int)core->probe_spheres.size(); }
-	bool get_has_baked_reverb() const { return core->baked_reverb; }
-	bool get_has_baked_paths() const { return core->baked_paths; }
+	unsigned int get_probe_count() const { auto l = script_lock(); return (unsigned int)core->probe_spheres.size(); }
+	bool get_has_baked_reverb() const { auto l = script_lock(); return core->baked_reverb; }
+	bool get_has_baked_paths() const { auto l = script_lock(); return core->baked_paths; }
 	struct bake_progress {
 		asIScriptFunction* callback;
 		float start, span, last;
@@ -225,6 +230,9 @@ public:
 		}
 	}
 	bool bake(asIScriptFunction* callback, int rays, int bounces) { // Bakes the reverb at every probe and the paths between them, reporting progress from 0 to 1 to the callback if given. This blocks until baking is done. Baking is done once, so it traces the given numbers of rays and bounces, many more than real time simulation can afford, and otherwise uses the environment's reflection settings, which baked data must match.
+		auto l = script_lock(); // Held through the bake, which update() on another thread skips its frames for rather than waiting the bake out (see update()).
+		core->baking = true;
+		struct baking_end { environment_core* core; ~baking_end() { core->baking = false; } } ending{core};
 		bake_progress progress{callback, 0.0f, 0.75f, -1.0f, core->context, false};
 		bool ok = core->provider && !core->probe_spheres.empty();
 		if (ok) {
@@ -276,6 +284,7 @@ public:
 	static constexpr char BAKED_DATA_MAGIC[8] = {'N', 'V', 'G', 'T', 'S', 'E', 'N', 'V'};
 	static constexpr unsigned int BAKED_DATA_VERSION = 1;
 	string save_baked_data() const {
+		auto l = script_lock();
 		string data(BAKED_DATA_MAGIC, sizeof(BAKED_DATA_MAGIC));
 		auto put = [&data](const void* p, size_t size) { data.append(static_cast<const char*>(p), size); };
 		unsigned int header[3] = {BAKED_DATA_VERSION, (core->baked_reverb ? 1u : 0u) | (core->baked_paths ? 2u : 0u), (unsigned int)core->probe_spheres.size()};
@@ -293,6 +302,7 @@ public:
 		return data;
 	}
 	bool load_baked_data(const string& data) {
+		auto l = script_lock();
 		size_t offset = 0;
 		auto get = [&](void* p, size_t size) {
 			if (offset + size > data.size()) return false;
@@ -325,11 +335,17 @@ public:
 	bool get_use_baked_reverb() const { return core->use_baked_reverb; }
 	void set_use_baked_reverb(bool v) { core->use_baked_reverb = v; }
 	bool get_pathing() const { return core->pathing; }
-	void set_pathing(bool v) { if (v != core->pathing) { core->pathing = v; core->rebuild_needed = true; } }
+	void set_pathing(bool v) { auto l = script_lock(); if (v != core->pathing) { core->pathing = v; core->rebuild_needed = true; } }
 	float get_pathing_level() const { return core->pathing_level; }
 	void set_pathing_level(float v) { if (v != INFINITY) core->pathing_level = max(0.0f, v); } // An infinite level, which made the output NaN where a sound was fully occluded (0 times infinity), is refused; NaN is taken as 0, as max() always did.
 	float get_pathing_simulation_time() const { return core->pathing_time; }
-	void update() { core->update(); }
+	void update() {
+		std::unique_lock<std::recursive_mutex> l(core->script_mutex, std::defer_lock);
+		if (core->baking) { // A bake on another thread holds the lock for as long as it takes: the frame is skipped rather than holding the updating thread up, as reading what the bake changes raced it.
+			if (!l.try_lock()) return;
+		} else l.lock();
+		core->update();
+	}
 	reverb3d* get_reverb3d() const { return verb; }
 	audio_engine* get_engine() const { return core->engine; }
 	mixer* get_output_mixer() const { return verb->get_mixer(); }
@@ -344,21 +360,21 @@ public:
 	}
 	// Settings. Those the simulator and audio effects are created with rebuild them at the next update.
 	int get_reflection_type() const { return core->reflection_type; }
-	void set_reflection_type(int v) { if (v != core->reflection_type && (v == reflections_convolution || v == reflections_parametric || v == reflections_hybrid)) { core->reflection_type = v; core->rebuild_needed = true; } }
+	void set_reflection_type(int v) { auto l = script_lock(); if (v != core->reflection_type && (v == reflections_convolution || v == reflections_parametric || v == reflections_hybrid)) { core->reflection_type = v; core->rebuild_needed = true; } }
 	int get_reflection_rays() const { return core->rays; }
-	void set_reflection_rays(int v) { v = clamp(v, 1, 1 << 16); if (v != core->rays) { core->rays = v; core->rebuild_needed = true; } }
+	void set_reflection_rays(int v) { auto l = script_lock(); v = clamp(v, 1, 1 << 16); if (v != core->rays) { core->rays = v; core->rebuild_needed = true; } }
 	float get_reflection_duration() const { return core->duration; }
-	void set_reflection_duration(float v) { if (v != v) return; v = clamp(v, 0.1f, 10.0f); if (v != core->duration) { core->duration = v; core->rebuild_needed = true; } } // NaN, which clamp() passes and the simulator was then made with, crashed it; refused.
+	void set_reflection_duration(float v) { auto l = script_lock(); if (v != v) return; v = clamp(v, 0.1f, 10.0f); if (v != core->duration) { core->duration = v; core->rebuild_needed = true; } } // NaN, which clamp() passes and the simulator was then made with, crashed it; refused.
 	int get_reflection_order() const { return core->order; }
-	void set_reflection_order(int v) { v = clamp(v, 0, 3); if (v != core->order) { core->order = v; core->rebuild_needed = true; } }
+	void set_reflection_order(int v) { auto l = script_lock(); v = clamp(v, 0, 3); if (v != core->order) { core->order = v; core->rebuild_needed = true; } }
 	int get_reflection_bounces() const { return core->bounces; }
 	void set_reflection_bounces(int v) { core->bounces = clamp(v, 1, 64); }
 	int get_max_sources() const { return core->max_sources; }
-	void set_max_sources(int v) { v = clamp(v, 0, MAX_REFLECTION_GROUPS); if (v != core->max_sources) { core->max_sources = v; core->rebuild_needed = true; } }
+	void set_max_sources(int v) { auto l = script_lock(); v = clamp(v, 0, MAX_REFLECTION_GROUPS); if (v != core->max_sources) { core->max_sources = v; core->rebuild_needed = true; } }
 	int get_simulation_threads() const { return core->threads; }
-	void set_simulation_threads(int v) { v = clamp(v, 1, 64); if (v != core->threads) { core->threads = v; core->rebuild_needed = true; } }
+	void set_simulation_threads(int v) { auto l = script_lock(); v = clamp(v, 1, 64); if (v != core->threads) { core->threads = v; core->rebuild_needed = true; } }
 	int get_diffuse_samples() const { return core->diffuse_samples; }
-	void set_diffuse_samples(int v) { v = clamp(v, 1, 4096); if (v != core->diffuse_samples) { core->diffuse_samples = v; core->rebuild_needed = true; } }
+	void set_diffuse_samples(int v) { auto l = script_lock(); v = clamp(v, 1, 4096); if (v != core->diffuse_samples) { core->diffuse_samples = v; core->rebuild_needed = true; } }
 	float get_irradiance_min_distance() const { return core->irradiance_min_distance; }
 	void set_irradiance_min_distance(float v) { core->irradiance_min_distance = max(0.01f, v); }
 	float get_simulation_interval() const { return core->interval; }
