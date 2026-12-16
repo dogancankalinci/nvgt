@@ -680,7 +680,7 @@ class sound_pool {
 		return true;
 	}
 	bool update_sounds_3d(string owner, int x, int y, int z, double rotation = -1) {
-		for (uint slot = 0; slot <= highest_slot; slot++) {
+		for (uint slot = 0; slot <= highest_slot && slot < items.length(); slot++) { // A pool with no items, as made with a size of 0, has slot 0 too.
 			if (items[slot].stationary or items[slot].owner.substr(0, owner.length()) != owner)
 				continue;
 			items[slot].x = x;
@@ -693,7 +693,7 @@ class sound_pool {
 		return true;
 	}
 	bool update_sounds_3d(string owner, vector coordinate, double rotation = -1) { // As update_sound_3d(int, vector).
-		for (uint slot = 0; slot <= highest_slot; slot++) {
+		for (uint slot = 0; slot <= highest_slot && slot < items.length(); slot++) { // A pool with no items, as made with a size of 0, has slot 0 too.
 			if (items[slot].stationary or items[slot].owner.substr(0, owner.length()) != owner)
 				continue;
 			items[slot].x = coordinate.x;
@@ -715,7 +715,7 @@ class sound_pool {
 	}
 
 	bool set_sounds_rotation(string owner, double rotation, vector pivit) {
-		for (uint slot = 0; slot <= highest_slot; slot++) {
+		for (uint slot = 0; slot <= highest_slot && slot < items.length(); slot++) { // A pool with no items, as made with a size of 0, has slot 0 too.
 			if (items[slot].stationary or items[slot].owner.substr(0, owner.length()) != owner)
 				continue;
 			items[slot].theta = rotation;
@@ -726,7 +726,7 @@ class sound_pool {
 	}
 
 	bool set_sounds_amp(string owner, int priority, float amp) {
-		for (uint slot = 0; slot <= highest_slot; slot++) {
+		for (uint slot = 0; slot <= highest_slot && slot < items.length(); slot++) { // A pool with no items, as made with a size of 0, has slot 0 too.
 			if (items[slot].owner.substr(0, owner.length()) != owner or items[slot].priority != priority or @items[slot].handle == null) // An empty slot, whose owner "" every owner starts with, had no sound.
 				continue;
 			items[slot].amp = amp; // In the units of the sounds' volume, decibels on the default engine.
@@ -736,7 +736,7 @@ class sound_pool {
 	}
 
 	bool destroy_sounds(string owner) {
-		for (uint slot = 0; slot <= highest_slot; slot++) {
+		for (uint slot = 0; slot <= highest_slot && slot < items.length(); slot++) { // A pool with no items, as made with a size of 0, has slot 0 too.
 			if (items[slot].owner.substr(0, owner.length()) == owner)
 				destroy_sound(slot);
 		}
