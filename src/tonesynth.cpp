@@ -44,9 +44,11 @@ void tone_synth::Release() {
 		delete this;
 	}
 }
-void tone_synth::reset() { // Back to a new tone_synth's settings, a sine wave and no silent output: it set a sawtooth wave and allowed silence, settings no new object had.
+void tone_synth::reset() { // Back to BGT's defaults, as it always was: a new tone_synth's settings, but a sawtooth wave and silent output allowed.
 	std::lock_guard<std::recursive_mutex> lock(mtx);
 	el_tonar_reset(gen);
+	el_tonar_set_waveform(gen, 3);
+	el_tonar_set_allow_silence(gen, 1);
 }
 void tone_synth::set_waveform(int type) {
 	std::lock_guard<std::recursive_mutex> lock(mtx);

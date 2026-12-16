@@ -13,9 +13,9 @@
 		* double freq_transpose: hertz added to every frequency given to `freq()` and its variants; 0 by default.
 		* bool allow_silent_output: whether a buffer holding only silence, as after only `rest()`, can be written out; false by default, which makes the write methods fail for it.
 		* bool set_edge_fades(int start, int end): the fade in and out of each tone, in milliseconds, 8 and 12 by default, which keep tones from clicking. Negative values are refused.
-		* void reset(): empties the buffer and puts every setting back to a new tone_synth's.
+		* void reset(): empties the buffer and puts every setting back to BGT's defaults: a new tone_synth's, but with a sawtooth wave and silent output allowed.
 		### Adding audio
-		* bool note(string note, double length), bool note_ms(string note, int ms): a note by its name, a letter from A to G in either case, then optionally # for sharp or b for flat, then the octave, which can be negative, such as "C4", "f#3" or "Bb2". C4 is middle C, and A4 is 440 hertz. A name that isn't a note, one outside MIDI's range up to G9 once transposed, or one below E0, under the lowest frequency of 20 hertz, is refused.
+		* bool note(string note, double length), bool note_ms(string note, int ms): a note by its name, a letter from A to G in either case, then optionally # for sharp or b for flat, then the octave, which can be negative, such as "C4", "f#3" or "Bb2"; anything after the octave is ignored. C4 is middle C, and A4 is 440 hertz. A name that isn't a note, one outside MIDI's range up to G9 once transposed, or one below E0, under the lowest frequency of 20 hertz, is refused.
 		* bool note_bend(string note, double bend_amount, double length, double bend_start, double bend_length), and note_bend_ms() with lengths in milliseconds: a note bent by bend_amount semitones, up for a positive amount, starting bend_start into the note and taking bend_length.
 		* bool freq(double freq, double length), bool freq_ms(double freq, int ms): a tone of a frequency in hertz, from 20 to 20000.
 		* bool freq_bend(double freq, double bend_amount, double length, double bend_start, double bend_length), and freq_bend_ms(): a tone bent by bend_amount hertz.

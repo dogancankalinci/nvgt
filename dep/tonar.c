@@ -669,7 +669,7 @@ o=o*10+(*p-'0');
 if(o>11) return -1; /* Past MIDI's notes whatever the transpose. */
 p++;
 }
-if(*p) return -1;
+/* What follows the octave is ignored, as it always was. */
 if(negative) o=-o;
 /* The transpose in fractions of a semitone too, as note_transpose is set: an int dropped them. */
 double note=(((o+1)*12)+base)+transpose;
