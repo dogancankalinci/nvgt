@@ -2127,7 +2127,18 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             // If this is a fallback event -- e.g., the mouse is being turned into dpad navigational keys 
             // just eat it, since that's almost never what we actually want to have happen. This will 
             // happen with Logitech mice on Amazon Fire TV devices and some Samsung devices.
-            return true; 
+            return true;
+        }
+
+        // F1-F12 only from a real typing keyboard. Some phones (reported on a Tecno Spark 10C, Android 12) have built-in
+        // non-typing key devices (fingerprint sensors, OEM side or gesture keys) that can report a function key, so a
+        // game got F11 presses nobody made. Such devices are never KEYBOARD_TYPE_ALPHABETIC; a USB or Bluetooth keyboard
+        // is, and the virtual keyboard of injected events is left alone.
+        if (keyCode >= KeyEvent.KEYCODE_F1 && keyCode <= KeyEvent.KEYCODE_F12) {
+            InputDevice fdev = InputDevice.getDevice(deviceId);
+            if (fdev != null && !fdev.isVirtual() && fdev.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
+                return true;
+            }
         }
 
         if (source == InputDevice.SOURCE_UNKNOWN) {
