@@ -110,13 +110,27 @@ static void* tts_trim(tts_audio_data* data, bool *quiet, float begin_db = -60, f
 }
 
 // Whether a voice of the given language serves a request for a language: any voice when none is requested, one with the same code in any letter case and with "-" or "_" before the region, or, since not every engine reports a region and a request need not name one, one whose code names the same language where only one of the two codes names a region ("en" serves "en-us" and the other way around).
-static bool tts_language_matches(const string &voice_language, const string &requested) {
+// A code's language with the codes ISO 639 replaced for Hebrew, Indonesian and Yiddish, which Android reports for voices before Android 15, as the current ones, so that either names the same voices.
+static void tts_current_language_code(string &code) {
+	static const char* const replaced[][2] = {{"iw", "he"}, {"in", "id"}, {"ji", "yi"}};
+	for (const auto &pair : replaced) {
+		if (code.compare(0, 2, pair[0]) == 0 && (code.size() == 2 || code[2] == '-')) {
+			code.replace(0, 2, pair[1]);
+			return;
+		}
+	}
+}
+// wide also has a request without a region take the voices of that language in any region, which a listing asks for only when no voice has the request's own code, so that such a request serves the voices it always did where any had it, rather than none (see list_voices_again()).
+static bool tts_language_matches(const string &voice_language, const string &requested, bool wide = true) {
 	if (requested.empty()) return true;
 	string voice = Poco::toLower(voice_language), request = Poco::toLower(requested);
 	replace(voice.begin(), voice.end(), '_', '-');
 	replace(request.begin(), request.end(), '_', '-');
+	tts_current_language_code(voice);
+	tts_current_language_code(request);
 	if (voice == request) return true;
 	if (voice.empty()) return false;
+	if (!wide && voice.size() > request.size()) return false;
 	const string &language = voice.size() < request.size()? voice : request, &regional = voice.size() < request.size()? request : voice;
 	if (language.find('-') != string::npos || regional.size() <= language.size()) return false;
 	return regional.compare(0, language.size(), language) == 0 && regional[language.size()] == '-';
@@ -631,9 +645,9 @@ void tts_voice::ensure_default() {
 		int voice_count = engine->get_voice_count();
 		for (int i = 0; i < voice_count; i++) {
 			string lang = engine->get_voice_language(i);
-			if (tts_language_matches(lang, current_language)) voices.emplace_back(voice_info{name, i, engine->get_voice_name(i), lang});
+			if (tts_language_matches(lang, current_language, false)) voices.emplace_back(voice_info{name, i, engine->get_voice_name(i), lang});
 		}
-		if (voices.empty()) continue; // e.g. a language filter excluded everything from this engine
+		if (voices.empty()) continue; // e.g. a language filter excluded everything from this engine; with none in any, the full listing below widens it
 		current_voice_index = 0;
 		for (size_t i = 0; i < voices.size(); i++) if (voices[i].engine_voice_index == default_voice) { current_voice_index = i; break; }
 		current_engine = entry.engine;
@@ -1056,6 +1070,7 @@ bool tts_voice::list_voices_again(bool relist_engines, bool retry_unbound, bool 
 	// Track each engine's own current/default voice index so we can preserve the platform default voice when picking an initial selection.
 	unordered_map<string, int> engine_default_voice;
 	// Lists the voices of the language filter, asking the engines for their changes the first time only.
+	bool wide = false;
 	auto list_engine_voices = [&](bool first) {
 		voices.clear();
 		for (const string &name : engine_names) {
@@ -1071,11 +1086,39 @@ bool tts_voice::list_voices_again(bool relist_engines, bool retry_unbound, bool 
 			int voice_count = engine->get_voice_count();
 			for (int i = 0; i < voice_count; i++) {
 				std::string lang = engine->get_voice_language(i);
-				if (tts_language_matches(lang, current_language)) voices.emplace_back(voice_info{name, i, engine->get_voice_name(i), lang});
+				if (tts_language_matches(lang, current_language, wide)) voices.emplace_back(voice_info{name, i, engine->get_voice_name(i), lang});
 			}
 		}
 	};
+	const bool keep_order = !relist_engines && !retry_unbound; // A listing the object makes by itself, following voices installed or removed, the user's preferred engine or a voice they chose; the script's own refresh() and set_language() list in the engines' order.
+	const vector<voice_info> previous = keep_order? voices : vector<voice_info>();
 	list_engine_voices(true);
+	if (voices.empty() && !current_language.empty()) { // No voice has the language's own code: one without a region takes its voices of any region.
+		wide = true;
+		list_engine_voices(false);
+	}
+	// Voices still listed keep the places they had, so that the numbers a script read go on naming them, as they did until the object listed them again by itself: an engine such as SAPI lists its default voice first, and an installed voice can sort before others. New voices come after each engine's others; removed ones drop out.
+	if (keep_order && !previous.empty()) {
+		vector<voice_info> ordered;
+		ordered.reserve(voices.size());
+		for (size_t start = 0; start < voices.size();) {
+			size_t end = start;
+			while (end < voices.size() && voices[end].engine_name == voices[start].engine_name) end++;
+			vector<bool> taken(end - start, false);
+			for (const voice_info &old : previous) {
+				if (old.engine_name != voices[start].engine_name) continue;
+				for (size_t i = start; i < end; i++) {
+					if (taken[i - start] || voices[i].name != old.name || voices[i].language != old.language) continue;
+					taken[i - start] = true;
+					ordered.push_back(voices[i]);
+					break;
+				}
+			}
+			for (size_t i = start; i < end; i++) if (!taken[i - start]) ordered.push_back(voices[i]);
+			start = end;
+		}
+		voices.swap(ordered);
+	}
 	current_voice_index = -1;
 	// When the language filter holds no voice but the builtin one once the voice the script chose has left, whether in this listing or an earlier one, the filter is lifted, as set_language("") would, so that the object speaks with the platform's voice rather than not at all or with the builtin voice. Not as set_language() lists, as a voice its filter leaves out hasn't left.
 	auto lift_emptied_filter = [&](const voice_info &left) {
