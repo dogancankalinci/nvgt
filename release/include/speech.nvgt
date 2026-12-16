@@ -48,9 +48,9 @@ void raw_speak(string text, bool interrupt) {
 		use_sr = tts_config_form.is_checked(0);
 		if (!use_sr or !screen_reader_has_speech()) @voice = tts_config_speaker(); // Whenever the tts voice is what speaks the form, so that its changes are heard.
 	}
-	// The voice speaks too when the screen reader turns the text down, as VoiceOver does while the game has no window in front.
-	if (!use_sr or !screen_reader_has_speech() or !screen_reader_speak(text, interrupt))
-		voice.speak(text, interrupt);
+	// The voice speaks too when the screen reader turns the text down, as VoiceOver does while the game has no window yet, but not while the game's window is shown behind another program's, where the screen reader drops it, as it always did, rather than the game speaking over what the user is doing.
+	if (!use_sr or !screen_reader_has_speech()) voice.speak(text, interrupt);
+	else if (!screen_reader_speak(text, interrupt) and (@window == null or is_window_hidden() or is_window_active())) voice.speak(text, interrupt);
 }
 void stop_speech() {
 	if (use_sr) screen_reader_silence(); // Only a game that speaks through the screen reader has speech of its own to stop there; otherwise this cut off whatever the user's screen reader was reading.
