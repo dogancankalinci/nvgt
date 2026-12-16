@@ -17,4 +17,4 @@ bool: true if the encoder was opened.
 
 ## Remarks:
 The first form encodes into memory, and the encoded data is collected with `read()`. Anything open before is closed first.
-A sample rate below 1000 or above 384000, or a channel count of 0 or above what the encoder can write (254, or 2 for Opus), is refused with AUDIO_ERROR_STATE_INVALID_ARGS. Flags an encoder doesn't use are ignored. A WAV encoder needs exactly one AUDIO_ENCODER_WAV_* format, or none with AUDIO_ENCODER_DEFAULTS, which then gives AUDIO_ENCODER_WAV_S16; no format without it, or several, is refused the same way.
+A sample rate below 1000 or above 384000, or a channel count of 0 or above what the encoder can write (254, or 2 for Opus), is refused with AUDIO_ERROR_STATE_INVALID_ARGS. Flags an encoder doesn't use are ignored. A WAV encoder needs an AUDIO_ENCODER_WAV_* format, or none with AUDIO_ENCODER_DEFAULTS, which then gives AUDIO_ENCODER_WAV_S16; no format without it is refused the same way. Given several, it writes the first of S16, S24, U8, S32 and F32, which `get_wav_format()` reads.
