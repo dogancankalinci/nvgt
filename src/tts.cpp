@@ -27,6 +27,9 @@
 #include <Poco/Format.h>
 #include <Poco/String.h>
 #include <Poco/StringTokenizer.h>
+#include <Poco/TextIterator.h>
+#include <Poco/Unicode.h>
+#include <Poco/UTF8Encoding.h>
 #include <obfuscate.h>
 #include "nvgt_angelscript.h"
 #include "tts.h"
@@ -380,8 +383,6 @@ public:
 		// The synthesizer's own gain does nothing, as every frame takes its voicing amplitude from the phoneme tables, so the speech is made at its normal level and the volume is applied to the samples below.
 		short *data = speech_gen(&samples, ascii.c_str(), 20 - rate, pitch, 60, NULL); // smaller rate values mean faster so we must reverse the rate value here.
 		if (!data) return nullptr;
-		// Text with nothing to say, punctuation alone for instance, comes out as pauses of digital silence, which is empty audio rather than silence of that length, as with the other engines.
-		if (samples > 0 && silent(data, samples)) samples = 0;
 		float gain = apply_volume(data, samples * 2);
 		tts_audio_data *block = new tts_audio_data(this, data, samples * 4, 44100, 2, 16);
 		block->gain_db = gain > 0? 20 * log10f(gain) : -200; // So the quiet starts and ends of speech made quieter aren't trimmed off as silence.
@@ -794,6 +795,15 @@ int tts_voice::platform_voice_index() {
 	}
 	return -1;
 }
+// Whether text has a letter or digit in any script, which a voice giving no audio for it can't read.
+static bool tts_has_letter_or_digit(const string &text) {
+	Poco::UTF8Encoding utf8;
+	for (Poco::TextIterator it(text, utf8), end(text); it != end; ++it) {
+		const int c = *it;
+		if (c >= 0 && (Poco::Unicode::isAlpha(c) || Poco::Unicode::isDigit(c))) return true;
+	}
+	return false;
+}
 void *tts_voice::speak_to_pcm(const string &text, tts_audio_data** datablock) {
 	ensure_default();
 	tts_engine *engine = active_engine();
@@ -807,6 +817,12 @@ void *tts_voice::speak_to_pcm(const string &text, tts_audio_data** datablock) {
 		*datablock = nullptr;
 		return nullptr;
 	}
+	// No audio for text with a letter or digit, as in a script the voice can't read, fails, as it always did; text with nothing to say, punctuation alone for instance, gives empty audio. The builtin voice says something for any letter.
+	if (!block->size_in_bytes && !dynamic_cast<fallback_voice_engine*>(engine) && tts_has_letter_or_digit(text)) {
+		block->free();
+		*datablock = nullptr;
+		return nullptr;
+	}
 	bool quiet;
 	float threshold = -60 + block->gain_db; // Measured against the engine's normal level, so speech an engine already made quieter keeps its quiet starts and ends.
 	if (std::isnan(block->gain_db)) { // Turned down by an amount the engine can't tell, as each SAPI voice does in its own way.
@@ -814,9 +830,7 @@ void *tts_voice::speak_to_pcm(const string &text, tts_audio_data** datablock) {
 		threshold = peak >= -60? min(-60.0f, peak - 60) : -60; // Measured against the speech's own loudest sample instead; audio never as loud as -60 dB is quiet, as at full volume.
 	}
 	void *trimmed = tts_trim(*datablock, &quiet, threshold, threshold);
-	// Audio with nothing at the trimming threshold, -60 dB from the engine's normal level, is what some voices give for text with nothing to say, which is empty audio, as with the other voices. Speech is far louder at any volume from -40 up; below that, where speech could be that quiet too, the audio keeps its length.
-	if (quiet && get_volume() >= -40) (*datablock)->size_in_bytes = 0;
-	return trimmed;
+	return trimmed; // Audio with nothing at the trimming threshold, as some voices and the builtin one give for text with nothing to say, keeps its length, as it always did.
 }
 // Speech that doesn't interrupt follows the object's earlier speech, whichever engine spoke it. Each path keeps its own speech in order, the sound system's queue and each engine that plays its own speech, so speech for one path is held while the object speaks on another, or while earlier speech is held, and started when its turn comes, by the object's start_held_speech() thread or a speak_wait() waiting for its own turn. Held speech counts as speaking, and interrupting speech or stop() drops it.
 bool tts_voice::speak(const string &text, bool interrupt) {

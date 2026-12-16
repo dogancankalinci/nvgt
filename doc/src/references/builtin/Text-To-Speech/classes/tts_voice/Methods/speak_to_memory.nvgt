@@ -6,7 +6,7 @@
 	## Returns:
 		string: the wave file's contents, or an empty string on failure.
 	## Remarks:
-		Text with nothing to say, such as punctuation alone, gives a wave file without samples, while empty text fails, as with speak, and gives an empty string. Engines that can't synthesize to memory, such as Speech Dispatcher on Linux, make this return an empty string.
+		Text with nothing to say, such as punctuation alone, gives what the voice makes of it: a short silence with some voices, the builtin voice's pauses among them, or a wave file without samples. Empty text, and text with letters or digits that the voice gives no audio for, such as text in a script it can't read, fail, as with speak, and give an empty string. Engines that can't synthesize to memory, such as Speech Dispatcher on Linux, make this return an empty string.
 */
 
 // Example:
