@@ -4848,7 +4848,7 @@ public:
 			if (panner_result != MA_SUCCESS) g_soundsystem_last_error = panner_result; // The panner's refusal kept over the attenuator's success, so that the switch is undone rather than read as done half way.
 		});
 	}
-	bool get_hrtf() const override { return get_3d_panner() == g_audio_hrtf_panner && get_3d_attenuator() == g_audio_hrtf_attenuator; } // The components in use, rather than those asked for: one that couldn't be made, as for an engine that isn't stereo, falls back to the basic one, which read as HRTF though none was heard.
+	bool get_hrtf() const override { return get_preferred_3d_panner() == g_audio_hrtf_panner && get_preferred_3d_attenuator() == g_audio_hrtf_attenuator; } // The components asked for, as it always read, also while one that couldn't be made, as for an engine that isn't stereo, falls back to another: get_3d_panner() and get_3d_attenuator() give those in use.
 	bool set_shape(CScriptHandle new_shape) override {
 		// A type no shape is made from leaves the old shape in place.
 		int ot = new_shape.GetTypeId() & ~asTYPEID_OBJHANDLE;
