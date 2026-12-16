@@ -2445,7 +2445,7 @@ static ma_result held_decoder_read(ma_data_source* source, void* frames_out, ma_
 	}
 	// A read error, as of a stream closed under the decoder or of more damage than the decoder reads past, ended a script's read but nothing else: MiniAudio ends a sound, a chain or a loop only at MA_AT_END, so they played silence for good, a sound reading as playing and play_wait() never returning. They're given the file's end there instead, with silence up to its length as for a file cut short; a script's own read is told the error.
 	if (result != MA_SUCCESS && result != MA_AT_END && result != MA_BUSY && !total && !t_script_read) result = MA_AT_END;
-	if (file && result == MA_AT_END && total < frame_count) { // The file's end, or a seek it refused, short of the decoder's length; a file that can't seek is given its length only once worked out without consuming it (see get_length_frames()).
+	if (file && result == MA_AT_END && total < frame_count && !t_script_read) { // Not for a script's own read or skip, which end at the file's real end as they always did (a85626df padded them too); sounds, streams and chains need the padding, for a looping stream's position. The file's end, or a seek it refused, short of the decoder's length; a file that can't seek is given its length only once worked out without consuming it (see get_length_frames()).
 		const ma_uint64 length = file->length.load(), at = decoder->readPointerInPCMFrames;
 		const ma_uint64 count = length > at? std::min(frame_count - total, length - at) : 0;
 		if (frames_out && count) ma_silence_pcm_frames((ma_uint8*)frames_out + total * frame_size, count, decoder->outputFormat, decoder->outputChannels);
