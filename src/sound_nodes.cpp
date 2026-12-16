@@ -365,23 +365,16 @@ public:
 		for (audio_node* node: nodes) node->release();
 		if (endpoint) endpoint->release();
 	}
-	// A chain has one output bus, 0, its endpoint: another is refused, with MiniAudio's errors for other nodes, rather than taken for it.
+	// A chain has one output, its endpoint, which every bus names, as it always did: refusing buses past 0 (9ee281aa) and a null node (ae425fd6) fixed no crash, only how other nodes answer, and scripts that attached or detached through them stopped working. A null node detaches the chain, as set_endpoint(null) does.
 	bool attach_output_bus(unsigned int bus_index, audio_node* node, unsigned int input_bus_index) override {
-		if (bus_index != 0) {
-			g_soundsystem_last_error = MA_INVALID_OPERATION;
-			return false;
-		}
-		if (!node) { // As every other node refuses it, rather than taken for set_endpoint(null), which detached the chain and gave true for a handle that happened to be null; set_endpoint(null) and detach_output_bus() detach it.
-			g_soundsystem_last_error = MA_INVALID_ARGS;
-			return false;
+		if (!node) {
+			set_endpoint(nullptr, 0);
+			if (get_endpoint()) return false;
+			return (g_soundsystem_last_error = MA_SUCCESS) == MA_SUCCESS;
 		}
 		return put_endpoint(node, input_bus_index); // Whether it attached: one refused keeps the endpoint, which can be that same node.
 	}
 	bool detach_output_bus(unsigned int bus_index) override {
-		if (bus_index != 0) {
-			g_soundsystem_last_error = MA_INVALID_ARGS;
-			return false;
-		}
 		set_endpoint(nullptr, 0);
 		if (get_endpoint()) return false;
 		return (g_soundsystem_last_error = MA_SUCCESS) == MA_SUCCESS; // Detached, or with nothing to detach, as a call that succeeded reads.
