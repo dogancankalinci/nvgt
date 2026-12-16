@@ -5145,11 +5145,7 @@ public:
 	float get_pan() const override {
 		return snd ? (get_engine()->get_flags() & audio_engine::PERCENTAGE_ATTRIBUTES ? pan_linear_to_db(ma_sound_get_pan(&*snd)) : ma_sound_get_pan(&*snd)) : NAN;
 	}
-	void set_pan_mode(ma_pan_mode mode) override {
-		if (mode != ma_pan_mode_balance && mode != ma_pan_mode_pan) { // Kept and read back otherwise.
-			g_soundsystem_last_error = MA_INVALID_ARGS;
-			return;
-		}
+	void set_pan_mode(ma_pan_mode mode) override { // Any value is kept and read back, as it always was: MiniAudio pans by pan mode for any but balance.
 		if (snd)
 			ma_sound_set_pan_mode(&*snd, mode);
 	}
@@ -5292,11 +5288,7 @@ public:
 		const auto vel = ma_sound_get_velocity(&*snd);
 		return vector3(vel.x, vel.y, vel.z);
 	}
-	void set_positioning(ma_positioning positioning) override {
-		if (positioning != ma_positioning_absolute && positioning != ma_positioning_relative) { // As set_pan_mode().
-			g_soundsystem_last_error = MA_INVALID_ARGS;
-			return;
-		}
+	void set_positioning(ma_positioning positioning) override { // Any value is kept and read back, as it always was: NVGT and MiniAudio place a sound as absolute for any but relative.
 		if (!snd) return;
 		ma_sound_set_positioning(&*snd, positioning);
 		place_in_shape(); // A shape's point is found in the space the positioning gives.
