@@ -1411,15 +1411,14 @@ public:
 	float get_volume_at(float distance) const override {
 		const float min_volume = this->min_volume, max_volume = this->max_volume, max_volume_distance = this->max_volume_distance, max_audible_distance = this->max_audible_distance, volume_curve = this->volume_curve; // Read once each: another thread's set changed them between the reads below.
 		float v;
+		// A curve of 0 or less keeps max_volume past max_volume_distance at every distance, and one of 1 or more min_volume, as their page says and as they always did, the formula below dividing by zero there.
+		if (distance > max_volume_distance && max_volume_distance < max_audible_distance && (volume_curve <= 0 || volume_curve >= 1)) return ma_volume_db_to_linear(volume_curve <= 0? max_volume : min_volume);
 		// Past the audible distance, the quietest send, told from the distance as given: clamped to the audible distance first, a sound past it took the loudest range whenever that reached so far, as with max_volume_distance at or past the audible distance, sent the loudest at every distance.
 		if (!(distance <= max_audible_distance)) v = -60;
 		else if (distance <= max_volume_distance) v = max_volume_distance != 0? (float)range_convert((double)distance, 0.0, (double)max_volume_distance, (double)min_volume, (double)max_volume) : max_volume; // In double, which no pair of float volumes overflows to NaN; past a float's range it is infinite, which the clamp below holds. // A negative one extrapolates as it always did (f53a46c1 gave max_volume for it). A range of no width would divide by zero; its one point is max_volume_distance itself.
 		else {
 			v = range_convert(distance, max_volume_distance, max_audible_distance, 1, 0);
-			// A curve of 0 or less, or 1 or more, takes the curve's own limit there, which the formula would reach dividing by zero: the loudest short of the audible distance, or the quietest past the loudest's distance. They gave max_volume or min_volume at every distance past max_volume_distance instead, the audible distance's -60 dB never reached, so that a sound far beyond it was still sent at about full level.
-			if (volume_curve <= 0) v = v > 0? 1 : 0;
-			else if (volume_curve >= 1) v = v >= 1? 1 : 0;
-			else v = (1.0 - volume_curve) * ((v <= volume_curve? v : volume_curve) / volume_curve) + volume_curve * ((v > volume_curve? v - volume_curve : 0) / (1 - volume_curve));
+			v = (1.0 - volume_curve) * ((v <= volume_curve? v : volume_curve) / volume_curve) + volume_curve * ((v > volume_curve? v - volume_curve : 0) / (1 - volume_curve));
 			v = range_convert(v, 0, 1, -60, max_volume);
 		}
 		return ma_volume_db_to_linear(clamp_volume(v, max_volume < -70.0f? max_volume : -70.0f, max_volume)); // Not below -70 dB, unless the script set the loudest lower.
