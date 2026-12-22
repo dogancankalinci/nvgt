@@ -69,7 +69,7 @@ public:
 	virtual bool set_voice(int voice) = 0;
 	virtual int get_current_voice() = 0;
 	virtual std::string get_engine_name() = 0;
-	// Return a parameter or the voice to whatever the platform itself would use (usually the user's system TTS settings), undoing an earlier set_* call. Engines are shared between tts_voice objects, so this is needed when a tts_voice that never set a value speaks on an engine another tts_voice changed. Returning false means the engine cannot do this itself; the caller then restores the value the engine reported when it was first bound.
+	// Return a parameter or the voice to whatever the platform itself would use (usually the user's system TTS settings), undoing an earlier set_* call, as when a voice the script chose was removed from the device. Returning false means the engine cannot do this itself; the caller then restores the value the engine reported when it was first bound.
 	virtual bool reset_rate() { return false; }
 	virtual bool reset_pitch() { return false; }
 	virtual bool reset_volume() { return false; }
@@ -123,7 +123,16 @@ struct voice_info {
 	std::string language;
 };
 
-struct shared_engine_entry;
+// One engine a tts_voice bound, with what the object needs to put the engine's own values back.
+struct engine_entry {
+	std::shared_ptr<tts_engine> engine; // null if this engine could not be bound (kept so the object never retries it).
+	float init_rate = 0, init_pitch = 0, init_volume = 0; // In engine units, as reported at bind. Used to undo a change on engines that cannot reset themselves.
+	int init_voice = -1;
+	bool rate_changed = false, pitch_changed = false, volume_changed = false, voice_changed = false; // Whether a value the object set is currently on the engine in place of its default.
+	bool synced = false; // Whether the engine carries the object's current settings.
+	uint64_t listed_generation = 0; // The engine's voices_generation() when its own voice list was last made.
+	uint64_t relists = 0; // How many times that list was made again, which can move the voice numbers the object holds; see tts_voice::follow_installed_voices().
+};
 
 class tts_voice {
 	int RefCount;
@@ -132,6 +141,7 @@ class tts_voice {
 	std::string followed_engine; // The preferred engine as it was when the default voice was last picked; see follow_preferred_engine().
 	std::string relisted_for; // The voice, missing from the list, that the list was last made again for; see platform_voice_index().
 	std::unordered_map<std::string, uint64_t> listed_relists; // Of each engine this object last listed voices from, how many times the engine's own list had been made again then; see follow_installed_voices().
+	std::unordered_map<std::string, engine_entry> bound_engines; // The engines this object bound, by name. Each object has engine instances of its own, as upstream's tts_voice does, so that one object's stop() or interrupting speak() never cuts another object's speech.
 	std::shared_ptr<tts_engine> current_engine; // The single live (bound) engine backing the currently selected voice, or null if nothing has been used yet.
 	std::string current_engine_name;
 	enum voice_enum_state { VOICES_NONE, VOICES_DEFAULT_ONLY, VOICES_FULL }; // How much of the voice list has been built so far.
@@ -141,7 +151,6 @@ class tts_voice {
 	std::string current_language;
 	float nvgt_rate, nvgt_pitch, nvgt_volume; // Speech parameters the script set on this tts_voice, in NVGT units. Only meaningful while the matching *_set flag is true.
 	bool rate_set, pitch_set, volume_set, voice_set; // Whether the script explicitly set each of these. Anything not set is never pushed onto the engine, so the platform keeps using the user's own TTS settings, and the getters report those settings.
-	uint64_t id; // Identifies this object as the one whose settings a shared engine currently carries. A counter rather than the pointer, so an object allocated at a freed address is never mistaken for the old one.
 	typedef std::shared_ptr<sound> soundptr;
 	typedef std::queue<soundptr> sound_queue;
 	sound_queue queue;
@@ -154,8 +163,9 @@ class tts_voice {
 	void follow_preferred_engine(); // Without a voice the script chose, moves to the default voice of the engine the platform prefers when the user changed that engine.
 	void follow_installed_voices(); // Lists the voices again when an engine reports that its installed voices may have changed.
 	bool make_voice_list(bool relist_engines); // What refresh() does; the engines' own lists are made again first only with relist_engines, and otherwise only where an engine reports a change.
-	void sync_engine(shared_engine_entry &entry, bool force); // Make the shared engine carry exactly this object's settings: the values the script set, and the platform defaults for everything else. Does nothing when the engine already carries them, unless forced.
-	tts_engine *active_engine(bool force_sync = false); // Resolves the program-wide shared engine for the current voice, syncs our settings onto it, and returns it (or null on failure).
+	engine_entry &get_engine(const std::string &name); // This object's engine of that name, bound on first use (at most once per object; a failed bind is remembered).
+	void sync_engine(engine_entry &entry, bool force); // Make the engine carry exactly this object's settings: the values the script set, and the platform defaults for everything else. Does nothing when the engine already carries them, unless forced.
+	tts_engine *active_engine(bool force_sync = false); // Resolves this object's engine for the current voice, syncs our settings onto it, and returns it (or null on failure).
 	int platform_voice_index(); // When the script has not chosen a voice: the index in voices of the voice the engine is actually speaking with, or -1 if the engine cannot say or that voice is not in the list.
 	void *speak_to_pcm(const std::string &text, tts_audio_data** datablock); // Returns pointer to trimmed sample.
 	bool schedule(soundptr &s, bool interrupt);
