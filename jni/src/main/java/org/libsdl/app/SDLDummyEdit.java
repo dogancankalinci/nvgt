@@ -1,6 +1,7 @@
 package org.libsdl.app;
 
 import android.content.*;
+import android.content.res.Configuration;
 import android.text.InputType;
 import android.view.*;
 import android.view.inputmethod.EditorInfo;
@@ -57,6 +58,17 @@ public class SDLDummyEdit extends View implements View.OnKeyListener
         ic = new SDLInputConnection(this, true);
 
         outAttrs.inputType = input_type;
+        // With an external keyboard the input method gets the keys first. One that suggests or corrects words keeps some of them as text it
+        // is still composing and hands the others back as plain keys, so letters came doubled and in the wrong order, and words were changed
+        // without anything a player who cannot see the screen would notice. Without suggestions it hands every key back. The on-screen
+        // keyboard keeps them.
+        Configuration config = getResources().getConfiguration();
+        if ((input_type & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT
+                && config.keyboard == Configuration.KEYBOARD_QWERTY
+                && config.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO) {
+            outAttrs.inputType = (input_type & ~(InputType.TYPE_TEXT_FLAG_AUTO_CORRECT | InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE))
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        }
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI |
                               EditorInfo.IME_FLAG_NO_FULLSCREEN /* API 11 */;
 

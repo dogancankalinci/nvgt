@@ -39,6 +39,7 @@
 #include <SDL3/SDL.h>
 #include <obfuscate.h>
 #include <thread.h>
+#include <deque>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -391,6 +392,17 @@ static int g_tray_count = 0; // Live system_tray icons, so that wait() keeps pum
 static thread_id_t g_tray_thread_id = 0; // Tray menus are serviced by the event pump of the thread that created them, which on Windows is the thread owning SDL's hidden tray window.
 
 static std::vector<SDL_Event> post_events; // holds events that should be processed after the next wait() call.
+// Typing that waits for the next refresh_window(). An on-screen keyboard or an input method that replaces text it already gave (autocorrect,
+// a composition committed differently, dictation) sends a backspace for every character taken back and then the new text, all at once, while a
+// script reads a frame's typing as one key_pressed(KEY_BACK) and one get_characters(): several backspaces became one, and one that came after
+// text was carried out before it, so that letters were doubled and came out in the wrong order. A frame therefore ends its typing before a
+// backspace that isn't its first or that follows text; that backspace and the typing behind it come with the next frames, in their order.
+// The text of a text event is SDL's temporary memory, which is gone by then, so it is kept here.
+struct held_typing_event {
+	SDL_Event event;
+	std::string text;
+};
+static std::deque<held_typing_event> held_typing;
 bool set_application_name(const std::string& name) {
 	return SDL_SetHintWithPriority(SDL_HINT_APP_NAME, name.c_str(), SDL_HINT_OVERRIDE);
 }
@@ -426,6 +438,7 @@ bool DestroyNVGTWindow() {
 	// stale SDL_Window to SDL_DestroyWindow after SDL_Quit.
 	g_window = nullptr;
 	InputDestroy();
+	held_typing.clear(); // goes with SDL's own queue
 	TTF_Quit();
 	return true;
 }
@@ -506,15 +519,37 @@ void refresh_window() {
 	}
 	SDL_Event evt;
 	std::unordered_set<int> keys_pressed_this_frame;
-	while (SDL_PollEvent(&evt)) {
-		bool evt_handled = false;
+	bool backspace_this_frame = false, text_this_frame = false; // see held_typing
+	auto typing_must_wait = [&](const SDL_Event& e) {
+		return e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.scancode == SDL_SCANCODE_BACKSPACE && (backspace_this_frame || text_this_frame);
+	};
+	auto process_event = [&](SDL_Event& e) {
+		if (e.type == SDL_EVENT_TEXT_INPUT) text_this_frame = true;
+		else if (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_BACKSPACE) backspace_this_frame = true;
 		// If a key_down and then a key_up from the same key gets received in one frame, we need to move the key_up to the next frame to make sure that nvgt code can detect the keydown between calls to wait.
-		if (evt.type == SDL_EVENT_KEY_DOWN) keys_pressed_this_frame.insert(evt.key.scancode);
-		else if (evt.type == SDL_EVENT_KEY_UP && keys_pressed_this_frame.find(evt.key.scancode) != keys_pressed_this_frame.end()) {
-			evt_handled = true;
-			post_events.push_back(evt);
+		if (e.type == SDL_EVENT_KEY_DOWN) keys_pressed_this_frame.insert(e.key.scancode);
+		else if (e.type == SDL_EVENT_KEY_UP && keys_pressed_this_frame.find(e.key.scancode) != keys_pressed_this_frame.end()) {
+			post_events.push_back(e);
+			return;
 		}
-		if (!evt_handled) handle_sdl_event(&evt);
+		handle_sdl_event(&e);
+	};
+	while (!held_typing.empty() && !typing_must_wait(held_typing.front().event)) {
+		held_typing_event held = std::move(held_typing.front()); // taken out first: a script's callback in its handling can run a loop of its own (wait())
+		held_typing.pop_front();
+		if (held.event.type == SDL_EVENT_TEXT_INPUT) held.event.text.text = held.text.c_str();
+		process_event(held.event);
+	}
+	while (SDL_PollEvent(&evt)) {
+		const bool typing = evt.type == SDL_EVENT_KEY_DOWN || evt.type == SDL_EVENT_KEY_UP || evt.type == SDL_EVENT_TEXT_INPUT;
+		if (typing && (!held_typing.empty() || typing_must_wait(evt))) // see held_typing
+			held_typing.push_back({evt, evt.type == SDL_EVENT_TEXT_INPUT && evt.text.text ? evt.text.text : ""});
+		else process_event(evt);
+	}
+	// A key_up moved to the next frame goes in front of the typing held for it: the next backspace is another press only once the last one is let go of.
+	if (!held_typing.empty()) {
+		for (auto it = post_events.rbegin(); it != post_events.rend(); ++it) held_typing.push_front({*it, ""});
+		post_events.clear();
 	}
 	if (post_events.size() > 0) {
 		for (SDL_Event& e : post_events)

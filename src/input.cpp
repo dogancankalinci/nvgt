@@ -892,6 +892,11 @@ bool StartTextInput() {
 	#endif
 	SDL_PropertiesID props = SDL_CreateProperties();
 	SDL_SetNumberProperty(props, SDL_PROP_TEXTINPUT_CAPITALIZATION_NUMBER, SDL_CAPITALIZE_NONE);
+	#if defined(TARGET_OS_IOS) && TARGET_OS_IOS
+		// With an external keyboard iOS corrected what was typed by itself, words typed right included, without a word on the screen of a game
+		// to show it. On Android the input connection asks for the same, see SDLDummyEdit.onCreateInputConnection().
+		if (SDL_HasKeyboard()) SDL_SetBooleanProperty(props, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, false);
+	#endif
 	return SDL_StartTextInputWithProperties(g_window ? g_window->get_sdl_window() : nullptr, props);
 }
 

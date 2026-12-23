@@ -5,6 +5,8 @@ import android.os.Build;
 import android.text.Editable;
 import android.view.*;
 import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 
 class SDLInputConnection extends BaseInputConnection
@@ -52,6 +54,31 @@ class SDLInputConnection extends BaseInputConnection
         }
         updateText();
         return true;
+    }
+
+    /**
+     * The text of a key typed on a physical keyboard, which the input method handed back. While it was composing, commitText() put the key's
+     * character in the place of the whole composition: the letters before it were lost here and came again with the input method's next
+     * change. The composition is kept as it stands instead, the character goes behind it, and the input method starts afresh, as an editor
+     * that reports its changes has it.
+     */
+    static boolean commitKeyText(InputConnection ic, String text) {
+        boolean composing = false;
+        if (ic instanceof SDLInputConnection) {
+            Editable content = ((SDLInputConnection) ic).getEditable();
+            composing = content != null && getComposingSpanStart(content) != -1;
+            if (composing) {
+                ic.finishComposingText();
+            }
+        }
+        boolean result = ic.commitText(text, 1);
+        if (composing && SDLActivity.mTextEdit != null) {
+            InputMethodManager imm = (InputMethodManager) SDL.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.restartInput(SDLActivity.mTextEdit);
+            }
+        }
+        return result;
     }
 
     @Override

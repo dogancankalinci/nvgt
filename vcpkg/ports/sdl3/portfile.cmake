@@ -9,6 +9,7 @@ vcpkg_from_github(
         android-startup-focus-loss-anr.patch
         android-no-glfinish-on-minimize.patch
         fix-freebsd.patch
+        ios-replaced-text-sends-its-backspaces.patch
 )
 
 string(COMPARE EQUAL "${VCPKG_LIBRARY_LINKAGE}" "static" SDL_STATIC)

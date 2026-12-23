@@ -1,0 +1,15 @@
+diff --git a/src/video/uikit/SDL_uikitviewcontroller.m b/src/video/uikit/SDL_uikitviewcontroller.m
+--- a/src/video/uikit/SDL_uikitviewcontroller.m
++++ b/src/video/uikit/SDL_uikitviewcontroller.m
+@@ -581,7 +581,10 @@
+                 break;
+             }
+         }
+-        if (matchLength < committedText.length && !SDL_HasKeyboard()) {
++        /* With a hardware keyboard its backspace key sends its own key event, so a text that only got shorter sends none here. A text that
++         * was replaced (autocorrect, a suggestion, two spaces made a full stop, smart quotes) came from no such key: without the backspaces
++         * the corrected letters were added behind the ones they replaced, so letters were doubled and came out of order. */
++        if (matchLength < committedText.length && (!SDL_HasKeyboard() || matchLength < textField.text.length)) {
+             size_t deleteLength = SDL_utf8strlen([[committedText substringFromIndex:matchLength] UTF8String]);
+             while (deleteLength > 0) {
+                 // Send distinct down and up events for each backspace action

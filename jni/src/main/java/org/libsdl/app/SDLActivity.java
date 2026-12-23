@@ -1542,7 +1542,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
             if (isTextInputEvent(event)) {
                 if (ic != null) {
-                    ic.commitText(String.valueOf((char) event.getUnicodeChar()), 1);
+                    SDLInputConnection.commitKeyText(ic, String.valueOf((char) event.getUnicodeChar()));
                 } else {
                     SDLInputConnection.nativeCommitText(String.valueOf((char) event.getUnicodeChar()), 1);
                 }
