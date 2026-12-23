@@ -1,0 +1,38 @@
+# GitHub sometimes has no macOS machine free for a job: after fifteen minutes in the queue the job ends as cancelled with
+# "The job was not acquired by Runner of type hosted even after multiple attempts" and the whole run counts as failed,
+# although nothing was built. This runs such jobs again by itself, later and later, up to seven times. A run that failed for
+# any other reason is left alone, and so is a run whose branch has moved on.
+name: retry jobs that got no runner
+on:
+  workflow_run:
+    workflows: [release, private legacy sound, keep dependency caches warm]
+    types: [completed]
+permissions:
+  actions: write
+  checks: read
+  contents: read
+jobs:
+  retry:
+    if: ${{ github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.run_attempt < 8 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+    - name: run the jobs again when no runner was available
+      run: |
+        lost=0; other=0
+        while read -r id conclusion; do
+          [ -z "$id" ] && continue
+          if gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message' | grep -q "not acquired by Runner"; then lost=$((lost + 1)); else other=$((other + 1)); echo "job $id: $conclusion for another reason"; fi
+        done < <(gh api --paginate "repos/$REPO/actions/runs/$RUN/attempts/$ATTEMPT/jobs?per_page=100" --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "\(.id) \(.conclusion)"')
+        echo "attempt $ATTEMPT: $lost job(s) without a runner, $other failed for another reason"
+        if [ "$lost" -eq 0 ] || [ "$other" -gt 0 ]; then exit 0; fi
+        sleep $((ATTEMPT * 1200))
+        if [ "$(gh api "repos/$REPO/commits/$BRANCH" --jq .sha)" != "$SHA" ]; then echo "the branch has moved on"; exit 0; fi
+        gh api -X POST "repos/$REPO/actions/runs/$RUN/rerun-failed-jobs" || gh api -X POST "repos/$REPO/actions/runs/$RUN/rerun"
