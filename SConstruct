@@ -642,11 +642,11 @@ elif env["NVGT_TARGET"] == "android":
 			android_deps.extend(env.Install(dest, libcxx_path))
 			android_deps.extend(env.Install(dest, os.path.join(abi_dev, "lib/libSDL3.so")))
 			prune_android_libs(dest, {libname + ".so", os.path.basename(libcxx_path), "libSDL3.so"})
-			# The compiler-less stub (nvgt_android_nc.bin, selected with #pragma stub nc) links the stub's own objects against angelscript_nc.
-			if variant == "stub" and "angelscript" in venv["LIBS"]:
+			# The compiler-less stubs (nvgt_android_nc.bin and nvgt_android_nc_iap.bin, selected with #pragma stub nc) link the objects of the stub they belong to against angelscript_nc.
+			if variant in ("stub", "stub_iap") and "angelscript" in venv["LIBS"]:
 				nc_env = venv.Clone()
 				nc_env.Replace(LIBS = ["angelscript_nc" if l == "angelscript" else l for l in venv["LIBS"]])
-				nc_dest = f"jni/libs/stub_nc/{abi}"
+				nc_dest = f"jni/libs/{variant.replace('stub', 'stub_nc')}/{abi}"
 				nc_lib = nc_env.SharedLibrary(os.path.join(nc_dest, "libgame"), objs)
 				if android_static_plugins: nc_env.Depends(nc_lib, [n for n in Flatten(abi_static_libs) if not isinstance(n, str)])
 				android_deps.append(nc_lib)
@@ -659,7 +659,7 @@ elif env["NVGT_TARGET"] == "android":
 		original_dir = os.getcwd()
 		os.chdir("jni")
 		try:
-			subprocess.check_call(env["GRADLE_CMD"] + ["assembleStubRelease", "assembleStubncRelease", "assembleStubIapRelease", "assembleRunnerRelease"])
+			subprocess.check_call(env["GRADLE_CMD"] + ["assembleStubRelease", "assembleStubncRelease", "assembleStubIapRelease", "assembleStubncIapRelease", "assembleRunnerRelease"])
 		finally:
 			os.chdir(original_dir)
 	apk_alias = env.Alias("android_apk", android_deps)

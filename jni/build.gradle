@@ -55,6 +55,10 @@ android {
 			dimension "version"
 			applicationId "com.samtupy.nvgt.stub"
 		}
+		stubncIap { // compiler-less stub with in-app purchases, packaged as nvgt_android_nc_iap.bin
+			dimension "version"
+			applicationId "com.samtupy.nvgt.stub"
+		}
 	}
 
 	sourceSets {
@@ -77,10 +81,16 @@ android {
 			jniLibs.srcDirs = ['libs/stub_nc']
 			assets.srcDirs = []
 		}
+		stubncIap {
+			manifest.srcFile 'src/stubIap/AndroidManifest.xml'
+			java.srcDirs = ['src/stubIap/java', 'src/iap/java']
+			jniLibs.srcDirs = ['libs/stub_nc_iap']
+			assets.srcDirs = []
+		}
 	}
 	applicationVariants.all { variant ->
 		def flavorName = variant.productFlavors[0].name
-		if (flavorName in ["stub", "stubnc", "stubIap"]) {
+		if (flavorName in ["stub", "stubnc", "stubIap", "stubncIap"]) {
 			variant.getAssembleProvider().configure() {
 				it.doLast {
 					variant.outputs.each { output ->
@@ -106,8 +116,10 @@ dependencies {
 	// kotlin-bom aligns kotlin-stdlib with its pre-1.8 split jdk7/jdk8 jars: billing 9 pulls
 	// stdlib 1.8.22 while other transitives pull *-jdk8:1.6.21, tripping checkDuplicateClasses.
 	stubIapImplementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
+	stubncIapImplementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
 	// Pinned to exactly 8.0.0: Google Play requires PBL 8+ after 2026-08-31, and 8.0.0 is the
 	// only 8+/9 release whose own manifest still allows minSdk 21 (8.1.0+ and 9.x require 23).
-	// Bumping this past 8.0.0 therefore forces the stubIap flavor's minSdk up to 23.
+	// Bumping this past 8.0.0 therefore forces the minSdk of both IAP flavors up to 23.
 	stubIapImplementation 'com.android.billingclient:billing:8.0.0'
+	stubncIapImplementation 'com.android.billingclient:billing:8.0.0'
 }
