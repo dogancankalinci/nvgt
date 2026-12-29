@@ -53,6 +53,8 @@
 #endif
 #ifdef __linux__
 #include <SDL3/SDL_loadso.h>
+#include <SDL3/SDL_system.h>
+#include <dlfcn.h>
 static void quiet_alsa_handler(const char *file, int line, const char *function, int err, const char *fmt, ...) {}
 #endif
 using namespace std;
@@ -104,22 +106,156 @@ static void drain_aaudio_reroutes(ma_device* device) {
 	}
 }
 // AAudio's framework callbacks run on binder threads and can still be under way when a stream is closed: a device update that finds the stream disconnected goes on using it after calling the error callback, whose reroute job closes it on the job thread, and the audio service can be setting its volume meanwhile. Android 11 and 12 then crash inside libaaudio on the freed stream. Oboe, Google's AAudio library, stops a stream and sleeps for one burst, 10 to 100 ms, before closing it for this reason. MiniAudio closes every stream, its reroutes included, through the context's pointer, so the context gets one that does the same.
-static ma_proc g_aaudio_stream_close = nullptr, g_aaudio_stream_request_stop = nullptr, g_aaudio_stream_get_sample_rate = nullptr, g_aaudio_stream_get_frames_per_burst = nullptr;
+typedef int32_t (*aaudio_stream_function)(void*);
+static aaudio_stream_function g_aaudio_stream_close = nullptr, g_aaudio_stream_request_stop = nullptr, g_aaudio_stream_get_sample_rate = nullptr, g_aaudio_stream_get_frames_per_burst = nullptr;
+// Android 12 needs more than that. When the phone starts ringing and when a call ends, its audio service sets the volume of every stream an app has, stopped ones too, and AAudio carries that out without the lock that closing a stream takes (Android 13 takes it), so a stream closed at that very moment is used after it was freed. The same events change the audio route, which is when MiniAudio closes its stream to open another. So there the stream is only stopped at first, and closed some seconds later by a thread of its own, when the call's start or end is over.
+// MiniAudio lets go of the device as soon as closing returns, so nothing may reach it through the stream in those seconds. For that, AAudio's callbacks go through a relay, which closing cuts once a callback still running has returned. A relay is never freed, as AAudio may hold on to it longer than to the stream.
+struct aaudio_relay {
+	ma_proc data = nullptr, error = nullptr;
+	void* device = nullptr;
+	int32_t silence_bytes = 0; // Of one frame, 0 for a recording stream.
+	bool close_later = false; // Only a playback stream that isn't a fast (MMAP) one has the defect.
+	std::atomic<bool> cut = false;
+	std::atomic<int> running = 0;
+};
+struct aaudio_late_closing {
+	void (*set_data_callback)(void*, void*, void*) = nullptr;
+	void (*set_error_callback)(void*, void*, void*) = nullptr;
+	int32_t (*open_stream)(void*, void**) = nullptr;
+	aaudio_stream_function get_direction = nullptr, get_format = nullptr, get_channel_count = nullptr;
+	bool (*is_mmap_used)(void*) = nullptr;
+	std::mutex relays_mutex;
+	std::unordered_map<void*, aaudio_relay*> relays; // By builder until its stream is open, then by stream.
+	std::timed_mutex closing;
+	std::unordered_set<void*> waiting; // The streams that are stopped but not closed yet, under closing.
+};
+static aaudio_late_closing* g_aaudio_late_closing = nullptr; // Only on Android 12, and never freed, as its threads can outlive the program's static objects.
+static int32_t relay_aaudio_data(void* stream, void* user, void* audio, int32_t frames) {
+	aaudio_relay* relay = (aaudio_relay*)user;
+	int32_t result = 0; // Continue.
+	relay->running++;
+	if (!relay->cut) result = ((int32_t (*)(void*, void*, void*, int32_t))relay->data)(stream, relay->device, audio, frames);
+	else if (frames > 0) memset(audio, 0, size_t(frames) * relay->silence_bytes);
+	relay->running--;
+	return result;
+}
+static void relay_aaudio_error(void* stream, void* user, int32_t error) {
+	aaudio_relay* relay = (aaudio_relay*)user;
+	relay->running++;
+	if (!relay->cut) ((void (*)(void*, void*, int32_t))relay->error)(stream, relay->device, error);
+	relay->running--;
+}
+static aaudio_relay* get_aaudio_builder_relay(void* builder, void* device) {
+	try {
+		std::lock_guard<std::mutex> lock(g_aaudio_late_closing->relays_mutex);
+		aaudio_relay*& relay = g_aaudio_late_closing->relays[builder];
+		if (!relay) relay = new aaudio_relay;
+		relay->device = device;
+		return relay;
+	} catch (std::bad_alloc&) {
+		return nullptr;
+	}
+}
+static void set_aaudio_data_callback(void* builder, void* callback, void* device) {
+	aaudio_relay* relay = get_aaudio_builder_relay(builder, device);
+	if (relay) relay->data = (ma_proc)callback;
+	g_aaudio_late_closing->set_data_callback(builder, relay ? (void*)relay_aaudio_data : callback, relay ? relay : device);
+}
+static void set_aaudio_error_callback(void* builder, void* callback, void* device) {
+	aaudio_relay* relay = get_aaudio_builder_relay(builder, device);
+	if (relay) relay->error = (ma_proc)callback;
+	g_aaudio_late_closing->set_error_callback(builder, relay ? (void*)relay_aaudio_error : callback, relay ? relay : device);
+}
+static int32_t open_aaudio_stream(void* builder, void** stream) {
+	aaudio_late_closing& late = *g_aaudio_late_closing;
+	int32_t result = late.open_stream(builder, stream);
+	std::lock_guard<std::mutex> lock(late.relays_mutex);
+	auto node = late.relays.extract(builder);
+	if (!node || !node.mapped()) return result;
+	aaudio_relay* relay = node.mapped();
+	if (result != 0) {
+		delete relay;
+		return result;
+	}
+	if (late.get_direction(*stream) == 0) { // Playback.
+		relay->silence_bytes = late.get_channel_count(*stream) * (late.get_format(*stream) == 1 ? 2 : 4); // 16 bit or float, MiniAudio opens no other.
+		relay->close_later = relay->data && relay->error && (!late.is_mmap_used || !late.is_mmap_used(*stream));
+	}
+	node.key() = *stream;
+	late.relays.insert(std::move(node));
+	return result;
+}
+// Cuts a stopped stream off its device, and true if it will be closed later.
+static bool close_aaudio_stream_later(void* stream) {
+	if (!g_aaudio_late_closing) return false;
+	aaudio_late_closing& late = *g_aaudio_late_closing;
+	aaudio_relay* relay = nullptr;
+	{
+		std::lock_guard<std::mutex> lock(late.relays_mutex);
+		if (auto node = late.relays.extract(stream)) relay = node.mapped();
+	}
+	if (!relay) return false; // One MiniAudio only opened to look at.
+	relay->cut = true;
+	while (relay->running) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	if (!relay->close_later) return false;
+	try {
+		std::lock_guard<std::timed_mutex> lock(late.closing);
+		if (late.waiting.size() >= 4) return false; // Each holds one of the few tracks the system has for an app.
+		late.waiting.insert(stream);
+		try {
+			std::thread([stream, &late]() {
+				std::this_thread::sleep_for(std::chrono::seconds(5));
+				std::lock_guard<std::timed_mutex> lock(late.closing);
+				if (late.waiting.erase(stream)) g_aaudio_stream_close(stream);
+			}).detach();
+		} catch (std::exception&) {
+			late.waiting.erase(stream);
+			return false;
+		}
+		return true;
+	} catch (std::exception&) {
+		return false;
+	}
+}
 static int32_t close_aaudio_stream_after_callbacks(void* stream) {
-	typedef int32_t (*aaudio_stream_function)(void*);
-	((aaudio_stream_function)g_aaudio_stream_request_stop)(stream);
-	long long rate = ((aaudio_stream_function)g_aaudio_stream_get_sample_rate)(stream), burst = ((aaudio_stream_function)g_aaudio_stream_get_frames_per_burst)(stream);
+	g_aaudio_stream_request_stop(stream);
+	if (close_aaudio_stream_later(stream)) return 0;
+	long long rate = g_aaudio_stream_get_sample_rate(stream), burst = g_aaudio_stream_get_frames_per_burst(stream);
 	std::this_thread::sleep_for(std::chrono::milliseconds(std::clamp(rate > 0 && burst > 0? 1 + burst * 1000 / rate : 0LL, 10LL, 100LL)));
-	return ((aaudio_stream_function)g_aaudio_stream_close)(stream);
+	return g_aaudio_stream_close(stream);
 }
 static void delay_aaudio_stream_closes(ma_context* context) {
-	if (context->backend != ma_backend_aaudio || context->aaudio.AAudioStream_close == (ma_proc)close_aaudio_stream_after_callbacks) return;
-	if (!context->aaudio.AAudioStream_close || !context->aaudio.AAudioStream_requestStop || !context->aaudio.AAudioStream_getSampleRate || !context->aaudio.AAudioStream_getFramesPerBurst) return;
-	g_aaudio_stream_close = context->aaudio.AAudioStream_close;
-	g_aaudio_stream_request_stop = context->aaudio.AAudioStream_requestStop;
-	g_aaudio_stream_get_sample_rate = context->aaudio.AAudioStream_getSampleRate;
-	g_aaudio_stream_get_frames_per_burst = context->aaudio.AAudioStream_getFramesPerBurst;
-	context->aaudio.AAudioStream_close = (ma_proc)close_aaudio_stream_after_callbacks;
+	auto& aaudio = context->aaudio;
+	if (context->backend != ma_backend_aaudio || aaudio.AAudioStream_close == (ma_proc)close_aaudio_stream_after_callbacks) return;
+	if (!aaudio.AAudioStream_close || !aaudio.AAudioStream_requestStop || !aaudio.AAudioStream_getSampleRate || !aaudio.AAudioStream_getFramesPerBurst) return;
+	g_aaudio_stream_close = (aaudio_stream_function)aaudio.AAudioStream_close;
+	g_aaudio_stream_request_stop = (aaudio_stream_function)aaudio.AAudioStream_requestStop;
+	g_aaudio_stream_get_sample_rate = (aaudio_stream_function)aaudio.AAudioStream_getSampleRate;
+	g_aaudio_stream_get_frames_per_burst = (aaudio_stream_function)aaudio.AAudioStream_getFramesPerBurst;
+	aaudio.AAudioStream_close = (ma_proc)close_aaudio_stream_after_callbacks;
+	int sdk = SDL_GetAndroidSDKVersion();
+	if ((sdk != 31 && sdk != 32) || g_aaudio_late_closing) return;
+	aaudio_stream_function get_direction = (aaudio_stream_function)dlsym(aaudio.hAAudio, "AAudioStream_getDirection");
+	if (!get_direction || !aaudio.AAudioStreamBuilder_setDataCallback || !aaudio.AAudioStreamBuilder_setErrorCallback || !aaudio.AAudioStreamBuilder_openStream || !aaudio.AAudioStream_getFormat || !aaudio.AAudioStream_getChannelCount) return;
+	g_aaudio_late_closing = new aaudio_late_closing;
+	g_aaudio_late_closing->get_direction = get_direction;
+	g_aaudio_late_closing->is_mmap_used = (bool (*)(void*))dlsym(aaudio.hAAudio, "AAudioStream_isMMapUsed");
+	g_aaudio_late_closing->get_format = (aaudio_stream_function)aaudio.AAudioStream_getFormat;
+	g_aaudio_late_closing->get_channel_count = (aaudio_stream_function)aaudio.AAudioStream_getChannelCount;
+	g_aaudio_late_closing->set_data_callback = (void (*)(void*, void*, void*))aaudio.AAudioStreamBuilder_setDataCallback;
+	g_aaudio_late_closing->set_error_callback = (void (*)(void*, void*, void*))aaudio.AAudioStreamBuilder_setErrorCallback;
+	g_aaudio_late_closing->open_stream = (int32_t (*)(void*, void**))aaudio.AAudioStreamBuilder_openStream;
+	aaudio.AAudioStreamBuilder_setDataCallback = (ma_proc)set_aaudio_data_callback;
+	aaudio.AAudioStreamBuilder_setErrorCallback = (ma_proc)set_aaudio_error_callback;
+	aaudio.AAudioStreamBuilder_openStream = (ma_proc)open_aaudio_stream;
+	std::atexit([]() { // What still waits is closed now, while the system's libraries are all there.
+		aaudio_late_closing& late = *g_aaudio_late_closing;
+		if (!late.closing.try_lock_for(std::chrono::seconds(1))) return;
+		if (!late.waiting.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		for (void* stream : late.waiting) g_aaudio_stream_close(stream);
+		late.waiting.clear();
+		late.closing.unlock();
+	});
 }
 #endif
 static void uninit_device(ma_device* device) {
