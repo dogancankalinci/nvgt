@@ -585,6 +585,7 @@ class http : public RefCountedObject, Runnable, public SynchronizedObject {
 	UUID _uuid;
 	string _request_body, _response_body, _user_agent;
 	Thread worker;
+	std::mutex _join_mutex; // Script threads can wait for and ask about one request together, but Poco's join isn't made for that: each of them would join the thread that has just ended, and Android ends the program for the second.
 	URI _url;
 	streamsize _bytes_downloaded;
 	atomic<bool> _keepalive;
@@ -616,7 +617,7 @@ public:
 	void reset(bool configuration = false) {
 		if (worker.isRunning()) {
 			notify();
-			worker.join();
+			wait();
 		}
 		_request_body = _response_body = "";
 		_creds.clear();
@@ -761,10 +762,12 @@ public:
 	unsigned int get_keepalive_timeout() const { return _keepalive_timeout; }
 	void set_keepalive_timeout(unsigned int timeout) { _keepalive_timeout = timeout; }
 	void wait() {
-		if (!worker.isRunning()) return;
-		return worker.join();
+		std::lock_guard<std::mutex> lock(_join_mutex);
+		if (worker.isRunning()) worker.join();
 	}
 	bool is_complete() {
+		std::unique_lock<std::mutex> lock(_join_mutex, std::try_to_lock);
+		if (!lock) return !worker.isRunning(); // Another thread waits for the request, maybe for long.
 		return !worker.isRunning() || worker.tryJoin(0);
 	}
 	bool is_running() const {
