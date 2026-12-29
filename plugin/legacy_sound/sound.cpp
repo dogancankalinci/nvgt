@@ -66,6 +66,12 @@
 #if defined(__APPLE__) && TARGET_OS_IPHONE && defined(NVGT_PLUGIN_STATIC)
 	#include <dlfcn.h> // see plugin_main
 #endif
+#ifdef __ANDROID__
+	#include <link.h>
+	#include <sys/mman.h>
+	#include <unistd.h>
+	#include "../../src/aaudio_guard.h"
+#endif
 #include <new>
 #include <thread>
 #include <sys/types.h>
@@ -2624,8 +2630,63 @@ void RegisterScriptSound(asIScriptEngine* engine) {
 	engine->RegisterGlobalProperty("mixer@ sound_default_mixer", &g_default_mixer);
 	// engine->SetDefaultNamespace("");
 }
+#ifdef __ANDROID__
+// When its device goes away, as at the start and the end of a phone call, BASS opens a new AAudio stream and closes the old one at once, without stopping it. That can crash inside Android, see aaudio_guard.h. BASS looks AAudio's functions up with dlsym when it first needs a device, so before that its import of dlsym is pointed to this one, which hands it the guarded functions.
+static void* bass_dlsym(void* library, const char* name) {
+	void* function = dlsym(library, name);
+	void* guarded = function ? guarded_aaudio_function(name) : nullptr;
+	return guarded ? guarded : function;
+}
+static void replace_library_import(const char* base, const char* name, void* replacement) {
+	#ifdef __LP64__
+	typedef ElfW(Rela) relocation;
+	const int relocations_tag = DT_RELA, relocations_size_tag = DT_RELASZ, symbol_shift = 32;
+	#else
+	typedef ElfW(Rel) relocation;
+	const int relocations_tag = DT_REL, relocations_size_tag = DT_RELSZ, symbol_shift = 8;
+	#endif
+	const ElfW(Ehdr)* header = (const ElfW(Ehdr)*)base; // The first segment starts at address 0 of the file, as in every library a linker makes.
+	const ElfW(Phdr)* segments = (const ElfW(Phdr)*)(base + header->e_phoff);
+	const ElfW(Dyn)* dynamic = nullptr;
+	for (int i = 0; i < header->e_phnum; i++) {
+		if (segments[i].p_type == PT_DYNAMIC) dynamic = (const ElfW(Dyn)*)(base + segments[i].p_vaddr);
+	}
+	if (!dynamic) return;
+	const ElfW(Sym)* symbols = nullptr;
+	const char* strings = nullptr;
+	const relocation* tables[2] = {};
+	size_t sizes[2] = {};
+	for (; dynamic->d_tag != DT_NULL; dynamic++) {
+		if (dynamic->d_tag == DT_SYMTAB) symbols = (const ElfW(Sym)*)(base + dynamic->d_un.d_ptr);
+		else if (dynamic->d_tag == DT_STRTAB) strings = base + dynamic->d_un.d_ptr;
+		else if (dynamic->d_tag == DT_JMPREL) tables[0] = (const relocation*)(base + dynamic->d_un.d_ptr);
+		else if (dynamic->d_tag == DT_PLTRELSZ) sizes[0] = dynamic->d_un.d_val;
+		else if (dynamic->d_tag == relocations_tag) tables[1] = (const relocation*)(base + dynamic->d_un.d_ptr);
+		else if (dynamic->d_tag == relocations_size_tag) sizes[1] = dynamic->d_un.d_val;
+	}
+	if (!symbols || !strings) return;
+	size_t page = sysconf(_SC_PAGESIZE);
+	for (int t = 0; t < 2; t++) {
+		if (!tables[t]) continue;
+		for (size_t i = 0; i < sizes[t] / sizeof(relocation); i++) {
+			size_t symbol = tables[t][i].r_info >> symbol_shift;
+			if (!symbol || strcmp(strings + symbols[symbol].st_name, name)) continue;
+			void** slot = (void**)(base + tables[t][i].r_offset);
+			// The linker made the page read only. It stays writable from here on, as it can also hold data that BASS writes to.
+			if (mprotect((void*)((uintptr_t)slot & ~(page - 1)), page, PROT_READ | PROT_WRITE) == 0) __atomic_store_n(slot, replacement, __ATOMIC_SEQ_CST);
+		}
+	}
+}
+static void guard_bass_aaudio() {
+	Dl_info info;
+	if (guarded_aaudio_function("AAudioStream_close") && dladdr((void*)BASS_Init, &info) && info.dli_fbase) replace_library_import((const char*)info.dli_fbase, "dlsym", (void*)bass_dlsym);
+}
+#endif
 plugin_main(nvgt_plugin_shared* shared) {
 	prepare_plugin(shared);
+	#ifdef __ANDROID__
+	guard_bass_aaudio();
+	#endif
 	#if defined(__APPLE__) && TARGET_OS_IPHONE && defined(NVGT_PLUGIN_STATIC)
 	// A stub that embeds this plugin links BASS weakly, since the frameworks are only bundled with games that load the
 	// plugin. A package that lacks them must fail here, with a message, rather than at the first call into nothing.
