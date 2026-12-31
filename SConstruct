@@ -373,7 +373,7 @@ if "version.cpp" in sources: sources.remove("version.cpp")
 # has gone stale - rather than on every build, which would relink everything each time.
 def nvgt_current_revision():
 	try:
-		if not os.path.isdir(".git"): return "release" # matches what the generator writes without a repository
+		if not os.path.exists(".git"): return "release" # matches what the generator writes without a repository
 		return subprocess.check_output(["git", "rev-parse", "HEAD"], stderr = subprocess.DEVNULL).decode().strip()
 	except Exception:
 		return "release" # git missing or not runnable: leave the generator to decide

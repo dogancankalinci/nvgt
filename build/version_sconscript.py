@@ -9,7 +9,7 @@ from datetime import datetime
 def generate_version(env = None, target = None, source = None):
 	basedir = os.path.dirname(os.path.dirname(__file__)) if not is_scons else ""
 	git_hash = "release"
-	try: git_hash = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip() if os.path.isdir(os.path.join(basedir, ".git")) else "release"
+	try: git_hash = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip() if os.path.exists(os.path.join(basedir, ".git")) else "release"
 	except: pass # git must not be on path
 	datetime_now = datetime.now().astimezone().strftime("%A, %B %d, %Y at %I:%M:%S %p %Z")
 	timestamp = int(datetime.now().timestamp())

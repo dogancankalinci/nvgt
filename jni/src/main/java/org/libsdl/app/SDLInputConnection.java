@@ -1,43 +1,43 @@
 package org.libsdl.app;
 
-import android.content.*;
-import android.os.Build;
+import android.content.Context;
 import android.text.Editable;
-import android.view.*;
+import android.view.KeyEvent;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputConnectionWrapper;
 import android.view.inputmethod.InputMethodManager;
-import android.widget.EditText;
 
-class SDLInputConnection extends BaseInputConnection
+/* Thin wrapper around the EditText's own (Editable) input connection.
+ *
+ * SDLDummyEdit is a real EditText, so we let the IME edit its real text via the
+ * native EditableInputConnection (super.onCreateInputConnection). That keeps the
+ * editable, cursor, composing region and accessibility (TalkBack) all working
+ * correctly through every delete path (deleteSurroundingText, composing shrink,
+ * KEYCODE_DEL).
+ *
+ * The text<->native synchronization is handled by SDLDummyEdit's TextWatcher.
+ * This wrapper only intercepts the soft return key and exposes the native
+ * helper methods.
+ */
+class SDLInputConnection extends InputConnectionWrapper
 {
-    protected EditText mEditText;
-    protected String mCommittedText = "";
+    private final SDLDummyEdit mEdit;
 
-    SDLInputConnection(View targetView, boolean fullEditor) {
-        super(targetView, fullEditor);
-        mEditText = new EditText(SDL.getContext());
-    }
-
-    @Override
-    public Editable getEditable() {
-        return mEditText.getEditableText();
+    SDLInputConnection(InputConnection target, boolean mutable, SDLDummyEdit edit) {
+        super(target, mutable);
+        mEdit = edit;
     }
 
     @Override
     public boolean sendKeyEvent(KeyEvent event) {
-        /*
-         * This used to handle the keycodes from soft keyboard (and IME-translated input from hardkeyboard)
-         * However, as of Ice Cream Sandwich and later, almost all soft keyboard doesn't generate key presses
-         * and so we need to generate them ourselves in commitText.  To avoid duplicates on the handful of keys
-         * that still do, we empty this out.
-         */
+        mEdit.syncPending(); // The key comes behind the text typed before it.
 
         /*
-         * Return DOES still generate a key event, however.  So rather than using it as the 'click a button' key
-         * as we do with physical keyboards, let's just use it to hide the keyboard.
+         * Return DOES still generate a key event. Rather than letting it reach
+         * the editor, use it to fire SDL's soft-return logic (e.g. hide the
+         * keyboard).
          */
-
         if (event.getKeyCode() == KeyEvent.KEYCODE_ENTER) {
             if (SDLActivity.onNativeSoftReturnKey()) {
                 return true;
@@ -45,15 +45,6 @@ class SDLInputConnection extends BaseInputConnection
         }
 
         return super.sendKeyEvent(event);
-    }
-
-    @Override
-    public boolean commitText(CharSequence text, int newCursorPosition) {
-        if (!super.commitText(text, newCursorPosition)) {
-            return false;
-        }
-        updateText();
-        return true;
     }
 
     /**
@@ -65,8 +56,8 @@ class SDLInputConnection extends BaseInputConnection
     static boolean commitKeyText(InputConnection ic, String text) {
         boolean composing = false;
         if (ic instanceof SDLInputConnection) {
-            Editable content = ((SDLInputConnection) ic).getEditable();
-            composing = content != null && getComposingSpanStart(content) != -1;
+            Editable content = ((SDLInputConnection) ic).mEdit.getText();
+            composing = content != null && BaseInputConnection.getComposingSpanStart(content) != -1;
             if (composing) {
                 ic.finishComposingText();
             }
@@ -81,83 +72,7 @@ class SDLInputConnection extends BaseInputConnection
         return result;
     }
 
-    @Override
-    public boolean setComposingText(CharSequence text, int newCursorPosition) {
-        if (!super.setComposingText(text, newCursorPosition)) {
-            return false;
-        }
-        updateText();
-        return true;
-    }
-
-    @Override
-    public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-        // Workaround to capture backspace key. Ref: http://stackoverflow.com/questions>/14560344/android-backspace-in-webview-baseinputconnection
-        // and https://bugzilla.libsdl.org/show_bug.cgi?id=2265
-        if (beforeLength > 0 && afterLength == 0) {
-            // backspace(s)
-            while (beforeLength-- > 0) {
-                nativeGenerateScancodeForUnichar('\b');
-            }
-            return true;
-       }
-
-        if (!super.deleteSurroundingText(beforeLength, afterLength)) {
-            return false;
-        }
-        updateText();
-        return true;
-    }
-
-    protected void updateText() {
-        final Editable content = getEditable();
-        if (content == null) {
-            return;
-        }
-
-        String text = content.toString();
-        int compareLength = Math.min(text.length(), mCommittedText.length());
-        int matchLength, offset;
-
-        /* Backspace over characters that are no longer in the string */
-        for (matchLength = 0; matchLength < compareLength; ) {
-            int codePoint = mCommittedText.codePointAt(matchLength);
-            if (codePoint != text.codePointAt(matchLength)) {
-                break;
-            }
-            matchLength += Character.charCount(codePoint);
-        }
-        /* FIXME: This doesn't handle graphemes, like '🌬️' */
-        for (offset = matchLength; offset < mCommittedText.length(); ) {
-            int codePoint = mCommittedText.codePointAt(offset);
-            nativeGenerateScancodeForUnichar('\b');
-            offset += Character.charCount(codePoint);
-        }
-
-        if (matchLength < text.length()) {
-            String pendingText = text.subSequence(matchLength, text.length()).toString();
-            if (!SDLActivity.dispatchingKeyEvent()) {
-                for (offset = 0; offset < pendingText.length(); ) {
-                    int codePoint = pendingText.codePointAt(offset);
-                    if (codePoint == '\n') {
-                        if (SDLActivity.onNativeSoftReturnKey()) {
-                            return;
-                        }
-                    }
-                    /* Higher code points don't generate simulated scancodes */
-                    if (codePoint > 0 && codePoint < 128) {
-                        nativeGenerateScancodeForUnichar((char)codePoint);
-                    }
-                    offset += Character.charCount(codePoint);
-                }
-            }
-            SDLInputConnection.nativeCommitText(pendingText, 0);
-        }
-        mCommittedText = text;
-    }
-
     public static native void nativeCommitText(String text, int newCursorPosition);
 
     public static native void nativeGenerateScancodeForUnichar(char c);
 }
-
