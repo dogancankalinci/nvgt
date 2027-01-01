@@ -34,7 +34,7 @@ public final class DialogUtils {
 		final String initial = defaultText != null ? defaultText : "";
 		final CompletableFuture<String> result = new CompletableFuture<>();
 		activity.runOnUiThread(() -> {
-			EditText edit = new EditText(activity);
+			EditText edit = new NVGTEditText(activity);
 			edit.setSingleLine(true);
 			edit.setText(initial);
 			edit.setSelection(initial.length());

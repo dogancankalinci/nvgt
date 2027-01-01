@@ -11,7 +11,8 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
-import android.widget.EditText;
+
+import com.samtupy.nvgt.NVGTEditText;
 
 /* This is a (mostly invisible) editor view that receives the input and defines
  * the pan&scan region. It is a real EditText -- instead of a bare View -- so
@@ -24,7 +25,7 @@ import android.widget.EditText;
  * SDL side. This keeps deletion/composing/accessibility working correctly,
  * which a custom BaseInputConnection layered on top of a real EditText did not.
  */
-public class SDLDummyEdit extends EditText implements View.OnKeyListener
+public class SDLDummyEdit extends NVGTEditText implements View.OnKeyListener
 {
     InputConnection ic;
     int input_type;
