@@ -10,6 +10,7 @@ vcpkg_from_github(
         fix-double-literal-precision.patch
         fix-android-arm32-callfunc.patch
         keep-const-method-calls.patch
+        fix-live-objects-out-of-memory.patch
 )
 
 vcpkg_cmake_configure(

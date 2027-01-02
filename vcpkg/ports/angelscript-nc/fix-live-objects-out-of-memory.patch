@@ -1,0 +1,37 @@
+diff --git a/sdk/angelscript/source/as_context.cpp b/sdk/angelscript/source/as_context.cpp
+index 2f0f229..b9ead9d 100644
+--- a/sdk/angelscript/source/as_context.cpp
++++ b/sdk/angelscript/source/as_context.cpp
+@@ -5296,7 +5296,13 @@ void asCContext::DetermineLiveObjects(asCArray<int> &liveObjects, asUINT stackLe
+ 	}
+ 
+ 	// Determine which object variables that are really live ones
+-	liveObjects.SetLength(func->scriptData->variables.GetLength());
++	// Without memory for the list, as when an "Out of memory" exception is cleaned up, it's left empty. The callers then take
++	// no object for alive, so the frame's value objects aren't destroyed.
++	if( !liveObjects.SetLength(func->scriptData->variables.GetLength()) )
++	{
++		liveObjects.SetLength(0);
++		return;
++	}
+ 	memset(liveObjects.AddressOf(), 0, sizeof(int)*liveObjects.GetLength());
+ 	for( int n = 0; n < (int)func->scriptData->objVariableInfo.GetLength(); n++ )
+ 	{
+@@ -5653,7 +5659,7 @@ bool asCContext::CleanStackFrame(bool catchException)
+ 			else
+ 			{
+ 				// Only destroy the object if it is truly alive
+-				if( liveObjects[n] > 0 )
++				if( n < liveObjects.GetLength() && liveObjects[n] > 0 )
+ 				{
+ 					asASSERT(m_currentFunction->scriptData->variables[n]->type.GetTypeInfo() && m_currentFunction->scriptData->variables[n]->type.GetTypeInfo()->GetFlags() & asOBJ_VALUE);
+ 
+@@ -6157,7 +6163,7 @@ void *asCContext::GetAddressOfVar(asUINT varIndex, asUINT stackLevel, bool dontD
+ 					asCArray<int> liveObjects;
+ 					DetermineLiveObjects(liveObjects, stackLevel);
+ 
+-					if (liveObjects[varIndex] <= 0)
++					if (varIndex >= liveObjects.GetLength() || liveObjects[varIndex] <= 0)
+ 						return 0;
+ 				}
+ 			}
