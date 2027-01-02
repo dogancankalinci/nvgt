@@ -30,7 +30,7 @@
 
 // MiniAudio and BASS both look AAudio's functions up by name. The few that matter for closing a stream are replaced for them by the ones here, see guarded_aaudio_function.
 // AAudio's framework callbacks run on binder threads and can still be under way when a stream is closed: a device update that finds the stream disconnected goes on using it after calling the error callback, in answer to which the stream is closed on another thread. Android then crashes inside libaaudio on the freed stream. Oboe, Google's AAudio library, stops a stream and sleeps for one burst, 10 to 100 ms, before closing it for this reason, and so does this.
-// Android 12 needs more than that. When the phone starts ringing and when a call ends, its audio service sets the volume of every stream an app has, stopped ones too, and AAudio carries that out without the lock that closing a stream takes (Android 13 takes it), so a stream closed at that very moment is used after it was freed. The same events change the audio route, which is when a stream is closed because another was opened in its place. So there the stream is only stopped at first, and closed some seconds later by a thread of its own, when the call's start or end is over.
+// Android 11 and 12 need more than that. When the phone starts ringing and when a call ends, the audio service sets the volume of every stream an app has, stopped ones too, and AAudio carries that out without the lock that closing a stream takes (Android 13 takes it), so a stream closed at that very moment is used after it was freed. The first releases of Android 11 do the same when they tell a stream, a recording one too, that its device changed. The same events change the audio route, which is when a stream is closed because another was opened in its place. So there the stream is only stopped at first, and closed some seconds later by a thread of its own, when the call's start or end is over.
 // Whoever closes a stream lets go of what its callbacks use as soon as closing returns, so the stream mustn't call them in those seconds. For that, the callbacks go through a relay, which closing cuts once a callback still running has returned. A relay is never freed, as AAudio may hold on to it longer than to the stream.
 struct aaudio_callbacks {
 	void *data = nullptr, *data_user = nullptr, *error = nullptr, *error_user = nullptr;
@@ -44,8 +44,8 @@ struct aaudio_relay {
 struct aaudio_guard {
 	typedef int32_t (*stream_function)(void*);
 	stream_function close = nullptr, request_stop = nullptr, get_sample_rate = nullptr, get_frames_per_burst = nullptr;
-	// The rest is for Android 12.
-	bool closes_later = false;
+	// The rest is for Android 11 and 12.
+	bool closes_later = false, android_11 = false;
 	stream_function get_direction = nullptr, get_format = nullptr, get_channel_count = nullptr, delete_builder = nullptr;
 	bool (*is_mmap_used)(void*) = nullptr;
 	void (*set_data_callback)(void*, void*, void*) = nullptr;
@@ -65,7 +65,8 @@ inline aaudio_guard* get_aaudio_guard() { // Null without AAudio. Never freed, a
 		auto load = [library](auto& function, const char* name) { return (function = (std::remove_reference_t<decltype(function)>)dlsym(library, name)) != nullptr; };
 		if (!load(g->close, "AAudioStream_close") || !load(g->request_stop, "AAudioStream_requestStop") || !load(g->get_sample_rate, "AAudioStream_getSampleRate") || !load(g->get_frames_per_burst, "AAudioStream_getFramesPerBurst")) return nullptr;
 		int sdk = android_get_device_api_level();
-		if (sdk != 31 && sdk != 32) return g;
+		if (sdk < 30 || sdk > 32) return g;
+		g->android_11 = sdk == 30;
 		load(g->is_mmap_used, "AAudioStream_isMMapUsed");
 		g->closes_later = load(g->get_direction, "AAudioStream_getDirection") && load(g->get_format, "AAudioStream_getFormat") && load(g->get_channel_count, "AAudioStream_getChannelCount") && load(g->delete_builder, "AAudioStreamBuilder_delete") && load(g->set_data_callback, "AAudioStreamBuilder_setDataCallback") && load(g->set_error_callback, "AAudioStreamBuilder_setErrorCallback") && load(g->open_stream, "AAudioStreamBuilder_openStream");
 		return g;
@@ -159,7 +160,8 @@ inline bool close_aaudio_stream_later(aaudio_guard& guard, void* stream) {
 		relay->cut = true;
 		while (relay->running) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
-	if (guard.get_direction(stream) != 0 || (guard.is_mmap_used && guard.is_mmap_used(stream))) return false; // Only a playback stream that isn't a fast (MMAP) one has the defect.
+	bool recording = guard.get_direction(stream) != 0, fast = guard.is_mmap_used && guard.is_mmap_used(stream);
+	if (guard.android_11 ? recording && fast : recording || fast) return false; // On Android 12 only a playback stream that isn't a fast (MMAP) one has the defect, on Android 11 all but a fast recording one.
 	try {
 		std::lock_guard<std::timed_mutex> lock(guard.closing);
 		if (guard.waiting.size() >= 8) return false; // Each holds one of the tracks the system has for an app, of which there are 40.
