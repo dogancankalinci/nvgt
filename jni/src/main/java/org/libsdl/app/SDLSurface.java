@@ -344,7 +344,9 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         if (enabled) {
             SDLSensorManager.registerListener(mSensorManager, this,
                             mSensorManager.getDefaultSensor(sensortype),
-                            SensorManager.SENSOR_DELAY_GAME);
+                            // Only used to notice that the screen was turned (the sensor functions read the sensors
+                            // natively), so about 5 times a second, not 50: each event is work for the main thread.
+                            SensorManager.SENSOR_DELAY_NORMAL);
         } else {
             SDLSensorManager.unregisterListener(mSensorManager, this,
                             mSensorManager.getDefaultSensor(sensortype));
