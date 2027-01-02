@@ -23,6 +23,9 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.IBinder;
+import android.os.Looper;
 import android.os.LocaleList;
 import android.os.Message;
 import android.os.ParcelFileDescriptor;
@@ -885,6 +888,34 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
     protected static boolean mFullscreenModeActive;
 
+    // Showing and hiding the keyboard makes the caller wait for the system's input method service, which took long enough on the
+    // main thread for Android to report the app as not responding. InputMethodManager takes these calls on any thread and moves
+    // what needs the views to theirs, so they are made on a thread of their own, in the order they were asked for. What is left to
+    // do on the main thread afterwards is skipped when another one was asked for meanwhile. Only used on the main thread.
+    private static Handler mKeyboardHandler;
+    private static int mKeyboardRequests = 0;
+
+    static void callKeyboard(final Runnable call, final Runnable afterwards) {
+        if (mKeyboardHandler == null) {
+            HandlerThread thread = new HandlerThread("SDLKeyboard");
+            thread.start();
+            mKeyboardHandler = new Handler(thread.getLooper());
+        }
+        final int request = ++mKeyboardRequests;
+        mKeyboardHandler.post(() -> {
+            try {
+                call.run();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Unable to show or hide the keyboard", e);
+            }
+            new Handler(Looper.getMainLooper()).post(() -> {
+                if (request == mKeyboardRequests) {
+                    afterwards.run();
+                }
+            });
+        });
+    }
+
     /**
      * This method is called by SDL if SDL did not handle a message itself.
      * This happens if a received message contains an unsupported command.
@@ -960,12 +991,16 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                     mTextEdit.setLayoutParams(new RelativeLayout.LayoutParams(0, 0));
                     // Clear without forwarding to native (avoids spurious backspaces)
                     mTextEdit.clearText();
-                    InputMethodManager imm = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
-                    imm.hideSoftInputFromWindow(mTextEdit.getWindowToken(), 0);
+                    final InputMethodManager imm = (InputMethodManager) context.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    final IBinder window = mTextEdit.getWindowToken();
+                    // The focus only moves once the keyboard is hidden: moving it takes a lock that the hide holds while it waits.
+                    callKeyboard(() -> imm.hideSoftInputFromWindow(window, 0), () -> {
+                        if (mSurface != null) {
+                            mSurface.requestFocus();
+                        }
+                    });
 
                     onNativeScreenKeyboardHidden();
-
-                    mSurface.requestFocus();
                 }
                 break;
             case COMMAND_SET_KEEP_SCREEN_ON:
@@ -1437,12 +1472,13 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             mTextEdit.setVisibility(View.VISIBLE);
             mTextEdit.requestFocus();
 
-            InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-            imm.showSoftInput(mTextEdit, 0);
-
-            if (imm.isAcceptingText()) {
-                onNativeScreenKeyboardShown();
-            }
+            final InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            final SDLDummyEdit view = mTextEdit;
+            callKeyboard(() -> imm.showSoftInput(view, 0), () -> {
+                if (imm.isAcceptingText()) {
+                    onNativeScreenKeyboardShown();
+                }
+            });
         }
     }
 
