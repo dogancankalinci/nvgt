@@ -9,6 +9,7 @@ vcpkg_from_github(
         android-startup-focus-loss-anr.patch
         android-no-glfinish-on-minimize.patch
         android-dont-block-input-while-swapping.patch
+        android-dont-wait-for-context-at-exit.patch
         fix-freebsd.patch
         ios-replaced-text-sends-its-backspaces.patch
 )

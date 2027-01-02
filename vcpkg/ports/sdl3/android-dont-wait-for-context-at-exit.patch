@@ -1,0 +1,99 @@
+diff --git a/src/core/android/SDL_android.c b/src/core/android/SDL_android.c
+index 5d2e3b9..54c8d75 100644
+--- a/src/core/android/SDL_android.c
++++ b/src/core/android/SDL_android.c
+@@ -30,6 +30,7 @@
+ #include "../../video/android/SDL_androidtouch.h"
+ #include "../../video/android/SDL_androidpen.h"
+ #include "../../video/android/SDL_androidvideo.h"
++#include "../../video/android/SDL_androidgl.h"
+ #include "../../video/android/SDL_androidwindow.h"
+ #include "../../joystick/android/SDL_sysjoystick_c.h"
+ #include "../../haptic/android/SDL_syshaptic_c.h"
+@@ -1347,7 +1348,7 @@ retry:
+ 
+ #ifdef SDL_VIDEO_OPENGL_EGL
+         if (data->egl_surface != EGL_NO_SURFACE) {
+-            SDL_EGL_DestroySurface(SDL_GetVideoDevice(), data->egl_surface);
++            Android_GLES_DestroySurface(SDL_GetVideoDevice(), data->egl_surface);
+             data->egl_surface = EGL_NO_SURFACE;
+         }
+ #endif
+diff --git a/src/video/android/SDL_androidgl.c b/src/video/android/SDL_androidgl.c
+index 93d7f5d..63c5ae0 100644
+--- a/src/video/android/SDL_androidgl.c
++++ b/src/video/android/SDL_androidgl.c
+@@ -60,6 +60,44 @@ SDL_GLContext Android_GLES_CreateContext(SDL_VideoDevice *_this, SDL_Window *win
+     return result;
+ }
+ 
++/* Destroying the context can take long, for ever if the graphics driver hangs, and EGL is locked meanwhile.
++ * When the app is closed, the activity's thread destroys the window's surface at the same time and would
++ * wait for it, so it leaves the surface to the thread that destroys the context. Both are only used under
++ * the activity mutex.
++ */
++static bool destroying_context = false;
++static EGLSurface surface_left = EGL_NO_SURFACE;
++
++bool Android_GLES_DestroyContext(SDL_VideoDevice *_this, SDL_GLContext context)
++{
++    bool result;
++
++    Android_LockActivityMutex();
++    destroying_context = true;
++    Android_UnlockActivityMutex();
++
++    result = SDL_EGL_DestroyContext(_this, context);
++
++    Android_LockActivityMutex();
++    destroying_context = false;
++    if (surface_left != EGL_NO_SURFACE) {
++        SDL_EGL_DestroySurface(_this, surface_left);
++        surface_left = EGL_NO_SURFACE;
++    }
++    Android_UnlockActivityMutex();
++
++    return result;
++}
++
++void Android_GLES_DestroySurface(SDL_VideoDevice *_this, EGLSurface egl_surface)
++{
++    if (!destroying_context) {
++        SDL_EGL_DestroySurface(_this, egl_surface);
++    } else if (surface_left == EGL_NO_SURFACE) {
++        surface_left = egl_surface;
++    }
++}
++
+ bool Android_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window)
+ {
+     EGLSurface egl_surface;
+diff --git a/src/video/android/SDL_androidgl.h b/src/video/android/SDL_androidgl.h
+index d287fca..1032b2e 100644
+--- a/src/video/android/SDL_androidgl.h
++++ b/src/video/android/SDL_androidgl.h
+@@ -23,8 +23,12 @@
+ #ifndef SDL_androidgl_h_
+ #define SDL_androidgl_h_
+ 
++#include "../SDL_egl_c.h"
++
+ extern SDL_GLContext Android_GLES_CreateContext(SDL_VideoDevice *_this, SDL_Window *window);
+ extern bool Android_GLES_MakeCurrent(SDL_VideoDevice *_this, SDL_Window *window, SDL_GLContext context);
++extern bool Android_GLES_DestroyContext(SDL_VideoDevice *_this, SDL_GLContext context);
++extern void Android_GLES_DestroySurface(SDL_VideoDevice *_this, EGLSurface egl_surface);
+ extern bool Android_GLES_SwapWindow(SDL_VideoDevice *_this, SDL_Window *window);
+ extern bool Android_GLES_LoadLibrary(SDL_VideoDevice *_this, const char *path);
+ 
+diff --git a/src/video/android/SDL_androidvideo.c b/src/video/android/SDL_androidvideo.c
+index d868e69..6a94bfe 100644
+--- a/src/video/android/SDL_androidvideo.c
++++ b/src/video/android/SDL_androidvideo.c
+@@ -51,7 +51,6 @@ static void Android_VideoQuit(SDL_VideoDevice *_this);
+ #define Android_GLES_UnloadLibrary   SDL_EGL_UnloadLibrary
+ #define Android_GLES_SetSwapInterval SDL_EGL_SetSwapInterval
+ #define Android_GLES_GetSwapInterval SDL_EGL_GetSwapInterval
+-#define Android_GLES_DestroyContext   SDL_EGL_DestroyContext
+ 
+ // Android driver bootstrap functions
+ 
